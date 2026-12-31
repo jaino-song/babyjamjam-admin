@@ -25,7 +25,7 @@ function capability(risk: "read" | "reversible-write" = "reversible-write") {
         meta: {
             name: risk === "read" ? "clients.get" : "clients.update",
             domain: "clients",
-            version: "1.0.0",
+            version: risk === "read" ? "1.0.0" : "1.1.0",
             description: "test capability",
             risk,
             requiredRoles: ["admin"],
@@ -70,7 +70,7 @@ describe("ActionCoordinatorService", () => {
         const now = new Date();
         return {
             id: "action-a", sessionId: "session-a", userId: principal.userId, branchId: principal.branchId,
-            capability: "clients.update", capabilityVersion: "1.0.0", risk: "reversible-write", status: "proposed",
+            capability: "clients.update", capabilityVersion: "1.1.0", risk: "reversible-write", status: "proposed",
             proposal: { input: { id: 3 }, locale: "ko" }, proposalRevision: "proposal-revision", inputHash: "input-hash",
             targetSnapshot: null, targetVersion: null, authorizationContext: {}, approvedBy: null, approvedAt: null,
             rejectedBy: null, rejectedAt: null, expiresAt: new Date(now.getTime() + 60_000),
@@ -287,7 +287,7 @@ describe("ActionCoordinatorService", () => {
             expect("preview" in action.proposal).toBe(false);
             const legacyRevision = createHash("sha256").update(
                 // Hand-built stableJson of the pre-preview proposal (keys sorted).
-                `{"capability":"clients.update","capabilityVersion":"1.0.0","proposal":{"capability":"clients.update","estimatedCost":null,"input":{"id":3},"locale":"ko","provider":null,"summary":"Apply","targetSnapshot":null,"targetVersion":null,"title":"Update client"},"risk":"reversible-write"}`,
+                `{"capability":"clients.update","capabilityVersion":"1.1.0","proposal":{"capability":"clients.update","estimatedCost":null,"input":{"id":3},"locale":"ko","provider":null,"summary":"Apply","targetSnapshot":null,"targetVersion":null,"title":"Update client"},"risk":"reversible-write"}`,
             ).digest("hex");
             expect(action.proposalRevision).toBe(legacyRevision);
         });

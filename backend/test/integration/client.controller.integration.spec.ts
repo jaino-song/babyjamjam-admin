@@ -1,9 +1,10 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { ExecutionContext, INestApplication, ValidationPipe } from "@nestjs/common";
+import { ExecutionContext, INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { ClientController } from "interface/controllers/client.controller";
 import { ClientService } from "application/services/client.service";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
+import { GlobalValidationPipe } from "infrastructure/pipes/global-validation.pipe";
 import { TenantGuard } from "infrastructure/tenant/tenant.guard";
 import { ClientEntity } from "domain/entities/client.entity";
 import { GUARDS_METADATA } from "@nestjs/common/constants";
@@ -58,6 +59,12 @@ describe("ClientController (Integration)", () => {
         );
     };
 
+    const createMockUpdatedClient = (overrides: ClientOverrides = {}, documentsCreated = false) =>
+        Object.assign(createMockClient(overrides), {
+            serviceRecordFinalized: documentsCreated,
+            serviceRecordCompleted: documentsCreated,
+        });
+
     const createClientWithEmployeeInfo = (client: ClientEntity) => ({
         ...client,
         bookingConfirmedAt: client.bookingConfirmedAt?.toISOString() ?? null,
@@ -67,6 +74,8 @@ describe("ClientController (Integration)", () => {
         documentStatus: null,
         badges: [],
         actionRequired: null,
+        servicePeriodMismatch: false,
+        serviceRecordOverdue: false,
     });
 
     beforeEach(async () => {
@@ -78,6 +87,7 @@ describe("ClientController (Integration)", () => {
             findById: jest.fn(),
             getActionRequiredAlerts: jest.fn(),
             getDashboardOverview: jest.fn(),
+            getDashboardDue: jest.fn(),
             getStats: jest.fn(),
             checkPhoneExists: jest.fn(),
             update: jest.fn(),
@@ -119,7 +129,7 @@ describe("ClientController (Integration)", () => {
             .compile();
 
         app = moduleFixture.createNestApplication();
-        app.useGlobalPipes(new ValidationPipe({ transform: true }));
+        app.useGlobalPipes(new GlobalValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
         await app.listen(0, "127.0.0.1");
 
         clientService = moduleFixture.get(ClientService);
@@ -199,7 +209,7 @@ describe("ClientController (Integration)", () => {
     describe("business-day mismatch confirmation", () => {
         it.each([true, false])("passes explicit boolean confirmation %s through both write routes", async (confirmed) => {
             clientService.create.mockResolvedValue(createMockClient());
-            clientService.update.mockResolvedValue(createMockClient());
+            clientService.update.mockResolvedValue(createMockUpdatedClient());
             const period = {
                 duration: 20, startDate: "2026-08-26", endDate: "2026-09-14",
                 allowBusinessDayMismatch: confirmed,
@@ -221,6 +231,57 @@ describe("ClientController (Integration)", () => {
                 .send({ allowBusinessDayMismatch: confirmed }).expect(400);
             expect(clientService.create).not.toHaveBeenCalled();
             expect(clientService.update).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("copaymentReceivedDate", () => {
+        const createBody = { name: "Copayment client", careCenter: false, voucherClient: false, breastPump: false };
+
+        describe.each(["POST /clients", "PATCH /clients/:id"])("%s", (route) => {
+            const isCreate = route === "POST /clients";
+            const send = (body: { copaymentReceivedDate?: unknown }) => isCreate
+                ? request(app.getHttpServer()).post("/clients").send({ ...createBody, ...body })
+                : request(app.getHttpServer()).patch("/clients/1").send(body);
+
+            it.each([
+                "2026-12-08", "2028-02-29", null, undefined,
+                "1000-01-01", "2000-02-29", "2024-02-29", "2026-12-31", "2027-01-01", "9999-12-31",
+            ])("accepts and forwards %p", async (date) => {
+                clientService.create.mockResolvedValue(createMockClient());
+                clientService.update.mockResolvedValue(createMockUpdatedClient());
+
+                await send(date === undefined ? {} : { copaymentReceivedDate: date }).expect(isCreate ? 201 : 200);
+
+                const expected = expect.objectContaining({ copaymentReceivedDate: date });
+                if (isCreate) expect(clientService.create).toHaveBeenCalledWith("org-1", expected);
+                else expect(clientService.update).toHaveBeenCalledWith("org-1", 1, expected);
+            });
+
+            it.each([
+                "2026-13-01", "2026-02-30", "2026-12-23T00:00:00Z", "20261223", "", 20261223, {},
+                "0100-01-01", "0999-12-31", "0000-01-01", "2026-02-29", ["2026-12-23"],
+                "abc", "1900-02-29", "2100-02-29", "2026-04-31", "2026-00-10", "2026-01-00",
+                "2026-12-23\n", true, false,
+            ])(
+                "rejects %p with a structured 400 for copaymentReceivedDate",
+                async (value) => {
+                    const response = await send({ copaymentReceivedDate: value }).expect(400);
+
+                    expect(response.body).toMatchObject({
+                        code: "VALIDATION_FAILED",
+                        outcome: "NOT_APPLIED",
+                        message: expect.arrayContaining([expect.any(String)]),
+                        errors: [{
+                            pointer: "/copaymentReceivedDate",
+                            code: "INVALID_FORMAT",
+                            detail: "입력 형식이 올바르지 않아요.",
+                            location: "body",
+                        }],
+                    });
+                    expect(clientService.create).not.toHaveBeenCalled();
+                    expect(clientService.update).not.toHaveBeenCalled();
+                },
+            );
         });
     });
 
@@ -257,7 +318,7 @@ describe("ClientController (Integration)", () => {
         });
 
         it("forwards the flag on update", async () => {
-            clientService.update.mockResolvedValue(createMockClient());
+            clientService.update.mockResolvedValue(createMockUpdatedClient());
             await request(app.getHttpServer()).patch("/clients/1").send({ smsAutomationEnabled: false }).expect(200);
             expect(clientService.update).toHaveBeenCalledWith(
                 "org-1",
@@ -285,7 +346,7 @@ describe("ClientController (Integration)", () => {
         it.each(["1958-03-03", "1905-01-01", "2005-01-01"])("preserves birthday %s through HTTP create and update", async (birthday) => {
             const client = createMockClient({ birthday });
             clientService.create.mockResolvedValue(client);
-            clientService.update.mockResolvedValue(client);
+            clientService.update.mockResolvedValue(createMockUpdatedClient({ birthday }));
             await request(app.getHttpServer()).post("/clients")
                 .send({ name: "Birthday client", voucherClient: false, breastPump: false, birthday }).expect(201);
             expect(clientService.create).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ birthday }));
@@ -476,6 +537,29 @@ describe("ClientController (Integration)", () => {
                 );
             });
 
+            it("should accept the record_incomplete tab and pass it to the paginated method", async () => {
+                clientService.findAllPaginated.mockResolvedValue({
+                    data: [],
+                    total: 0,
+                    page: 1,
+                    limit: 10,
+                    totalPages: 0,
+                });
+
+                const response = await request(app.getHttpServer())
+                    .get("/clients")
+                    .query({ page: "1", limit: "10", tab: "record_incomplete" });
+
+                expect(response.status).toBe(200);
+                expect(clientService.findAllPaginated).toHaveBeenCalledWith(
+                    expect.any(String),
+                    1,
+                    10,
+                    undefined,
+                    "record_incomplete",
+                );
+            });
+
             it("should reject an unknown status tab before calling service", async () => {
                 const response = await request(app.getHttpServer())
                     .get("/clients")
@@ -505,6 +589,7 @@ describe("ClientController (Integration)", () => {
                     replacement_requested: 0,
                     active: 1,
                     completed: 1,
+                    record_incomplete: 0,
                     terminated: 0,
                 },
                 dueDate: { thisMonth: 1, nextMonth: 0 },
@@ -559,6 +644,54 @@ describe("ClientController (Integration)", () => {
 
             expect(response.status).toBe(400);
             expect(clientService.getDashboardOverview).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["", 1, 50],
+            ["?page=2&limit=25", 2, 25],
+        ])("should return dashboard due results for query %j", async (query, page, limit) => {
+            const due = {
+                asOf: "2026-12-02",
+                windowBusinessDays: 3,
+                stats: {
+                    activeClients: 1,
+                    contractsNotSent: 2,
+                    contractsPendingSignature: 3,
+                    upcomingThisMonth: 4,
+                    upcomingNextMonth: 5,
+                },
+                counts: { starting: 0, ending: 0, total: 0 },
+                data: [],
+                total: 0,
+                page,
+                limit,
+                totalPages: 0,
+            };
+            clientService.getDashboardDue.mockResolvedValue(due);
+
+            const response = await request(app.getHttpServer()).get(`/clients/dashboard-due${query}`);
+
+            expect(response.status).toBe(200);
+            expect(response.body).toEqual(due);
+            expect(clientService.getDashboardDue).toHaveBeenCalledWith("org-1", { page, limit });
+        });
+
+        it.each([
+            ["limit", "0", "OUT_OF_RANGE"],
+            ["limit", "101", "OUT_OF_RANGE"],
+            ["page", "0", "OUT_OF_RANGE"],
+            ["page", "abc", "INVALID_FORMAT"],
+        ])("should reject dashboard due query %s=%s before calling service", async (field, value, code) => {
+            const response = await request(app.getHttpServer())
+                .get("/clients/dashboard-due")
+                .query({ [field]: value });
+
+            expect(response.status).toBe(400);
+            expect(response.body).toMatchObject({
+                code: "VALIDATION_FAILED",
+                errors: [{ pointer: `/${field}`, code }],
+            });
+            expect(clientService.getDashboardDue).not.toHaveBeenCalled();
         });
 
         it("should return action-required alerts", async () => {
@@ -699,7 +832,7 @@ describe("ClientController (Integration)", () => {
                     name: "Updated Name",
                     address: "Busan",
                 };
-                const updatedClient = createMockClient({ id: 3, ...updateDto });
+                const updatedClient = createMockUpdatedClient({ id: 3, ...updateDto }, true);
                 clientService.update.mockResolvedValue(updatedClient);
 
                 // Act
@@ -709,6 +842,10 @@ describe("ClientController (Integration)", () => {
 
                 // Assert
                 expect(response.status).toBe(200);
+                expect(response.body).toMatchObject({
+                    serviceRecordFinalized: true,
+                    serviceRecordCompleted: true,
+                });
                 expect(clientService.update).toHaveBeenCalledWith(
                     expect.any(String),
                     3,
@@ -724,7 +861,7 @@ describe("ClientController (Integration)", () => {
             it("should only update provided fields", async () => {
                 // Arrange
                 const partialDto = { phone: "010-0000-0000" };
-                const updatedClient = createMockClient({ id: 4, phone: "010-0000-0000" });
+                const updatedClient = createMockUpdatedClient({ id: 4, phone: "010-0000-0000" });
                 clientService.update.mockResolvedValue(updatedClient);
 
                 // Act
@@ -758,7 +895,7 @@ describe("ClientController (Integration)", () => {
 
         describe("given an empty update", () => {
             it("should preserve the relink-only wire contract", async () => {
-                const existingClient = createMockClient({ id: 5 });
+                const existingClient = createMockUpdatedClient({ id: 5 });
                 clientService.update.mockResolvedValue(existingClient);
 
                 const response = await request(app.getHttpServer())
@@ -779,6 +916,7 @@ describe("ClientController (Integration)", () => {
                         duration: undefined,
                         startDateChangeMode: undefined,
                         actorUserId: "user-1",
+                        requireEndDateDecision: true,
                         fullPrice: undefined,
                         grant: undefined,
                         actualPrice: undefined,

@@ -112,6 +112,14 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `ACCESS_DENIED`
 
+### receipt-template-unavailable
+
+`RECEIPT_TEMPLATE_UNAVAILABLE`
+
+### message-sender-not-approved
+
+`MESSAGE_SENDER_NOT_APPROVED`
+
 ### resource-not-found
 
 `RESOURCE_NOT_FOUND`
@@ -188,6 +196,10 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `CLIENT_RETENTION_BLOCKED`
 
+### client-session-cut-fields-locked
+
+`CLIENT_SESSION_CUT_FIELDS_LOCKED`
+
 ### client-phone-already-registered
 
 `CLIENT_PHONE_ALREADY_REGISTERED`
@@ -259,6 +271,22 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 ### service-record-end-date-before-locked-session
 
 `SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION`
+
+### client-end-date-change-stale
+
+`CLIENT_END_DATE_CHANGE_STALE`
+
+### client-end-date-change-decision-required
+
+`CLIENT_END_DATE_CHANGE_DECISION_REQUIRED`
+
+### client-end-date-not-service-day
+
+`CLIENT_END_DATE_NOT_SERVICE_DAY`
+
+### client-end-date-session-count-mismatch
+
+`CLIENT_END_DATE_SESSION_COUNT_MISMATCH`
 
 ### service-record-end-date-required
 
@@ -352,6 +380,10 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `DOCUMENT_FINALIZE_FAILED`
 
+### contract-end-date-before-start
+
+`CONTRACT_END_DATE_BEFORE_START`
+
 ### pending-approval
 
 `PENDING_APPROVAL`
@@ -408,6 +440,10 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `HOLIDAY_OVERRIDE_EXISTS`
 
+## 2026-12-07 계약 없는 본인부담금 영수증 거절 코드 등록
+
+`POST /receipt-links/standalone`에서 재사용할 발송 요청이 없고 지점 양식을 사용할 수 없으면 `RECEIPT_TEMPLATE_UNAVAILABLE`을 반환한다. 사전 발신번호 승인 확인에서 거절되면 `MESSAGE_SENDER_NOT_APPROVED`를 반환한다. 두 코드 모두 HTTP 403을 유지한다. 지점이 없거나 비활성인 경우와 트랜잭션에서 발행 지점을 재확인하지 못한 경우에는 `ACCESS_DENIED`를 유지한다. 발신번호 승인 서비스의 다른 호출에는 영향이 없다. HTTP 400의 `MISSING_RECEIPT_FIELDS`와 `INVALID_RECEIVED_DATE`는 공유 카탈로그에 등록하지 않으며, 확인할 항목을 안내하는 한국어 `detail`에 고객 정보의 실제 값은 넣지 않는다. 잘못된 고객·요청 ID이거나 검증에서 거절됐지만 안내할 고객 항목이 없으면 `MISSING_RECEIPT_FIELDS` 코드만 반환한다. 양식 등록 절차는 [운영 가이드](standalone-receipt-template-provisioning.md)를 참고한다.
+
 ## 2026-09-17 auth 계정 상태·재설정 링크 코드 등록 (BJJ-319 phase 6d2)
 
 이미 공개 식별자로 운영되던 auth 코드 7종을 공유 카탈로그에 등록했다(EM-CAT-03: 기존 식별자 의미 유지, ko/en 문구 신규 — ko 문구는 해요체): 계정 상태 4종 `PENDING_APPROVAL`·`ACCOUNT_REJECTED`·`ACCOUNT_PROFILE_INCOMPLETE`·`NO_ACCESSIBLE_BRANCH`(모두 403; 웹·모바일 로그인 오류 모달이 `authError=` 코드로 분기하던 식별자)와 재설정 링크 3종 `AUTH_RESET_TOKEN_INVALID`·`AUTH_RESET_TOKEN_EXPIRED`·`AUTH_RESET_TOKEN_USED`(모두 400; `packages/shared/src/auth/reset-password-errors.ts`가 코드로 문구를 고르던 식별자). 등록으로 로그인·리프레시 경로의 `{code, message}` 레거시 본문이 `mapHttpProblem`의 problem+json 전환 대상이 되며, `sendProblemResponse`의 statusCode/message/error 호환 별칭은 유지된다. `message`와 `error`를 코드·문구로 읽던 BFF(로그인 actions의 `data.code`, 프록시·미들웨어의 `AUTH_REFRESH_REPLAY_CONCURRENT`)는 `code`가 보존되므로 영향이 없다. 로컬 전용 코드(`AUTH_REFRESH_*`, `AUTH_SESSION_REVOKED`)는 카탈로그에 넣지 않고 본문 멤버만 계약 형태로 전환했다(비카탈로그 4xx는 기존처럼 레거시 직렬화 경로를 유지). 같은 단위에서 auth.service·auth-session.service·user.service·ai-chat.service의 나머지 원시 throw를 등록 코드 본문으로 전환했고, 감사 배선 불변식(내부 신호)과 ai-chat 확인 서비스 미구성 신호는 plain Error로 남겼다.
@@ -416,7 +452,7 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 headless 문서 완료(`POST /eformsign-docs/finalize-headless`)의 `ok:false` 응답에 등록 코드·업무 결과·복구 안내를 **가산**했다(EM-CHANGE-01/04 호환, 5-4a 발송 envelope과 동형): 기존 `{ok:false, reason, fallbackHint, dispatchIntentId?, failedStep?, durationMs}` 필드는 바이트 동일하게 유지되고 `code`(등록 ProblemCode)·`outcome`(ProblemOutcome)·`recovery`(`{action, retry:{mode}}`)만 추가됐다. 결과는 업무 결과(EM-STATE-01)이므로 엔드포인트는 계속 201 `{ok:false}`로 응답하며, `fallbackHint` 로직(전송 시도 전에만 `iframe`)과 성공 응답(`{ok:true, completed}` — advanced `completed:false` 포함)은 그대로다.
 
-이유 토큰과 코드는 1:1 대응이고 `reason`은 호환 별칭으로 남는다(EM-CAT-03 의미 유지): `operation_in_progress`→`DOCUMENT_FINALIZE_IN_PROGRESS`(409)·`operation_lock_unavailable`→`DOCUMENT_LOCK_UNAVAILABLE`(503)·`operation_lock_lost`→`DOCUMENT_LOCK_LOST`(409)·`authorization_denied`→`ACCESS_DENIED`(403)·`dispatch_already_accepted`→`DISPATCH_ALREADY_ACCEPTED`(409)·`dispatch_uncertain_manual_reconciliation_required`→`DISPATCH_UNCERTAIN`(502). 거절(락·진행중·권한)은 `NOT_APPLIED`+`NONE`, 이미 접수·불확실 클레임은 `UNKNOWN`+`CHECK_STATUS`다. 공급자 결과 분기는 벤더 상태로 판정한다: 확정 종료(`eformsign_terminal_failure`)는 `EFORMSIGN_TERMINAL_FAILURE`(502, `FAILED`+`NONE`), pending·판독 불가(sdk 성공 미제출 포함)는 `DOCUMENT_FINALIZE_UNCONFIRMED`(502, `UNKNOWN`+`CHECK_STATUS`)다. 전송 시도 전 공급자 실패(`fallbackHint:"iframe"`)와 catch 분기의 sanitized 공급자/인프라 실패는 `DOCUMENT_FINALIZE_FAILED`(502, `NOT_APPLIED`+`NONE`)이고 이 분기들의 `fallbackHint` 조건(`sendWasAttempted ? manual_check : iframe`)은 변경하지 않았다. `recovery.retry.mode`는 항상 `NEVER`이며 자동 재전송은 없다(EM-RETRY-06). ko 문구는 웹 finalize UI가 해당 reason에 이미 표시하던 문장을 detail로 재사용했고(진행중 1·종료 1·미확인 fallback 1), title과 en-US 문구, 그리고 UI 문구가 없는 `DOCUMENT_FINALIZE_FAILED`의 ko 문구는 이번에 신규 작성했다. 소비자(web/mobile) 채택은 5-4c에서 다룬다.
+이유 토큰과 코드는 1:1 대응이고 `reason`은 호환 별칭으로 남는다(EM-CAT-03 의미 유지): `operation_in_progress`→`DOCUMENT_FINALIZE_IN_PROGRESS`(409)·`operation_lock_unavailable`→`DOCUMENT_LOCK_UNAVAILABLE`(503)·`operation_lock_lost`→`DOCUMENT_LOCK_LOST`(409)·`authorization_denied`→`ACCESS_DENIED`(403)·`dispatch_already_accepted`→`DISPATCH_ALREADY_ACCEPTED`(409)·`dispatch_uncertain_manual_reconciliation_required`→`DISPATCH_UNCERTAIN`(502). 거절(락·진행중·권한)은 `NOT_APPLIED`+`NONE`, 이미 접수·불확실 클레임은 `UNKNOWN`+`CHECK_STATUS`다. 공급자 결과 분기는 벤더 상태로 판정한다: 확정 종료(`eformsign_terminal_failure`)는 `EFORMSIGN_TERMINAL_FAILURE`(502, `FAILED`+`NONE`), pending·판독 불가(sdk 성공 미제출 포함)는 `DOCUMENT_FINALIZE_UNCONFIRMED`(502, `UNKNOWN`+`CHECK_STATUS`)다. 전송 시도 전 공급자 실패(`fallbackHint:"iframe"`)와 catch 분기의 sanitized 공급자/인프라 실패는 `DOCUMENT_FINALIZE_FAILED`(502, `NOT_APPLIED`+`NONE`)이고 이 분기들의 `fallbackHint` 조건(`sendWasAttempted ? manual_check : iframe`)은 변경하지 않았다. 완료 종료일이 계약서가 적은 시작일보다 빠르면(리뷰 수정, 2026-12-29) 옵션 생성 단계에서 전송 전에 거절하고 `end_date_before_contract_start`→`CONTRACT_END_DATE_BEFORE_START`(409, `NOT_APPLIED`+`NONE`)로 응답한다. 이 거절은 `fallbackHint:"iframe"`(전송 전 실패)를 유지하고, 워커는 이 reason을 재시도 없이 즉시 작업 실패(`last_error_code` = `END_DATE_BEFORE_CONTRACT_START`)로 처리하며 `active_key`를 풀어 고친 종료일의 새 제출이 새 작업이 되게 한다(자동 완료 작업도 시도 한도에 이른 마지막 시도에서 키를 푼다. 시도 횟수는 그대로 소진돼 자동 실행은 멈춘다). 직원 알림·팝업·작업 상세는 원인을 한국어로 보여 주고, 직원 작업은 복구 창(처리됨으로 표시하고 계약서 열기)으로 이어진다. 또한 동기 라우트는 `ok:false` 본문 대신 같은 코드의 409 problem으로 답한다. `recovery.retry.mode`는 항상 `NEVER`이며 자동 재전송은 없다(EM-RETRY-06). ko 문구는 웹 finalize UI가 해당 reason에 이미 표시하던 문장을 detail로 재사용했고(진행중 1·종료 1·미확인 fallback 1), title과 en-US 문구, 그리고 UI 문구가 없는 `DOCUMENT_FINALIZE_FAILED`의 ko 문구는 이번에 신규 작성했다. 소비자(web/mobile) 채택은 5-4c에서 다룬다.
 
 ## 2026-09-16 dispatch envelope 가산 계약 (BJJ-319 phase 5-4a)
 

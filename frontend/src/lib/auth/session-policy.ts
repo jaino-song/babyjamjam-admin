@@ -16,8 +16,10 @@ export const SESSION_MAX_AGE_SECONDS_BY_ROLE = {
     default: 3 * DAY_IN_SECONDS,
 } as const;
 
-interface TokenPayload {
+interface AccessTokenClaims {
     role?: string | null;
+    branchId?: unknown;
+    organizationId?: unknown;
 }
 
 export function getSessionMaxAgeSeconds(role: string | null | undefined): number {
@@ -32,10 +34,9 @@ export function getSessionMaxAgeSeconds(role: string | null | undefined): number
     return SESSION_MAX_AGE_SECONDS_BY_ROLE.default;
 }
 
-export function decodeRoleFromAccessToken(accessToken: string): string | null {
+export function decodeAccessTokenClaims(accessToken: string): AccessTokenClaims | null {
     try {
-        const decoded = jwtDecode<TokenPayload>(accessToken);
-        return decoded.role ?? null;
+        return jwtDecode<AccessTokenClaims>(accessToken);
     } catch {
         return null;
     }

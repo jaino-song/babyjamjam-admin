@@ -1,7 +1,6 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 
 import { ClientService } from "application/services/client.service";
-import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 import { LinkMirroredEformsignDocByPhoneUsecase } from "application/usecases/eformsign-doc/link-mirrored-eformsign-doc-by-phone.usecase";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
@@ -348,9 +347,6 @@ describeReal("voided contract fences under the document row lock (real PostgreSQ
         return { result, events };
     }
 
-    const calendar = { forBranch: async () => KR_BUILTIN_CALENDAR } as unknown as HolidayCalendarService;
-    const lifecycleFor = (prisma: PrismaService) => new ServiceRecordLifecycleService(prisma, calendar);
-
     async function clientRow(id: number) {
         return raw.client.findUniqueOrThrow({ where: { id } });
     }
@@ -438,102 +434,6 @@ describeReal("voided contract fences under the document row lock (real PostgreSQ
 
         expect(answer).toBe(true);
         await voidedRow(documentId);
-    });
-
-    it("syncEndDateFromCurrentContract moves no end date for a document voided after the unlocked read and before the client lock", async () => {
-        const client = await makeClient(null);
-        const { documentId } = await makeDocument("sync-current", client.id);
-        await raw.client.update({ where: { id: client.id }, data: { eDocId: documentId } });
-
-        const { result: applied } = await raceVoid(documentId, "before-writer-locks-client", (suspended) =>
-            lifecycleFor(suspended).syncEndDateFromCurrentContract({
-                branchId,
-                clientId: client.id,
-                documentId,
-                endDate: d("2026-10-30"),
-            }));
-
-        expect(applied).toBe(false);
-        expect((await clientRow(client.id)).endDate).toEqual(d("2026-10-16"));
-        await voidedRow(documentId);
-    });
-
-    it("syncEndDateFromCurrentContract: a void that arrives while the sync holds the client lock waits for it and lands after the end-date write", async () => {
-        const client = await makeClient(null);
-        const { documentId } = await makeDocument("sync-current-held", client.id);
-        await raw.client.update({ where: { id: client.id }, data: { eDocId: documentId } });
-
-        const { result: applied } = await raceVoid(documentId, "writer-holds-client-lock", (suspended) =>
-            lifecycleFor(suspended).syncEndDateFromCurrentContract({
-                branchId,
-                clientId: client.id,
-                documentId,
-                endDate: d("2026-10-30"),
-            }));
-
-        expect(applied).toBe(true);
-        expect((await clientRow(client.id)).endDate).toEqual(d("2026-10-30"));
-        await voidedRow(documentId);
-    });
-
-    it("syncEndDateFromCurrentContract still moves the end date for a document that is not voided", async () => {
-        const client = await makeClient(null);
-        const { documentId } = await makeDocument("sync-current-ok", client.id);
-        await raw.client.update({ where: { id: client.id }, data: { eDocId: documentId } });
-
-        await expect(lifecycleFor(raw as unknown as PrismaService).syncEndDateFromCurrentContract({
-            branchId,
-            clientId: client.id,
-            documentId,
-            endDate: d("2026-10-30"),
-        })).resolves.toBe(true);
-        expect((await clientRow(client.id)).endDate).toEqual(d("2026-10-30"));
-    });
-
-    const mirroredSync = (clientId: number, documentId: string) => ({
-        branchId,
-        clientId,
-        documentId,
-        endDate: d("2026-10-30"),
-        detailSourceUpdatedDate: new Date("2026-10-10T01:00:00.000Z"),
-        detailSyncedAt: new Date("2026-10-10T01:01:00.000Z"),
-    });
-
-    it("syncEndDateFromMirroredContract moves no end date for a ready mirror voided after the unlocked read and before the client lock", async () => {
-        const client = await makeClient(null);
-        const { documentId } = await makeDocument("sync-mirror", client.id, { ready: true });
-        await raw.client.update({ where: { id: client.id }, data: { eDocId: documentId } });
-
-        const { result: applied } = await raceVoid(documentId, "before-writer-locks-client", (suspended) =>
-            lifecycleFor(suspended).syncEndDateFromMirroredContract(mirroredSync(client.id, documentId)));
-
-        expect(applied).toBe(false);
-        expect((await clientRow(client.id)).endDate).toEqual(d("2026-10-16"));
-        await voidedRow(documentId);
-    });
-
-    it("syncEndDateFromMirroredContract: a void that arrives while the sync holds the client lock waits for it and lands after the end-date write", async () => {
-        const client = await makeClient(null);
-        const { documentId } = await makeDocument("sync-mirror-held", client.id, { ready: true });
-        await raw.client.update({ where: { id: client.id }, data: { eDocId: documentId } });
-
-        const { result: applied } = await raceVoid(documentId, "writer-holds-client-lock", (suspended) =>
-            lifecycleFor(suspended).syncEndDateFromMirroredContract(mirroredSync(client.id, documentId)));
-
-        expect(applied).toBe(true);
-        expect((await clientRow(client.id)).endDate).toEqual(d("2026-10-30"));
-        await voidedRow(documentId);
-    });
-
-    it("syncEndDateFromMirroredContract still moves the end date for a ready mirror that is not voided", async () => {
-        const client = await makeClient(null);
-        const { documentId } = await makeDocument("sync-mirror-ok", client.id, { ready: true });
-        await raw.client.update({ where: { id: client.id }, data: { eDocId: documentId } });
-
-        await expect(lifecycleFor(raw as unknown as PrismaService).syncEndDateFromMirroredContract(
-            mirroredSync(client.id, documentId),
-        )).resolves.toBe(true);
-        expect((await clientRow(client.id)).endDate).toEqual(d("2026-10-30"));
     });
 });
 

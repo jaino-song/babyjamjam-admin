@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { render } from "@/test-utils/render-client-form";
 
 import type { Client } from "@/lib/client/types";
 
@@ -89,13 +90,11 @@ describe("ClientFormPanel voucher pricing", () => {
   });
 
   it("keeps prices blank and disabled until type and duration are selected", async () => {
-    render(<ClientFormPanel open activeStep={2} onClose={jest.fn()} />);
+    render(<ClientFormPanel open activeStep={1} onClose={jest.fn()} />);
 
     await act(async () => {
       await Promise.resolve();
     });
-
-    fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
 
     const voucherType = screen.getByLabelText("바우처 유형");
     const duration = screen.getByLabelText("서비스 기간");
@@ -139,8 +138,10 @@ describe("ClientFormPanel voucher pricing", () => {
     await waitFor(() => {
       for (const input of [fullPrice, grant, actualPrice]) {
         expect(input).toBeDisabled();
-        expect(input).toHaveValue("");
       }
+      expect(fullPrice).toHaveValue("1,500,000");
+      expect(grant).toHaveValue("1,002,000");
+      expect(actualPrice).toHaveValue("462,000");
     });
   });
 
@@ -177,7 +178,7 @@ describe("ClientFormPanel voucher pricing", () => {
     render(
       <ClientFormPanel
         open
-        activeStep={2}
+        activeStep={1}
         client={client}
         onClose={jest.fn()}
       />,
@@ -196,7 +197,7 @@ describe("ClientFormPanel voucher pricing", () => {
   });
 
   it("shows only duration and editable total price for an out-of-pocket client", async () => {
-    render(<ClientFormPanel open activeStep={2} onClose={jest.fn()} />);
+    render(<ClientFormPanel open activeStep={1} onClose={jest.fn()} />);
 
     await act(async () => {
       await Promise.resolve();
@@ -255,7 +256,7 @@ describe("ClientFormPanel voucher pricing", () => {
     render(
       <ClientFormPanel
         open
-        activeStep={2}
+        activeStep={1}
         client={client}
         onClose={jest.fn()}
       />,
@@ -265,6 +266,8 @@ describe("ClientFormPanel voucher pricing", () => {
       await Promise.resolve();
     });
 
+    expect(screen.getByRole("tab", { name: "자부담 고객" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByLabelText("바우처 유형")).not.toBeInTheDocument();
     const fullPrice = screen.getByLabelText("총 서비스 금액");
     expect(fullPrice).toHaveValue("900,000");
 

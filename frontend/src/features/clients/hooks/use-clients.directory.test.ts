@@ -74,6 +74,7 @@ function summary(total: number): ClientListSummary {
       waiting: 0,
       replacement_requested: 0,
       active: total,
+      record_incomplete: 0,
       completed: 0,
       terminated: 0,
     },
@@ -256,6 +257,53 @@ describe("useClientDirectory", () => {
     expect(initial.result.current.hasNextPage).toBe(true);
     expect(initial.result.current.isEndOfList).toBe(false);
     expect(initial.result.current.clients.map(({ id }) => id)).toEqual([1]);
+  });
+
+  it("reports an unavailable branch context after hydration when no branch is selected", async () => {
+    document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+    mockList.mockResolvedValueOnce({ data: page(1, 0, 1, []) } as never);
+    const queryClient = createQueryClient();
+    const { result, unmount } = renderHook(() => useClientDirectory(), {
+      wrapper: wrapperFor(queryClient),
+    });
+
+    try {
+      expect(result.current.isBranchContextUnavailable).toBe(true);
+      expect(result.current.isInitialLoading).toBe(false);
+      expect(mockList).not.toHaveBeenCalled();
+
+      document.cookie = "selected_branch_id=branch-a; path=/";
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+      expect(result.current.isBranchContextUnavailable).toBe(false);
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("reports an unavailable summary branch context after hydration when no branch is selected", async () => {
+    mockListSummary.mockResolvedValueOnce({ data: summary(0) } as never);
+    document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+    const queryClient = createQueryClient();
+    const { result, unmount } = renderHook(() => useClientListSummary(), {
+      wrapper: wrapperFor(queryClient),
+    });
+
+    try {
+      expect(result.current.isBranchContextUnavailable).toBe(true);
+      expect(result.current.isInitialLoading).toBe(false);
+      expect(mockListSummary).not.toHaveBeenCalled();
+
+      document.cookie = "selected_branch_id=branch-a; path=/";
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+      expect(result.current.isBranchContextUnavailable).toBe(false);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
   });
 });
 

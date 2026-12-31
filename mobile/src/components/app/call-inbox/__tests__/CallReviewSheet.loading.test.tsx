@@ -15,6 +15,7 @@ jest.mock("@/hooks/useCallInbox", () => ({
     },
   }),
   useConfirmDraft: () => ({ isPending: mockConfirmPending, mutateAsync: mockMutate }),
+  useCallInboxTerminationRefresh: () => () => {},
   useDiscardDraft: () => ({ isPending: false, mutateAsync: jest.fn() }),
   usePatchDraft: () => ({ isPending: false, mutate: jest.fn(), mutateAsync: jest.fn() }),
 }));

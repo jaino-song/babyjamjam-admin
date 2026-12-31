@@ -39,7 +39,7 @@ interface ContractDocumentJobsPanesProps {
   onRecover?: (jobId: string, trigger: HTMLButtonElement) => void;
   interactionPaused?: boolean;
   inset?: "default" | "compact";
-  height?: "half-viewport";
+  height?: "desktop";
   "data-component": string;
 }
 
@@ -116,7 +116,7 @@ export function ContractDocumentJobsPanes({ ref, memory, onRemember, open, onClo
   );
 
   return (
-      <div ref={focusRoot} data-component={base} data-source-component="ContractDocumentJobsPanes" data-slot="document-jobs-interaction" inert={interactionPaused || undefined} className={height === "half-viewport" ? "flex min-h-0 flex-initial flex-col h-[50vh]" : "flex min-h-0 flex-1 flex-col"}>
+      <div ref={focusRoot} data-component={base} data-source-component="ContractDocumentJobsPanes" data-slot="document-jobs-interaction" inert={interactionPaused || undefined} className={height === "desktop" ? "flex min-h-0 flex-initial flex-col h-[70vh] max-h-[800px]" : "flex min-h-0 flex-1 flex-col"}>
       {open ? <SlidingDetailPanel data-component={slide} motion="page" headerInset={inset} open={hasSelection} onBack={back} backLabel="목록으로 돌아가기" interactionPaused={interactionPaused}
         list={<>
           <PaneHeader variant="title" title="전자문서 작업" inset={inset} actions={closeButton(`${slide}_list-pane_header_actions_close`, true)} data-component={`${slide}_list-pane_header`} />

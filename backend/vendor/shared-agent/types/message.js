@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MESSAGE_POLICY_RECIPIENT_GROUPS = exports.SERVICE_RECORD_LINK_RULE_ID = exports.STORED_MESSAGE_SETTINGS_POLICY_IDS = exports.MESSAGE_SETTINGS_POLICY_IDS = exports.MESSAGE_SENDER_APPROVAL_STATUSES = exports.updateMessageTriggerRuleDtoSchema = exports.createMessageTriggerRuleDtoSchema = exports.UpdateMessageTriggerRuleSchema = exports.CreateMessageTriggerRuleSchema = exports.updateMessageTriggerRuleSchema = exports.createMessageTriggerRuleSchema = exports.CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS = exports.SMS_TRIGGER_TEMPLATE_KEYS = exports.SMS_TRIGGER_TO_SYSTEM_TEMPLATE = exports.MESSAGE_TRIGGER_AUTOMATIC_VARIABLE_KEYS = exports.messageTriggerTargetClientStatusSchema = exports.messageTriggerTemplateKeySchema = exports.messageTriggerRecipientModeSchema = exports.messageTriggerRecipientTypeSchema = exports.messageTriggerOffsetTypeSchema = exports.messageTriggerEventTypeSchema = exports.MESSAGE_TRIGGER_TARGET_CLIENT_STATUS_LABELS = exports.DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE = exports.DEFAULT_MESSAGE_TRIGGER_TARGET_CLIENT_STATUS = exports.MESSAGE_TRIGGER_TARGET_CLIENT_STATUSES = exports.MESSAGE_TRIGGER_TEMPLATE_KEYS = exports.MESSAGE_TRIGGER_RECIPIENT_MODES = exports.MESSAGE_TRIGGER_RECIPIENT_TYPES = exports.MESSAGE_TRIGGER_OFFSET_TYPES = exports.MESSAGE_TRIGGER_EVENT_TYPES = void 0;
+exports.MESSAGE_POLICY_RECIPIENT_GROUPS = exports.SERVICE_RECORD_LINK_RULE_ID = exports.STORED_MESSAGE_SETTINGS_POLICY_IDS = exports.MESSAGE_SETTINGS_POLICY_IDS = exports.MESSAGE_SENDER_APPROVAL_STATUSES = exports.updateMessageTriggerRuleDtoSchema = exports.createMessageTriggerRuleDtoSchema = exports.UpdateMessageTriggerRuleSchema = exports.CreateMessageTriggerRuleSchema = exports.updateMessageTriggerRuleSchema = exports.createMessageTriggerRuleSchema = exports.CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS = exports.SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS = exports.SMS_TRIGGER_TEMPLATE_KEYS = exports.SMS_TRIGGER_TO_SYSTEM_TEMPLATE = exports.MESSAGE_TRIGGER_AUTOMATIC_VARIABLE_KEYS = exports.messageTriggerTargetClientStatusSchema = exports.messageTriggerTemplateKeySchema = exports.messageTriggerRecipientModeSchema = exports.messageTriggerRecipientTypeSchema = exports.messageTriggerOffsetTypeSchema = exports.messageTriggerEventTypeSchema = exports.MESSAGE_TRIGGER_TARGET_CLIENT_STATUS_LABELS = exports.DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE = exports.DEFAULT_MESSAGE_TRIGGER_TARGET_CLIENT_STATUS = exports.MESSAGE_TRIGGER_TARGET_CLIENT_STATUSES = exports.MESSAGE_TRIGGER_TEMPLATE_KEYS = exports.MESSAGE_TRIGGER_RECIPIENT_MODES = exports.MESSAGE_TRIGGER_RECIPIENT_TYPES = exports.MESSAGE_TRIGGER_OFFSET_TYPES = exports.MESSAGE_TRIGGER_EVENT_TYPES = void 0;
 exports.getTriggerTemplateChannel = getTriggerTemplateChannel;
 const zod_1 = require("zod");
 // Shared message contracts used by both frontend and mobile.
@@ -58,6 +58,8 @@ exports.MESSAGE_TRIGGER_TEMPLATE_KEYS = [
     "SERVICE_END_REMINDER",
     "EMPLOYEE_ASSIGNED",
     "SERVICE_RECORD_LINK",
+    "SERVICE_RECORD_REMINDER",
+    "SERVICE_RECORD_MISSED_DATES",
     "CLIENT_GREETING",
     "PRICE_INFO",
     "REMINDER",
@@ -110,6 +112,23 @@ exports.MESSAGE_TRIGGER_AUTOMATIC_VARIABLE_KEYS = {
         "serviceEndDate",
         "buttonUrl",
         "serviceRecordUrl",
+        "serviceRecordLinks",
+    ],
+    SERVICE_RECORD_REMINDER: [
+        "employeeName",
+        "clientName",
+        "branchName",
+        "missedDate",
+        "serviceRecordUrl",
+        "serviceRecordLinks",
+    ],
+    SERVICE_RECORD_MISSED_DATES: [
+        "employeeName",
+        "clientName",
+        "branchName",
+        "missedDates",
+        "serviceRecordUrl",
+        "serviceRecordLinks",
     ],
     CLIENT_GREETING: ["name", "clientName", "phone"],
     PRICE_INFO: [
@@ -138,6 +157,8 @@ exports.SMS_TRIGGER_TO_SYSTEM_TEMPLATE = {
     CAREGIVER_SERVICE_END_NOTICE: "CAREGIVER_SERVICE_END_NOTICE",
     SERVICE_INFO: "SERVICE_INFO",
     SERVICE_RECORD_LINK: "SERVICE_RECORD_LINK",
+    SERVICE_RECORD_REMINDER: "SERVICE_RECORD_REMINDER",
+    SERVICE_RECORD_MISSED_DATES: "SERVICE_RECORD_MISSED_DATES",
     CLIENT_GREETING: "GREETING",
     PRICE_INFO: "PRICE_INFO",
     REMINDER: "REMINDER",
@@ -155,6 +176,8 @@ exports.SMS_TRIGGER_TEMPLATE_KEYS = [
     "CAREGIVER_SERVICE_END_NOTICE",
     "SERVICE_INFO",
     "SERVICE_RECORD_LINK",
+    "SERVICE_RECORD_REMINDER",
+    "SERVICE_RECORD_MISSED_DATES",
     "CLIENT_GREETING",
     "PRICE_INFO",
     "REMINDER",
@@ -163,10 +186,23 @@ exports.SMS_TRIGGER_TEMPLATE_KEYS = [
     "INFO",
     "SERVICE_END_NOTICE",
 ];
+// The two caregiver missed-record reminders. They are global system rules that the
+// service-record reminder scheduler creates itself, so clients recognise them by template key
+// (never by id) and show fixed timing words instead of the stored event and offset.
+exports.SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS = [
+    "SERVICE_RECORD_REMINDER",
+    "SERVICE_RECORD_MISSED_DATES",
+];
 // SERVICE_RECORD_LINK is scheduled by the dedicated service-record lifecycle
 // (it needs a signed URL and an assigned employee). Exposing it in the generic
 // rule builder would create a rule that cannot supply those values safely.
-exports.CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS = exports.SMS_TRIGGER_TEMPLATE_KEYS.filter((key) => key !== "SERVICE_RECORD_LINK");
+// The two missed-record reminders are created by their own scheduler for the
+// same reason (a link and the list of missed days).
+const DEDICATED_SMS_TRIGGER_TEMPLATE_KEYS = [
+    "SERVICE_RECORD_LINK",
+    ...exports.SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
+];
+exports.CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS = exports.SMS_TRIGGER_TEMPLATE_KEYS.filter((key) => !DEDICATED_SMS_TRIGGER_TEMPLATE_KEYS.includes(key));
 function getTriggerTemplateChannel(key) {
     return exports.SMS_TRIGGER_TEMPLATE_KEYS.includes(key) ? "sms" : "unsupported";
 }

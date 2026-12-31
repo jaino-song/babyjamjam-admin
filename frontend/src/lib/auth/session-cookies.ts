@@ -1,10 +1,13 @@
 import {
     AUTH_COOKIE_NAMES,
     ACCESS_TOKEN_MAX_AGE_SECONDS,
-    decodeRoleFromAccessToken,
+    decodeAccessTokenClaims,
     getSessionMaxAgeSeconds,
     isSecureAuthCookie,
 } from "@/lib/auth/session-policy";
+
+const BRANCH_HINT_COOKIE_NAMES = ["selected_branch_id", "selected_organization_id"];
+const BRANCH_HINT_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 type SameSite = "lax" | "strict" | "none";
 
@@ -36,13 +39,40 @@ function getBaseAuthCookieOptions(): Omit<CookieOptions, "maxAge"> {
     };
 }
 
+export function setBranchHintCookies(
+    cookieStore: Pick<AuthCookieStore, "set">,
+    claims: { branchId?: unknown; organizationId?: unknown },
+    currentCookies?: { get(name: string): { value: string } | undefined },
+): void {
+    const branchId = claims.branchId === undefined ? claims.organizationId : claims.branchId;
+    if (typeof branchId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(branchId)) {
+        return;
+    }
+
+    // These readable cookies provide UI context only.
+    const options = {
+        ...getBaseAuthCookieOptions(),
+        httpOnly: false,
+        maxAge: BRANCH_HINT_MAX_AGE_SECONDS,
+    };
+    for (const name of BRANCH_HINT_COOKIE_NAMES) {
+        if (currentCookies?.get(name)?.value !== branchId) {
+            cookieStore.set(name, branchId, options);
+        }
+    }
+}
+
 export function setAuthSessionCookies(
     cookieStore: AuthCookieStore,
     { accessToken, refreshToken, autoLogin = true }: AuthSessionInput,
 ): void {
-    const role = decodeRoleFromAccessToken(accessToken);
-    const maxAge = getSessionMaxAgeSeconds(role);
+    const claims = decodeAccessTokenClaims(accessToken);
+    const maxAge = getSessionMaxAgeSeconds(claims?.role);
     const baseOptions = getBaseAuthCookieOptions();
+
+    if (claims) {
+        setBranchHintCookies(cookieStore, claims);
+    }
 
     if (autoLogin) {
         cookieStore.set(AUTH_COOKIE_NAMES.accessToken, accessToken, {

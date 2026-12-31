@@ -6,18 +6,18 @@ const date = (value: string) => new Date(value);
 const client = { id: 10, branchId, name: "김산모", duration: 3,
     startDate: date("2026-09-07"), endDate: date("2026-09-09"), serviceStatus: "completed",
     allowSaturdayService: false, allowSundayService: false, allowHolidayService: false };
-const record = { id: "case-1", clientId: 10, branchId, version: 4, requiredSessionCount: 3,
+const record = { id: "case-1", babyId: null, babyName: null, clientId: 10, branchId, version: 4, requiredSessionCount: 3,
     startDate: date("2026-09-07"), endDate: date("2026-09-09"), plannedSessions: null };
 const schedule = { id: 55, branchId, clientId: 10, startDate: date("2026-09-07"), endDate: date("2026-09-09"),
-    replaced: false, terminatedAt: null, primaryEmployeeId: 9, secondaryEmployeeId: null,
-    primaryEmployee: { name: "이관리" },
-    serviceRecordAssignment: { id: "assignment-1", branchId, serviceRecordCaseId: "case-1",
-        scheduleId: 55, employeeId: 9, employeeNameSnapshot: "이관리",
-        startDate: date("2026-09-07"), endDate: date("2026-09-09") } };
+    replaced: false, terminatedAt: null, primaryEmployeeId: 9, secondaryEmployeeId: null };
+const assignment = { id: "assignment-1", branchId, serviceRecordCaseId: "case-1",
+    scheduleId: 55, employeeId: 9, employeeNameSnapshot: "이관리",
+    startDate: date("2026-09-07"), endDate: date("2026-09-09") };
 
 describe("branch-scoped service record alert sources", () => {
     const db = { client: { findMany: jest.fn() }, employee_schedule: { findMany: jest.fn() },
-        service_record_case: { findMany: jest.fn() }, service_record_day: { findMany: jest.fn() } };
+        service_record_case: { findMany: jest.fn() }, service_record_day: { findMany: jest.fn() },
+        client_baby: { findMany: jest.fn() }, service_record_assignment: { findMany: jest.fn() } };
     const repository = new SbClientRepository(db as unknown as PrismaService);
     beforeEach(() => {
         jest.resetAllMocks();
@@ -25,6 +25,8 @@ describe("branch-scoped service record alert sources", () => {
         db.employee_schedule.findMany.mockResolvedValue([schedule]);
         db.service_record_case.findMany.mockResolvedValue([record]);
         db.service_record_day.findMany.mockResolvedValue([]);
+        db.client_baby.findMany.mockResolvedValue([]);
+        db.service_record_assignment.findMany.mockResolvedValue([assignment]);
     });
 
     it("loads lean source fields in branch-scoped batches without tokens, signatures or answers", async () => {
@@ -40,10 +42,10 @@ describe("branch-scoped service record alert sources", () => {
         expect(db.service_record_case.findMany.mock.calls[0]![0].where).toMatchObject({
             branchId, client: { branchId, deletedAt: null },
         });
-        expect(db.employee_schedule.findMany.mock.calls[0]![0]).toMatchObject({
-            where: { branchId, clientId: { in: [10] }, client: { branchId, deletedAt: null }, primaryEmployee: { branchId } },
+        expect(db.employee_schedule.findMany.mock.calls[0]![0].where).toEqual({
+            branchId, clientId: { in: [10] }, client: { branchId, deletedAt: null }, primaryEmployee: { branchId },
         });
-        for (const table of [db.employee_schedule, db.service_record_case, db.service_record_day]) {
+        for (const table of [db.employee_schedule, db.service_record_case, db.service_record_day, db.service_record_assignment]) {
             const query = table.findMany.mock.calls[0]![0];
             expect(query.where.branchId).toBe(branchId);
             expect(query.take).toBeLessThanOrEqual(500);
@@ -51,13 +53,95 @@ describe("branch-scoped service record alert sources", () => {
         }
     });
 
+    it("selects only schedule scalars without fetching the primary employee relation", async () => {
+        await repository.findServiceRecordAlertCandidates(branchId);
+
+        const scheduleQueries = db.employee_schedule.findMany.mock.calls;
+        expect(scheduleQueries).toHaveLength(1);
+        const nestedEmployeeProjections = scheduleQueries.filter(([query]) => query.select?.primaryEmployee !== undefined);
+        expect(nestedEmployeeProjections.length).toBe(0);
+        const query = scheduleQueries[0]?.[0];
+        expect(query).not.toHaveProperty("include");
+        expect(query?.select).toStrictEqual({
+            id: true,
+            branchId: true,
+            clientId: true,
+            startDate: true,
+            endDate: true,
+            replaced: true,
+            terminatedAt: true,
+            primaryEmployeeId: true,
+            secondaryEmployeeId: true,
+        });
+    });
+
+    it("returns the assignment name snapshot and both schedule employee IDs", async () => {
+        const currentEmployeeName = "current-employee-display-name";
+        const secondaryEmployeeId = 12;
+        db.employee_schedule.findMany.mockResolvedValue([{
+            ...schedule, secondaryEmployeeId, primaryEmployee: { name: currentEmployeeName },
+        }]);
+
+        const result = await repository.findServiceRecordAlertCandidates(branchId);
+
+        expect(result[0]?.source.assignments).toMatchObject([{
+            employeeName: assignment.employeeNameSnapshot,
+            primaryEmployeeName: assignment.employeeNameSnapshot,
+            primaryEmployeeId: schedule.primaryEmployeeId,
+            secondaryEmployeeId,
+        }]);
+        expect(JSON.stringify(result).includes(currentEmployeeName)).toBe(false);
+        expect(db.service_record_assignment.findMany.mock.calls[0]![0].select.employeeNameSnapshot).toBe(true);
+    });
+
+    it.each(["CONFIRMED", "UNCONFIRMED", null])("projects same-case names only with %s confirmation", async (fetalConfirmation) => {
+        db.client.findMany.mockResolvedValue([{ ...client, fetalConfirmation }]);
+        db.client_baby.findMany.mockResolvedValue([
+            { id: "baby-first", clientId: client.id },
+            { id: "baby-second", clientId: client.id },
+        ]);
+        db.service_record_case.findMany.mockResolvedValue([
+            { ...record, babyId: "baby-second", babyName: " 이애기 " },
+            { ...record, id: "case-2", babyId: "baby-first", babyName: "이아기" },
+            { ...record, id: "retired-case", babyId: "baby-retired", babyName: "보관 이름" },
+        ]);
+        db.service_record_assignment.findMany.mockResolvedValue([
+            assignment,
+            { ...assignment, id: "assignment-2", serviceRecordCaseId: "case-2" },
+            { ...assignment, id: "retired-assignment", serviceRecordCaseId: "retired-case" },
+        ]);
+
+        const rows = await repository.findServiceRecordAlertCandidates(branchId);
+        expect(rows.map(({ source, rank, babyCount }) => [source.caseId, rank, babyCount])).toEqual([
+            ["case-1", 2, 2],
+            ["case-2", 1, 2],
+            ["retired-case", null, 2],
+        ]);
+        if (fetalConfirmation === "CONFIRMED") {
+            expect(rows[0]).toHaveProperty("babyName", "이애기");
+            expect(rows[1]).toHaveProperty("babyName", "이아기");
+        } else {
+            expect(rows[0]).not.toHaveProperty("babyName");
+            expect(rows[1]).not.toHaveProperty("babyName");
+        }
+        expect(rows[2]).not.toHaveProperty("babyName");
+        expect(db.client.findMany.mock.calls[0]![0].select.fetalConfirmation).toBe(true);
+        for (const { source } of rows) {
+            expect(source).not.toHaveProperty("babyName");
+            expect(source.client).not.toHaveProperty("fetalConfirmation");
+            expect(source.client).not.toHaveProperty("babyName");
+        }
+    });
+
     it("excludes absent cases and foreign assignment provenance", async () => {
         db.service_record_case.findMany.mockResolvedValue([]);
         expect(await repository.findServiceRecordAlertCandidates(branchId)).toEqual([]);
         db.service_record_case.findMany.mockResolvedValue([record]);
-        db.employee_schedule.findMany.mockResolvedValue([{ ...schedule,
-            serviceRecordAssignment: { ...schedule.serviceRecordAssignment, branchId: "other" } }]);
+        db.service_record_assignment.findMany.mockResolvedValue([]);
         expect(await repository.findServiceRecordAlertCandidates(branchId)).toEqual([]);
+        expect(db.service_record_assignment.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ branchId, serviceRecordCaseId: { in: [record.id] } }),
+        }));
     });
 
     it("normalizes UI record indexes while retaining canonical ambiguity", async () => {

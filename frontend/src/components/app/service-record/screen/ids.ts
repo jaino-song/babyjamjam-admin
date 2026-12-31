@@ -9,7 +9,7 @@
  * Only what the day-page and review blocks use is here. The phone, header,
  * service-date input, overview and root ids/copy belong to the steps that render them.
  */
-import type { DailyItem, DailyItemProblem } from "@babyjamjam/service-record-ui";
+import { DAILY_ITEMS, type DailyItem, type DailyItemProblem } from "@babyjamjam/service-record-ui";
 
 /** SRW:157 - a count input whose label is not already part of its item's label needs the item name. */
 export const countAccessibleName = (itemLabel: string, countLabel: string): string => {
@@ -89,6 +89,11 @@ export const countPlaceholder = (count: { k: string; unit?: string }): string =>
 /* ---- root screen, 기본정보 and overview (SRW lines in the comments) ---- */
 
 /** SRW:679 */
+export function dayPageTitle(page: { title: string; items: number[] }, babyLabel?: string | null): string {
+    return babyLabel && page.items.some((index) => DAILY_ITEMS[index]?.key === "temperature")
+        ? `${babyLabel} 기록` : page.title;
+}
+
 export const SCREEN_TITLE = "산모·신생아 건강관리 서비스 제공기록지";
 /** SRW:705-706 (shown on any screen once a planned-date vector is provided but invalid) */
 export const PLANNED_DATE_ERROR_COPY = "서버 일정 정보를 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.";

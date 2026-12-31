@@ -4,7 +4,7 @@ import type {
   MessageSenderApprovalResponse,
 } from "@babyjamjam/shared/types/message";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { settingsApi } from "@/services/api";
 
@@ -16,6 +16,8 @@ const mockBack = jest.fn();
 const mockToast = jest.fn();
 const mockUpdateBranchActivation = jest.fn();
 let mockSearchParams = new URLSearchParams();
+const DEFAULT_TRIGGER_RULES = [{ id: "system:service_record_link", isActive: true }];
+let mockTriggerRules: Array<{ id: string; isActive: boolean; templateKey?: string }> = DEFAULT_TRIGGER_RULES;
 
 const CONFIG: MessageAutomationPolicyConfigResponse = {
   version: "v1", permissions: { canRead: true, canWrite: true }, warnings: [],
@@ -171,7 +173,7 @@ jest.mock("@/hooks/use-toast", () => ({
 
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
   useMessageTriggerRules: () => ({
-    data: [{ id: "system:service_record_link", isActive: true }],
+    data: mockTriggerRules,
   }),
   useUpdateMessageTriggerRuleBranchActivation: () => ({
     mutate: mockUpdateBranchActivation,
@@ -234,6 +236,7 @@ describe("MessagesSettingsPage", () => {
       }),
     );
     mockSearchParams = new URLSearchParams();
+    mockTriggerRules = DEFAULT_TRIGGER_RULES;
     mockPush.mockReset();
     mockReplace.mockReset();
     mockBack.mockReset();
@@ -267,13 +270,13 @@ describe("MessagesSettingsPage", () => {
     expect(container.querySelector('[data-slot="list-pane"]')).toHaveClass("listPaneNoBottomPadding");
   });
 
-  it("shows only a spinner while the selected policy configuration loads", async () => {
+  it("shows a skeleton without a visible spinner while the selected policy configuration loads", async () => {
     mockedSettingsApi.getMessageAutomationConfig.mockImplementationOnce(() => new Promise(() => undefined));
     mockSearchParams = new URLSearchParams({ item: "trigger-dispatch" });
     renderPage();
-    const spinner = await screen.findByRole("status", { name: "메시지 설정을 불러오는 중" });
-    expect(spinner).toHaveAttribute("data-slot", "spinner");
-    expect(screen.queryByText("메시지 설정을 불러오는 중")).not.toBeInTheDocument();
+    const status = await screen.findByRole("status", { name: "메시지 설정을 불러오는 중" });
+    expect(status).toHaveClass("sr-only");
+    expect(status.parentElement?.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(2);
   });
 
   it("shows eight settings without an application item for an approved user", async () => {
@@ -312,7 +315,7 @@ describe("MessagesSettingsPage", () => {
     const { container, rerenderPage } = renderPage();
 
     fireEvent.click(
-      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+      await screen.findByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }),
     );
 
     expect(mockPush).toHaveBeenCalledWith("?item=quiet-hours", { scroll: false });
@@ -344,7 +347,7 @@ describe("MessagesSettingsPage", () => {
     const { rerenderPage } = renderPage();
 
     fireEvent.click(
-      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+      await screen.findByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }),
     );
     mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
     rerenderPage();
@@ -360,7 +363,7 @@ describe("MessagesSettingsPage", () => {
 
     mockSearchParams = new URLSearchParams();
     rerenderPage();
-    expect(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }))
+    expect(screen.getByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }))
       .not.toBeChecked();
   });
 
@@ -368,13 +371,15 @@ describe("MessagesSettingsPage", () => {
     const { rerenderPage } = renderPage();
 
     fireEvent.click(
-      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+      await screen.findByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }),
     );
     mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
     rerenderPage();
 
     fireEvent.click(screen.getByRole("button", { name: "설정 목록으로 돌아가기" }));
     const dialog = await screen.findByRole("dialog", { name: "변경 내용을 취소할까요?" });
+    expect(dialog).toHaveAccessibleDescription("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?");
+    expect(screen.getByText("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?")).toHaveClass("text-balance");
     expect(mockBack).not.toHaveBeenCalled();
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -388,7 +393,7 @@ describe("MessagesSettingsPage", () => {
     expect(mockedSettingsApi.updateMessageAutomationConfig).not.toHaveBeenCalled();
     mockSearchParams = new URLSearchParams();
     rerenderPage();
-    expect(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }))
+    expect(screen.getByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }))
       .not.toBeChecked();
   });
 
@@ -434,6 +439,55 @@ describe("MessagesSettingsPage", () => {
     );
     expect(mockedSettingsApi.updateMessageSettingsPolicyActivation)
       .not.toHaveBeenCalledWith("service-feedback-link", expect.anything());
+  });
+
+  describe("caregiver missed-record reminder switches", () => {
+    const REMINDER_RULES = [
+      { id: "system:service_record_link", isActive: true, templateKey: "SERVICE_RECORD_LINK" },
+      { id: "rule-uuid-reminder", isActive: true, templateKey: "SERVICE_RECORD_REMINDER" },
+      { id: "rule-uuid-missed", isActive: false, templateKey: "SERVICE_RECORD_MISSED_DATES" },
+    ];
+
+    it("lists both next to the caregiver-link switch, found by template key", async () => {
+      mockTriggerRules = REMINDER_RULES;
+      renderPage();
+
+      const link = await screen.findByRole("switch", { name: "제공기록지 링크 자동 발송 활성화" });
+      const reminder = screen.getByRole("switch", { name: "제공기록지 미작성 알림 활성화" });
+      const missed = screen.getByRole("switch", { name: "제공기록지 미제출 날짜 안내 활성화" });
+      const switches = screen.getAllByRole("switch");
+      expect(switches.indexOf(reminder)).toBe(switches.indexOf(link) + 1);
+      expect(switches.indexOf(missed)).toBe(switches.indexOf(link) + 2);
+      expect(reminder).toBeChecked();
+      expect(missed).not.toBeChecked();
+      expect(screen.getByText(/기록이 없는 날의 다음 날 오전 9시 · 담당 제공인력 · SMS/)).toBeInTheDocument();
+      expect(screen.getByText(/서비스 종료일 오전 9시 · 담당 제공인력 · SMS/)).toBeInTheDocument();
+    });
+
+    it("toggles each with the branch-activation call for that rule id", async () => {
+      mockTriggerRules = REMINDER_RULES;
+      renderPage();
+
+      fireEvent.click(await screen.findByRole("switch", { name: "제공기록지 미작성 알림 활성화" }));
+      expect(mockUpdateBranchActivation).toHaveBeenLastCalledWith(
+        { id: "rule-uuid-reminder", dto: { isActive: false } },
+        expect.objectContaining({ onError: expect.any(Function) }),
+      );
+      fireEvent.click(screen.getByRole("switch", { name: "제공기록지 미제출 날짜 안내 활성화" }));
+      expect(mockUpdateBranchActivation).toHaveBeenLastCalledWith(
+        { id: "rule-uuid-missed", dto: { isActive: true } },
+        expect.objectContaining({ onError: expect.any(Function) }),
+      );
+      expect(mockedSettingsApi.updateMessageSettingsPolicyActivation).not.toHaveBeenCalled();
+    });
+
+    it("adds nothing when the rules are not in the branch's list", async () => {
+      renderPage();
+
+      await screen.findByRole("switch", { name: "제공기록지 링크 자동 발송 활성화" });
+      expect(screen.queryByRole("switch", { name: /제공기록지 미작성 알림/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch", { name: /제공기록지 미제출 날짜 안내/ })).not.toBeInTheDocument();
+    });
   });
 
   it("shows the sender approval form for the unapproved-only deep link", async () => {
@@ -508,6 +562,28 @@ describe("MessagesSettingsPage", () => {
     fireEvent.click(itemButton);
 
     expect(mockPush).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses the reserved count badge content as settings queries settle", async () => {
+    let resolveApproval: (value: MessageSenderApprovalResponse) => void = () => undefined;
+    mockedSettingsApi.getMessageSenderApproval.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveApproval = resolve; }),
+    );
+    const { container } = renderPage();
+    const count = container.querySelector<HTMLElement>('[data-slot="settings-list-count"]')!;
+    const badge = count?.closest('[data-component$="_header_title-row_count"]');
+    const placeholder = count?.querySelector('[data-source-component="ListCountSkeleton"]');
+    expect(badge).toBeInTheDocument();
+    expect(placeholder).toBeInTheDocument();
+
+    await screen.findByRole("switch", { name: "중복 전송 확인 활성화" });
+    expect(placeholder).toBeInTheDocument();
+
+    await act(async () => { resolveApproval(APPROVED); });
+
+    expect(await within(count).findByText(`${POLICIES.policies.length + 3}개`)).toBeVisible();
+    expect(badge).toContainElement(count);
+    expect(placeholder).not.toBeInTheDocument();
   });
 
   it("keeps a deep-linked detail closed while settings are loading", async () => {

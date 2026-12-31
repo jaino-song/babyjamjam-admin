@@ -1,4 +1,5 @@
 /** Shared schedule conflict, planned-vector, token-expiry and automation-intent helpers. */
+import { setRecordBundleMemberExpiry } from "application/policies/service-record-link-bundle.policy";
 import { ConflictException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import {
@@ -8,9 +9,13 @@ import {
 
 import {
     persistClientMessageAutomationIntent,
+    persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
 } from "application/services/message-automation-intent-writer";
+import { EMPLOYEE_ASSIGNMENT_AUTOMATION_CHANGED_CANCEL_REASON } from "domain/constants/message-automation-intent";
+import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { problemBody } from "application/utils/problem-bodies";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { type KrBusinessDayCalendar } from "domain/utils/business-days";
 
@@ -93,6 +98,15 @@ export function parsePlannedVector(
     }
 }
 
+export async function writeClientSchedulePeriod(
+    tx: Prisma.TransactionClient,
+    scope: { branchId: string; clientId: number },
+    scheduleId: number,
+    period: { startDate?: Date; endDate?: Date },
+): Promise<void> {
+    await tx.employee_schedule.updateMany({ where: { ...scope, id: scheduleId }, data: period });
+}
+
 export async function refreshTokenExpiry(
     tx: Prisma.TransactionClient,
     branchId: string,
@@ -100,6 +114,12 @@ export async function refreshTokenExpiry(
     endDate: Date,
     options: { raiseOnly?: boolean } = {},
 ): Promise<void> {
+    if (typeof tx.admin_audit_event?.findFirst === "function") {
+        const record = await tx.service_record_case.findFirst({
+            where: { branchId, id: caseId }, select: { clientId: true },
+        });
+        if (record?.clientId != null && await readClientRecordCompletionLatch(tx, { branchId, clientId: record.clientId })) return;
+    }
     const expiresAt = getServiceRecordTokenExpiresAt(endDate);
     await tx.service_record_token.updateMany({
         where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null,
@@ -107,6 +127,9 @@ export async function refreshTokenExpiry(
         },
         data: { expiresAt },
     });
+    await setRecordBundleMemberExpiry(tx, {
+        branchId, caseId, ...(options.raiseOnly ? { expiresAt: { lt: expiresAt } } : {}),
+    }, expiresAt);
 }
 
 /**
@@ -120,7 +143,9 @@ export async function persistReevaluationIntents(
         branchId: string;
         clientId: number;
         scheduleIds: ReadonlyArray<number | null>;
+        supersededScheduleIds?: readonly number[];
         intentAt: Date;
+        recordCompletion?: boolean;
     },
 ): Promise<void> {
     const transaction = tx as unknown as {
@@ -135,16 +160,41 @@ export async function persistReevaluationIntents(
     ) {
         return;
     }
-    await persistClientMessageAutomationIntent(tx, {
-        branchId: params.branchId,
-        clientId: params.clientId,
-        includePast: false,
-        suppressGreeting: true,
-        intentAt: params.intentAt,
-    });
+    const superseded = new Set(params.supersededScheduleIds);
+    if (superseded.size) {
+        // The existing link revoke fence also revokes tokens after commit. Do
+        // not give the old schedule a fresh reevaluation job in the meantime.
+        await tx.message_trigger_job.updateMany({
+            where: {
+                branchId: params.branchId, clientId: params.clientId,
+                employeeScheduleId: { in: [...superseded] },
+                templateKey: { in: [MessageTriggerTemplateKey.EMPLOYEE_ASSIGNED, MessageTriggerTemplateKey.SERVICE_RECORD_LINK] },
+                status: "pending", canceledByUser: false,
+            },
+            data: {
+                status: "canceled", canceledAt: params.intentAt, nextAttemptAt: null,
+                cancelReason: EMPLOYEE_ASSIGNMENT_AUTOMATION_CHANGED_CANCEL_REASON,
+            },
+        });
+    }
+    if (params.recordCompletion) {
+        await persistClientDateMessageAutomationIntent(tx, {
+            branchId: params.branchId, clientId: params.clientId, intentAt: params.intentAt,
+            confirmation: "service-record-completion",
+            dateScope: { startDate: false, endDate: true, scheduleIds: [], recordCompletion: true },
+        });
+    } else {
+        await persistClientMessageAutomationIntent(tx, {
+            branchId: params.branchId,
+            clientId: params.clientId,
+            includePast: false,
+            suppressGreeting: true,
+            intentAt: params.intentAt,
+        });
+    }
     const scheduleIds = [...new Set(
         params.scheduleIds.filter((scheduleId): scheduleId is number => (
-            typeof scheduleId === "number" && Number.isInteger(scheduleId) && scheduleId > 0
+            typeof scheduleId === "number" && Number.isInteger(scheduleId) && scheduleId > 0 && !superseded.has(scheduleId)
         )),
     )].sort((left, right) => left - right);
     for (const scheduleId of scheduleIds) {

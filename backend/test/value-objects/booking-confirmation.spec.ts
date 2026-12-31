@@ -47,7 +47,7 @@ describe("booking confirmation status", () => {
         repository.setData([client]);
         const summary = await repository.getListSummary("branch-1");
         for (const tab of tabs) {
-            expect(matchesWhere(row, clientListTabWhere(tab, new Date("2026-10-07")))).toBe(tab === expected);
+            expect(matchesWhere(row, clientListTabWhere(tab, "branch-1", new Date("2026-10-07")))).toBe(tab === expected);
             expect((await repository.findAllPaginated("branch-1", 1, 10, undefined, tab)).total).toBe(tab === expected ? 1 : 0);
             expect(summary.byTab[tab]).toBe(tab === expected ? 1 : 0);
         }
@@ -55,7 +55,7 @@ describe("booking confirmation status", () => {
 
     it("requires confirmation in automatic tab predicates", () => {
         for (const tab of ["waiting", "active", "completed"] as const) {
-            expect(clientListTabWhere(tab, past).AND).toContainEqual({ bookingConfirmedAt: { not: null } });
+            expect(clientListTabWhere(tab, "branch-1", past).AND).toContainEqual({ bookingConfirmedAt: { not: null } });
         }
     });
 

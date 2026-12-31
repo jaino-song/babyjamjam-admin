@@ -4,6 +4,21 @@ import { Switch } from "@/components/ui/switch";
 import { AnimatedSlotList } from "../AnimatedSlotList";
 
 describe("AnimatedSlotList", () => {
+  it("fills the mounted card slots without replaying an entrance", () => {
+    const list = (isLoading: boolean) => (
+      <AnimatedSlotList items={isLoading ? [] : ["첫 행", "둘째 행"]} isLoading={isLoading}
+        loadingCount={2} render={({ item }) => item} />
+    );
+    const { container, rerender } = render(list(true));
+    const slots = Array.from(container.querySelectorAll('[data-slot="animated-slot-list-item"]'));
+    expect(slots).toHaveLength(2);
+    expect(slots[1]).not.toHaveClass("animate-v3-pop-up");
+    rerender(list(false));
+    expect(screen.getByText("둘째 행")).toBe(slots[1]);
+    expect(slots[1]).not.toHaveClass("animate-v3-pop-up");
+    expect(slots[1]).not.toHaveAttribute("data-state", "loading");
+  });
+
   it("honors loadingCount for card skeleton slots", () => {
     const { container } = render(
       <AnimatedSlotList
@@ -147,7 +162,7 @@ describe("AnimatedSlotList", () => {
       '[data-slot="fetching-more-indicator"]',
     );
     expect(indicatorBeforeFetch).toHaveAttribute("data-state", "idle");
-    expect(indicatorBeforeFetch).toHaveClass("opacity-0", "delay-0");
+    expect(indicatorBeforeFetch).toHaveAttribute("hidden");
 
     rerender(renderList(true));
 
@@ -160,7 +175,8 @@ describe("AnimatedSlotList", () => {
     );
     expect(indicatorDuringFetch).toBe(indicatorBeforeFetch);
     expect(indicatorDuringFetch).toHaveAttribute("data-state", "loading");
-    expect(indicatorDuringFetch).toHaveClass("opacity-100", "delay-200");
+    expect(indicatorDuringFetch).not.toHaveAttribute("hidden");
+    expect(indicatorDuringFetch).not.toHaveClass("transition-opacity");
   });
 });
 

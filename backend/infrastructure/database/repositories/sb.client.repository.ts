@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import { Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { ClientEntity } from "domain/entities/client.entity";
@@ -9,17 +10,17 @@ import {
     IClientRepository,
     InitialClientSchedule,
     buildClientListWhere,
+    type ClientListPage,
     ClientListSummary,
     ClientDeleteOutcome,
     ClientListTab,
     CLIENT_LIST_TAB_VALUES,
     clientListTabWhere,
+    type DashboardDueCandidate,
     getClientCalendarDayRange,
     getClientDateWindow,
     getClientListDateRanges,
-    getEffectiveClientServiceStatus,
     getKstDayInstantRange,
-    PaginatedResult,
 } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
@@ -31,8 +32,11 @@ import {
     isIncompleteContractSignal,
 } from "application/utils/current-contract-document";
 import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
+import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
+import { loadLatchedClientIds, loadLatchedClientTargets } from "../utils/client-service-record-completion-latch";
+import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
 import {
     hasColumn,
     type SchemaCapabilityClient,
@@ -40,6 +44,7 @@ import {
 import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
 import {
     isAutomaticServiceStatusTransitionAllowed,
+    resolveClientServiceState,
     ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
 import {
@@ -187,17 +192,20 @@ export class SbClientRepository implements IClientRepository {
                 select: {
                     id: true, branchId: true, name: true, duration: true, startDate: true, endDate: true,
                     serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
+                    fetalConfirmation: true,
                 },
             });
             if (clients.length === 0) break;
             const clientIds = clients.map((client) => client.id);
-            const [records, schedules] = await Promise.all([
-                this.prismaService.service_record_case.findMany({
-                    where: { branchId, clientId: { in: clientIds }, client: { branchId, deletedAt: null } },
-                    orderBy: { id: "asc" }, take: ALERT_CLIENT_PAGE_SIZE,
-                    select: { id: true, clientId: true, version: true, requiredSessionCount: true,
-                        startDate: true, endDate: true, plannedSessions: true },
-                }),
+            const [records, schedules, babies] = await Promise.all([
+                readAlertRelationPages((after: string | undefined) => this.prismaService.service_record_case.findMany({
+                    where: { branchId, clientId: { in: clientIds }, client: { branchId, deletedAt: null },
+                        OR: [{ babyId: null }, { baby: { active: true } }],
+                        ...(after === undefined ? {} : { id: { gt: after } }) },
+                    orderBy: { id: "asc" }, take: ALERT_RELATION_PAGE_SIZE,
+                    select: { id: true, babyId: true, clientId: true, version: true, requiredSessionCount: true,
+                        startDate: true, endDate: true, plannedSessions: true, babyName: true },
+                })),
                 readAlertRelationPages((after: number | undefined) => this.prismaService.employee_schedule.findMany({
                     where: { branchId, clientId: { in: clientIds }, client: { branchId, deletedAt: null },
                         primaryEmployee: { branchId }, ...(after === undefined ? {} : { id: { gt: after } }) },
@@ -205,14 +213,13 @@ export class SbClientRepository implements IClientRepository {
                     select: {
                         id: true, branchId: true, clientId: true, startDate: true, endDate: true,
                         replaced: true, terminatedAt: true, primaryEmployeeId: true, secondaryEmployeeId: true,
-                        primaryEmployee: { select: { name: true } },
-                        serviceRecordAssignment: {
-                            where: { branchId, serviceRecordCase: { branchId, client: { branchId, deletedAt: null } } },
-                            select: { id: true, branchId: true, serviceRecordCaseId: true, scheduleId: true,
-                                employeeId: true, startDate: true, endDate: true, employeeNameSnapshot: true },
-                        },
                     },
                 })),
+                this.prismaService.client_baby.findMany({
+                    where: { branchId, clientId: { in: clientIds }, active: true },
+                    select: { id: true, clientId: true },
+                    orderBy: { ordinal: "asc" },
+                }),
             ]);
             const caseIds = records.map((record) => record.id);
             const scheduleIds = schedules.map((schedule) => schedule.id);
@@ -226,68 +233,76 @@ export class SbClientRepository implements IClientRepository {
                     select: { id: true, serviceRecordCaseId: true, scheduleId: true, caseSessionIndex: true,
                         sessionIndex: true, serviceDate: true, employeeId: true },
                 }));
-            const recordsByClient = new Map(records.map((record) => [record.clientId, record]));
-            const schedulesByClient = new Map<number, typeof schedules>();
-            for (const schedule of schedules) {
-                const group = schedulesByClient.get(schedule.clientId) ?? [];
-                group.push(schedule);
-                schedulesByClient.set(schedule.clientId, group);
-            }
+            const recordAssignments = caseIds.length === 0 ? [] : await readAlertRelationPages((after: string | undefined) =>
+                this.prismaService.service_record_assignment.findMany({
+                    where: { branchId, serviceRecordCaseId: { in: caseIds }, scheduleId: { in: scheduleIds },
+                        ...(after === undefined ? {} : { id: { gt: after } }) },
+                    orderBy: { id: "asc" }, take: ALERT_RELATION_PAGE_SIZE,
+                    select: { id: true, branchId: true, serviceRecordCaseId: true, scheduleId: true,
+                        employeeId: true, startDate: true, endDate: true, employeeNameSnapshot: true },
+                }));
+            const schedulesById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
+            const clientsById = new Map(clients.map((client) => [client.id, client]));
             const daysByCase = new Map<string, typeof days>();
-            const daysBySchedule = new Map<number, typeof days>();
             for (const day of days) {
-                if (day.serviceRecordCaseId !== null) {
-                    const group = daysByCase.get(day.serviceRecordCaseId) ?? [];
-                    group.push(day);
-                    daysByCase.set(day.serviceRecordCaseId, group);
-                }
-                if (day.scheduleId !== null) {
-                    const group = daysBySchedule.get(day.scheduleId) ?? [];
-                    group.push(day);
-                    daysBySchedule.set(day.scheduleId, group);
-                }
+                if (day.serviceRecordCaseId === null) continue;
+                const group = daysByCase.get(day.serviceRecordCaseId) ?? [];
+                group.push(day);
+                daysByCase.set(day.serviceRecordCaseId, group);
             }
-            for (const client of clients) {
-                const record = recordsByClient.get(client.id);
-                const ownedSchedules = schedulesByClient.get(client.id) ?? [];
-                if (!record || ownedSchedules.length === 0 || ownedSchedules.some((schedule) =>
-                    !schedule.serviceRecordAssignment || schedule.serviceRecordAssignment.branchId !== branchId
-                    || schedule.serviceRecordAssignment.serviceRecordCaseId !== record.id)) continue;
-                const localDays = ownedSchedules.flatMap((schedule) => daysBySchedule.get(schedule.id) ?? []);
-                if (localDays.some((day) => day.serviceRecordCaseId !== null && day.serviceRecordCaseId !== record.id)) continue;
+            for (const record of records) {
+                const client = record.clientId === null ? undefined : clientsById.get(record.clientId);
+                if (!client) continue;
+                const { fetalConfirmation, ...sourceClient } = client;
+                const caseAssignments = recordAssignments.filter(({ serviceRecordCaseId }) => serviceRecordCaseId === record.id);
+                if (caseAssignments.length === 0) continue;
+                const familyBabies = babies.filter(({ clientId }) => clientId === client.id);
+                const rank = familyBabies.findIndex((baby) => baby.id === record.babyId) + 1;
+                const babyName = fetalConfirmation === "CONFIRMED" && familyBabies.length > 1 && rank > 0
+                    ? record.babyName?.trim() : null;
                 const sourceDays = daysByCase.get(record.id) ?? [];
+                const ownedScheduleIds = new Set(caseAssignments.map(({ scheduleId }) => scheduleId));
+                const singleton = records.filter(({ clientId }) => clientId === client.id).length === 1 && familyBabies.length <= 1;
+                const localDays = singleton
+                    ? [...sourceDays, ...days.filter((day) => day.serviceRecordCaseId === null && ownedScheduleIds.has(day.scheduleId))]
+                    : sourceDays;
                 const counts = new Map<number, number>();
                 for (const day of sourceDays) {
                     const index = day.caseSessionIndex ?? day.sessionIndex;
                     counts.set(index, (counts.get(index) ?? 0) + 1);
                 }
                 candidates.push({
+                    rank: rank || null,
+                    babyCount: familyBabies.length || null,
+                    ...(babyName ? { babyName } : {}),
+                    legacyName: record.babyId === null ? record.babyName : null,
                     source: {
                         caseId: record.id, caseVersion: record.version, requiredSessionCount: record.requiredSessionCount,
                         startDate: alertDate(record.startDate), endDate: alertDate(record.endDate),
                         plannedSessions: alertProjectionJson(record.plannedSessions),
-                        client: { ...client, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
+                        client: { ...sourceClient, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
                         sessions: sourceDays.map((day) => ({
                             sessionIndex: day.caseSessionIndex ?? day.sessionIndex, serviceDate: alertDate(day.serviceDate) ?? "",
                             scheduleId: day.scheduleId, employeeId: day.employeeId,
                             ambiguous: (counts.get(day.caseSessionIndex ?? day.sessionIndex) ?? 0) > 1,
                         })),
                         // Same field precedence as ServiceRecordEditRepository.loadSourceWithClient.
-                        assignments: ownedSchedules.map((schedule) => ({
-                            id: schedule.serviceRecordAssignment?.id ?? null,
-                            branchId: schedule.serviceRecordAssignment?.branchId ?? schedule.branchId,
-                            serviceRecordCaseId: schedule.serviceRecordAssignment?.serviceRecordCaseId ?? null,
-                            scheduleId: schedule.id,
-                            employeeId: schedule.serviceRecordAssignment?.employeeId ?? schedule.primaryEmployeeId,
-                            startDate: alertDate(schedule.serviceRecordAssignment?.startDate ?? schedule.startDate) ?? "",
-                            endDate: alertDate(schedule.serviceRecordAssignment?.endDate ?? schedule.endDate) ?? "",
-                            replaced: schedule.replaced,
-                            employeeName: schedule.serviceRecordAssignment?.employeeNameSnapshot ?? schedule.primaryEmployee.name,
-                            scheduleStartDate: alertDate(schedule.startDate) ?? "", scheduleEndDate: alertDate(schedule.endDate) ?? "",
-                            scheduleTerminatedAt: schedule.terminatedAt?.toISOString() ?? null,
-                            primaryEmployeeId: schedule.primaryEmployeeId, secondaryEmployeeId: schedule.secondaryEmployeeId,
-                            primaryEmployeeName: schedule.primaryEmployee.name,
-                        })),
+                        assignments: caseAssignments.flatMap((assignment) => {
+                            const schedule = assignment.scheduleId === null ? undefined : schedulesById.get(assignment.scheduleId);
+                            if (!schedule || schedule.clientId !== client.id) return [];
+                            return [{
+                                id: assignment.id, branchId: assignment.branchId,
+                                serviceRecordCaseId: assignment.serviceRecordCaseId, scheduleId: schedule.id,
+                                employeeId: assignment.employeeId ?? schedule.primaryEmployeeId,
+                                startDate: alertDate(assignment.startDate) ?? "", endDate: alertDate(assignment.endDate) ?? "",
+                                replaced: schedule.replaced || schedule.terminatedAt !== null,
+                                employeeName: assignment.employeeNameSnapshot,
+                                scheduleStartDate: alertDate(schedule.startDate) ?? "", scheduleEndDate: alertDate(schedule.endDate) ?? "",
+                                scheduleTerminatedAt: schedule.terminatedAt?.toISOString() ?? null,
+                                primaryEmployeeId: schedule.primaryEmployeeId, secondaryEmployeeId: schedule.secondaryEmployeeId,
+                                primaryEmployeeName: assignment.employeeNameSnapshot,
+                            }];
+                        }),
                     },
                     assignmentSessions: localDays.flatMap((day) => day.scheduleId === null ? [] : [{
                         scheduleId: day.scheduleId, sessionIndex: day.caseSessionIndex ?? day.sessionIndex, serviceDate: alertDate(day.serviceDate) ?? "",
@@ -316,6 +331,10 @@ export class SbClientRepository implements IClientRepository {
             fullPrice: true,
             grant: true,
             actualPrice: true,
+            originalDuration: true,
+            originalFullPrice: true,
+            originalGrant: true,
+            originalActualPrice: true,
             copaymentReceivedDate: true,
             startDate: true,
             endDate: true,
@@ -380,6 +399,19 @@ export class SbClientRepository implements IClientRepository {
         return client ? ClientMapper.toDomain(client) : null;
     }
 
+    private async lockClientRow(
+        branchid: string,
+        id: number,
+        transaction: Prisma.TransactionClient,
+    ): Promise<void> {
+        await transaction.$queryRaw`
+            SELECT "id"
+            FROM "client"
+            WHERE "id" = ${id} AND "branch_id" = ${branchid}::uuid AND "deleted_at" IS NULL
+            FOR UPDATE
+        `;
+    }
+
     async findByIdForUpdate(
         branchid: string,
         id: number,
@@ -389,12 +421,7 @@ export class SbClientRepository implements IClientRepository {
         // branch-scoped row lock. Callers must perform their comparison and
         // any mutation with this same transaction; an unlocked re-read is not
         // a substitute for this linearization point.
-        await transaction.$queryRaw`
-            SELECT "id"
-            FROM "client"
-            WHERE "id" = ${id} AND "branch_id" = ${branchid}::uuid AND "deleted_at" IS NULL
-            FOR UPDATE
-        `;
+        await this.lockClientRow(branchid, id, transaction);
         const select = await this.getClientSelect(transaction);
         const client = await transaction.client.findFirst({
             where: { id, branchId: branchid, deletedAt: null },
@@ -462,33 +489,39 @@ export class SbClientRepository implements IClientRepository {
         limit: number,
         search?: string,
         tab: ClientListTab = "all",
-    ): Promise<PaginatedResult<ClientEntity>> {
+        now?: Date,
+    ): Promise<ClientListPage> {
         const skip = (page - 1) * limit;
-        const ranges = getClientListDateRanges();
+        const ranges = getClientListDateRanges(now);
         const specialSearch = search !== undefined && requiresClientSearchFallback(search);
         const matchingIds = specialSearch
             ? await this.findSpecialSearchClientIds(branchid, search)
             : undefined;
-        const baseWhere = buildClientListWhere(
-            branchid,
-            specialSearch ? undefined : search,
-            tab,
-            ranges.todayStart,
-        );
-        const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
-
         try {
             const select = await this.getClientSelect();
-            const [clients, total] = await Promise.all([
-                this.prismaService.client.findMany({
-                    where,
-                    skip,
-                    take: limit,
-                    orderBy: { id: 'desc' },
-                    select,
-                }),
-                this.prismaService.client.count({ where }),
-            ]);
+            const { clients, total, recordCompletion } = await this.prismaService.$transaction(async (transaction) => {
+                const latchTargets = tab === "all" ? undefined : await loadLatchedClientTargets(transaction, branchid);
+                const latchIds = latchTargets?.map(Number) ?? [];
+                const baseWhere = buildClientListWhere(branchid, specialSearch ? undefined : search, tab, ranges.todayStart, latchIds);
+                const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
+                const [clients, total] = await Promise.all([
+                    transaction.client.findMany({
+                        where,
+                        skip,
+                        take: limit,
+                        orderBy: { id: 'desc' },
+                        select,
+                    }),
+                    transaction.client.count({ where }),
+                ]);
+                const recordCompletion = await loadClientRecordCompletion(
+                    transaction,
+                    branchid,
+                    clients.map(({ id }) => id),
+                    latchTargets === undefined ? undefined : new Set(latchTargets),
+                );
+                return { clients, total, recordCompletion };
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
             return {
                 data: clients.map((client) => ClientMapper.toDomain(client as any)),
@@ -496,11 +529,47 @@ export class SbClientRepository implements IClientRepository {
                 page,
                 limit,
                 totalPages: Math.ceil(total / limit),
+                recordCompletion,
             };
         } catch (error) {
+            if (getPrismaErrorCode(error) === "P2028") {
+                markPrismaTransactionBudgetExceeded(error);
+            }
             console.error('[ClientRepository] findAllPaginated error:', error);
             throw error;
         }
+    }
+
+    async findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]> {
+        if (ids.length === 0) return [];
+
+        const select = await this.getClientSelect();
+        const clients = await this.prismaService.client.findMany({
+            where: { branchId: branchid, deletedAt: null, id: { in: ids } },
+            select,
+        });
+        return clients.map((client) => ClientMapper.toDomain(client));
+    }
+
+    async findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]> {
+        const { dayStart } = getClientCalendarDayRange(now);
+        return this.prismaService.client.findMany({
+            where: {
+                branchId: branchid,
+                deletedAt: null,
+                OR: [{ startDate: { gte: dayStart } }, { endDate: { gte: dayStart } }],
+            },
+            select: {
+                id: true,
+                startDate: true,
+                endDate: true,
+                serviceStatus: true,
+                bookingConfirmedAt: true,
+                allowSaturdayService: true,
+                allowSundayService: true,
+                allowHolidayService: true,
+            },
+        });
     }
 
     async getListSummary(branchid: string, search?: string): Promise<ClientListSummary> {
@@ -518,15 +587,17 @@ export class SbClientRepository implements IClientRepository {
         const baseWhere = matchingIds === undefined
             ? buildClientListWhere(branchid, search, "all", ranges.todayStart)
             : this.withClientIds(baseWhereWithoutSearch, matchingIds);
+        const latchIds = await loadLatchedClientIds(this.prismaService, branchid);
         const whereForTab = (tab: ClientListTab): Prisma.clientWhereInput => {
             const withoutSearch = buildClientListWhere(
                 branchid,
                 undefined,
                 tab,
                 ranges.todayStart,
+                latchIds,
             );
             return matchingIds === undefined
-                ? buildClientListWhere(branchid, search, tab, ranges.todayStart)
+                ? buildClientListWhere(branchid, search, tab, ranges.todayStart, latchIds)
                 : this.withClientIds(withoutSearch, matchingIds);
         };
         const withPredicate = (predicate: Prisma.clientWhereInput): Prisma.clientWhereInput => {
@@ -541,8 +612,7 @@ export class SbClientRepository implements IClientRepository {
             };
         };
 
-        const [total, tabCounts, thisMonth, nextMonth, serviceEnd] = await Promise.all([
-            this.prismaService.client.count({ where: baseWhere }),
+        const [tabCounts, thisMonth, nextMonth, serviceEnd] = await Promise.all([
             Promise.all(
                 CLIENT_LIST_TAB_VALUES.map(async (tab) => [
                     tab,
@@ -570,7 +640,7 @@ export class SbClientRepository implements IClientRepository {
             this.prismaService.client.count({
                 where: withPredicate({
                     AND: [
-                        clientListTabWhere(SERVICE_STATUS.ACTIVE, ranges.todayStart),
+                        clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, ranges.todayStart, undefined, latchIds),
                         {
                             endDate: {
                                 gte: ranges.todayStart,
@@ -584,7 +654,7 @@ export class SbClientRepository implements IClientRepository {
 
         const byTab = Object.fromEntries(tabCounts) as Record<ClientListTab, number>;
         return {
-            total,
+            total: byTab.all,
             byTab,
             dueDate: {
                 thisMonth,
@@ -692,6 +762,9 @@ export class SbClientRepository implements IClientRepository {
         if (!transaction) return this.prismaService.$transaction(tx => this.update(branchid, client, tx));
         const db = transaction ?? this.prismaService;
         if (!await this.guardPointerChange(db, branchid, client.id, client.eDocId)) throw new Error("Client not found for branch");
+        const before = await db.client.findFirst({
+            where: { id: client.id, branchId: branchid, deletedAt: null }, select: { endDate: true },
+        });
         const select = await this.getClientSelect(db);
         const data = await this.getClientUpdateData(client, db);
         const result = await db.client.updateMany({
@@ -701,6 +774,9 @@ export class SbClientRepository implements IClientRepository {
         if (result.count === 0) {
             throw new Error("Client not found for branch");
         }
+        await enqueueContractEndDateSync(db, {
+            branchId: branchid, clientId: client.id, previousEndDate: before?.endDate,
+        });
         const updated = await db.client.findFirst({
             where: { id: client.id, branchId: branchid },
             select,
@@ -735,16 +811,28 @@ export class SbClientRepository implements IClientRepository {
             return "stale";
         }
 
-        const result = await this.prismaService.client.updateMany({
-            where: {
-                id,
-                branchId: branchid,
-                serviceStatus: expectedServiceStatus,
-            },
-            data: { serviceStatus: newServiceStatus },
-        });
+        return this.prismaService.$transaction(async (transaction): Promise<AutomaticServiceStatusUpdateResult> => {
+            // Case writers acquire this same client lock before changing completion.
+            await this.lockClientRow(branchid, id, transaction);
+            const facts = await transaction.client.findFirst({
+                where: { id, branchId: branchid, deletedAt: null },
+                select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
+            });
+            if (!facts || facts.serviceStatus !== expectedServiceStatus) {
+                return "stale";
+            }
 
-        return result.count === 1 ? "updated" : "stale";
+            const completion = (await loadClientRecordCompletion(transaction, branchid, [id])).get(id) ?? "none";
+            if (resolveClientServiceState(facts, completion, new Date()).status !== newServiceStatus) {
+                return "stale";
+            }
+
+            const result = await transaction.client.updateMany({
+                where: { id, branchId: branchid, serviceStatus: expectedServiceStatus, deletedAt: null },
+                data: { serviceStatus: newServiceStatus },
+            });
+            return result.count === 1 ? "updated" : "stale";
+        });
     }
 
     async updateIfTargetVersion(
@@ -762,6 +850,7 @@ export class SbClientRepository implements IClientRepository {
                 return null;
             }
 
+            const previousEndDate = current.endDate;
             current.update(updates, calendar);
             const data = await this.getClientUpdateData(current, tx);
             const updated = await tx.client.updateMany({
@@ -769,6 +858,9 @@ export class SbClientRepository implements IClientRepository {
                 data,
             });
             if (updated.count !== 1) return null;
+            if (current.endDate?.getTime() !== previousEndDate?.getTime()) {
+                await enqueueContractEndDateSync(tx, { branchId: branchid, clientId: id, previousEndDate });
+            }
 
             const select = await this.getClientSelect(tx);
             const row = await tx.client.findFirst({
@@ -801,6 +893,12 @@ export class SbClientRepository implements IClientRepository {
                 FROM (
                     SELECT 1 FROM "employee_schedule"
                     WHERE "client_id" = ${id}
+                    UNION ALL
+                    SELECT 1 FROM "client_baby"
+                    WHERE "branch_id" = ${branchid}::uuid AND "client_id" = ${id}
+                    UNION ALL
+                    SELECT 1 FROM "service_record_team_slot"
+                    WHERE "branch_id" = ${branchid}::uuid AND "client_id" = ${id}
                     UNION ALL
                     SELECT 1 FROM "service_record_case"
                     WHERE "client_id" = ${id}
@@ -1012,6 +1110,7 @@ export class SbClientRepository implements IClientRepository {
     ): Promise<ClientEntity[]> {
         const select = await this.getClientSelect();
         const { start, endExclusive } = getClientDateWindow(days, now);
+        const latchIds = await loadLatchedClientIds(this.prismaService, branchid);
 
         const clients = await this.prismaService.client.findMany({
             where: {
@@ -1021,6 +1120,7 @@ export class SbClientRepository implements IClientRepository {
                     gte: start,
                     lt: endExclusive,
                 },
+                AND: [clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, start, undefined, latchIds)],
             },
             select,
         });
@@ -1137,20 +1237,16 @@ export class SbClientRepository implements IClientRepository {
             clients.map((client) => client.id),
         );
 
+        const completion = await loadClientRecordCompletion(this.prismaService, branchid, clients.map(({ id }) => id));
         const skippedClientIds: number[] = [];
         const needingSend = clients.filter((client) =>
             isContractSendRequired(
                 {
                     clientId: client.id,
                     now,
-                    serviceStatus: getEffectiveClientServiceStatus(
-                        client.serviceStatus ?? null,
-                        client.startDate ?? null,
-                        client.endDate ?? null,
-                        client.bookingConfirmedAt,
-                        now,
-                    ),
+                    serviceStatus: resolveClientServiceState(client, completion.get(client.id) ?? "none", now).status,
                     startDate: client.startDate ?? null,
+                    endDate: client.endDate ?? null,
                     hasActiveContractDocument: isActiveContractSignal(latestContracts.get(client.id)),
                 },
                 calendar,

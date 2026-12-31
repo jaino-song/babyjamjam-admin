@@ -40,9 +40,12 @@ export type ReviewStepProps = Pick<
     | "onOpenSubmitModal"
     | "onEditSection"
 > & {
+    babyLabel?: string | null;
     onOpenDateSheet?: () => void;
     onDeleteSession?: () => void;
     serviceDateError?: string | null;
+    sessionLocked?: boolean;
+    sessionNeedsReview?: boolean;
 };
 
 function ReviewFieldRow({
@@ -74,6 +77,7 @@ function ReviewFieldRow({
  */
 export function ReviewStep({
     "data-component": root,
+    babyLabel,
     context,
     day,
     pageIdx,
@@ -81,6 +85,8 @@ export function ReviewStep({
     editing,
     clientSignature,
     busy,
+    sessionLocked = false,
+    sessionNeedsReview = false,
     defaultDate,
     onBack,
     onSignatureChange,
@@ -99,7 +105,7 @@ export function ReviewStep({
     const signatureValue = currentSession?.clientSignature ?? clientSignature;
     const isSignatureLocked = Boolean(currentSession?.clientSignature);
     const hasInvalidNumericAnswers = Object.keys(getServiceRecordNumericErrors(draft)).length > 0;
-    const submitDisabled = busy || !currentServiceDate || Boolean(serviceDateError) || !signatureValue || hasInvalidNumericAnswers || hasInvalidTextAnswers(draft);
+    const submitDisabled = busy || (!editing && !draft.paymentConfirmed) || !currentServiceDate || Boolean(serviceDateError) || !signatureValue || hasInvalidNumericAnswers || hasInvalidTextAnswers(draft);
 
     return (
         <>
@@ -119,7 +125,7 @@ export function ReviewStep({
                     titleAccessory={editing ? <StatusBadge data-component={child("body_submitted-badge")} variant="primary" className="text-xs">제출완료</StatusBadge> : undefined}
                 />
                 {editing && (
-                    <ReviewSection data-component={child("body_service-date")} titleId={child("body_service-date_title")} title={SERVICE_DATE_LABEL} tone="baby" onEdit={onOpenDateSheet}>
+                    <ReviewSection data-component={child("body_service-date")} titleId={child("body_service-date_title")} title={SERVICE_DATE_LABEL} tone="baby" onEdit={sessionLocked || currentSession?.insertedBlank ? undefined : onOpenDateSheet}>
                         <ReviewRow
                             data-component={child("body_service-date_row")}
                             labelId={child("body_service-date_row_label")}
@@ -140,9 +146,9 @@ export function ReviewStep({
                             key={section.id}
                             data-component={`${reviewComponent}_section`}
                             titleId={`${reviewComponent}_section_${section.id}-title`}
-                            title={section.title}
+                            title={section.id === "baby" ? babyLabel ?? section.title : section.title}
                             tone={section.tone === "finish" ? "etc" : section.tone}
-                            onEdit={editing ? () => onEditSection(sectionIndex) : undefined}
+                            onEdit={editing && !sessionLocked ? () => onEditSection(sectionIndex) : undefined}
                         >
                             {section.fields.map((field) => (
                                 <ReviewFieldRow key={field.key} dataComponent={reviewComponent} field={field} draft={draft} />
@@ -155,13 +161,13 @@ export function ReviewStep({
                     value={signatureValue ?? null}
                     signedAt={currentSession?.clientSignedAt ?? null}
                     onChange={onSignatureChange}
-                    locked={isSignatureLocked}
+                    locked={isSignatureLocked || sessionLocked}
                 />
             </div>
             <StickyActionBar data-component={child("body_confirmation-action")}>
-                {currentSession && <Button data-component={child("body_confirmation-action_delete")} type="button" variant="v3-outline" size="md" className="h-[46px] text-base border-v3-burgundy text-v3-burgundy" disabled={busy} onClick={onDeleteSession}>기록 삭제</Button>}
-                <Button className="h-[46px] text-base" type="button" variant="v3" size="md" disabled={submitDisabled} onClick={onOpenSubmitModal}>
-                    {SUBMIT_LABEL}
+                {currentSession && !currentSession.insertedBlank && <Button data-component={child("body_confirmation-action_delete")} type="button" variant="v3-outline" size="md" className="h-[46px] text-base border-v3-burgundy text-v3-burgundy" disabled={busy || sessionNeedsReview} onClick={onDeleteSession}>기록 삭제</Button>}
+                <Button className="h-[46px] text-base" type="button" variant="v3" size="md" disabled={sessionNeedsReview ? busy : submitDisabled} onClick={onOpenSubmitModal}>
+                    {sessionNeedsReview ? "최신 기록 확인" : SUBMIT_LABEL}
                 </Button>
             </StickyActionBar>
         </>

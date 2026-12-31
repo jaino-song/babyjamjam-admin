@@ -206,7 +206,7 @@ describe("ServiceRecordPage authentication restoration", () => {
                 .toHaveTextContent("서비스 기본정보");
         });
         expect(screen.queryByText("제공인력 본인 확인")).not.toBeInTheDocument();
-        expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/service-record/link-token/link");
+        expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/service-record/link-token/link", { signal: expect.any(AbortSignal) });
         expect(fetchMock).toHaveBeenNthCalledWith(
             2,
             "/api/service-record/link-token/context",
@@ -245,7 +245,7 @@ describe("ServiceRecordPage authentication restoration", () => {
             expect(document.querySelector('[data-component="mobile_service-record_wizard_body_service-title"]'))
                 .toBeInTheDocument();
         });
-        expect(fetchMock).toHaveBeenNthCalledWith(1, `/api/service-record/${clean}/link`);
+        expect(fetchMock).toHaveBeenNthCalledWith(1, `/api/service-record/${clean}/link`, { signal: expect.any(AbortSignal) });
         expect(window.location.pathname).toBe(`/service-record/${clean}`);
     });
 

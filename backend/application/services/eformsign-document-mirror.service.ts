@@ -156,7 +156,7 @@ export class EformsignDocumentMirrorService {
     ) {}
 
     async getStoredDetail(documentId: string): Promise<EformsignApiDocumentResponse | null> {
-        const state = await this.mirrorRepository.findState(documentId);
+        const state = await this.mirrorRepository.findStoredDetailState(documentId);
         return state?.permanentPurgeRequestedAt
             ? null
             : state?.detailPayload ?? null;
@@ -351,10 +351,10 @@ export class EformsignDocumentMirrorService {
 
     private async publishDocumentChange(documentId: string, reason: string): Promise<void> {
         try {
-            const state = await this.mirrorRepository.findState(documentId);
-            if (!state?.branchId) return;
+            const scope = await this.mirrorRepository.findDocumentScope(documentId);
+            if (!scope?.branchId) return;
             this.docsEventBus?.emit({
-                branchId: state.branchId,
+                branchId: scope.branchId,
                 documentId,
                 reason,
             });
@@ -667,13 +667,8 @@ export class EformsignDocumentMirrorService {
                 documentId,
                 detail: state.detailPayload,
                 ...(linkOptions ? { options: linkOptions } : {}),
-                ...(options.strictCompletionReconciliation
-                    ? {
-                        throwOnCompletionReconciliationError: true,
-                        ...(options.deferServiceRecordLifecycle
-                            ? { deferServiceRecordLifecycle: true }
-                            : {}),
-                    }
+                ...(options.strictCompletionReconciliation && options.deferServiceRecordLifecycle
+                    ? { deferServiceRecordLifecycle: true }
                     : {}),
             })
             : this.linkDocumentByPhoneUsecase.execute(

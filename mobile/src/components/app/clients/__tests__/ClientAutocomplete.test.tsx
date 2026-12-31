@@ -76,7 +76,7 @@ describe("ClientAutocomplete query states", () => {
 
     expect(screen.getByTestId("test-client-autocomplete")).toBeInTheDocument();
     expect(screen.getByText("고객 목록을 새로 불러오지 못했어요")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("textbox"));
+    fireEvent.click(screen.getByRole("combobox"));
     expect(screen.getByText("홍길동")).toBeInTheDocument();
   });
 

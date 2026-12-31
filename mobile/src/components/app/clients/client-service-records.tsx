@@ -1,11 +1,14 @@
 "use client";
+import { caseServiceRecordLinkAssignment, serviceRecordResetTarget } from "@babyjamjam/shared/utils";
 import { normalizeApiError } from "@babyjamjam/shared";
 
 
-import { createContext, useContext, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
     getServiceRecordStatusMeta,
     getSignatureStatusMeta,
+    serviceRecordBabyLabel,
+    serviceRecordCaseLabel,
     type ServiceRecordStatusMeta,
 } from "@babyjamjam/shared/constants/service-record-display";
 import { RefreshCw } from "lucide-react";
@@ -16,39 +19,59 @@ import {
     type ServiceRecordFieldDescriptor,
 } from "@babyjamjam/shared/constants/service-record-form-layout";
 import type {
+    AdminServiceRecordCaseSummary,
+    ResetServiceRecordLinkRequest,
     ServiceRecordAssignment,
     ServiceRecordCase,
     ServiceRecordHeader,
     ServiceRecordLinkStatus,
     ServiceRecordOverview,
+    ServiceRecordScheduleProjection,
     ServiceRecordSession,
     SignatureDocStatus,
 } from "@babyjamjam/shared/types/service-record";
 import { formatBirthdayYYMMDD } from "@babyjamjam/shared/utils/birthday";
+import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "@babyjamjam/shared/utils/business-days";
 import {
     formatDateForDisplay,
     formatDateTimeKo,
     parseDateForDisplay,
 } from "@babyjamjam/shared/utils/date";
+import { getExpectedSessionDateFromRecords } from "@babyjamjam/shared/utils/service-record-schedule";
 
 import { InfoCard, InfoRow } from "@/components/app/mobile-redesign/detail-sheet";
+import { ServiceRecordFormViewer } from "@/components/app/service-record/ServiceRecordFormViewer";
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { StatusBadge } from "@/components/app/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/hooks/useServiceRecords";
+import { Textarea } from "@/components/ui/textarea";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import {
+    isAmbiguousServiceRecordLinkRequest, prepareServiceRecordGroupLink,
+    useClientServiceRecords, useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink,
+} from "@/hooks/useServiceRecords";
 import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { ServiceRecordErrorBoundary } from "@/lib/observability/service-record-error-boundary";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
+import { activeServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 import { getServiceRecordAdminHref } from "@/lib/frontend-origin";
 import { cn } from "@/lib/utils";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 
-import { displayPeriodDate, outOfPeriodSessions, periodMismatchQuestion, periodFitToast } from "./period-mismatch";
+import { displayPeriodDate, outOfPeriodSessions, PERIOD_MISMATCH_WARNING_TITLE, periodMismatchQuestion, periodFitToast } from "./period-mismatch";
+
+export interface ServiceRecordLinkResetSelection {
+    caseId: string;
+    scheduleId: number;
+    employeeId: number;
+    assignmentVersion: number;
+    refresh?: () => void;
+}
 
 interface ClientServiceRecordsProps {
     "data-component": string;
@@ -60,6 +83,7 @@ interface ClientServiceRecordsProps {
     isRefreshing?: boolean;
     onRefresh?: () => void;
     onPeriodFitted?: () => Promise<void>;
+    onResetServiceRecordLink?: (selection: ServiceRecordLinkResetSelection) => void;
 }
 
 const ClientServiceRecordsDataComponentContext = createContext<string | null>(null);
@@ -73,6 +97,7 @@ function useClientServiceRecordsDataComponent(...parts: string[]): string {
 interface SessionSlot {
     sessionIndex: number;
     record: ServiceRecordSession | null;
+    expectedDate: string | null;
 }
 
 type LinkBadgeTone = "gray" | "blue" | "green" | "burgundy";
@@ -116,28 +141,66 @@ export function ClientServiceRecords({
     );
 }
 
-// Mirrors IMMUTABLE_FINALIZATION_STATUSES in backend/application/services/service-record-lifecycle.service.ts
-// used by service-record-period-mismatch.service.ts.
+// Mirrors service-record-period-mismatch.service.ts: a finalized case keeps or fits its
+// out-of-period sessions too, and only the seconds of document generation wait.
 const PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES = new Set<string>([
     "FINALIZING",
-    "FINALIZATION_FAILED",
-    "DOCUMENTS_CREATED",
-    "COMPLETED",
 ]);
 
 function ClientServiceRecordsContent({
     client,
     activeTab,
-    overview,
-    isLoading,
-    isError,
+    overview: householdOverview,
+    isLoading: isHouseholdLoading,
+    isError: isHouseholdError,
     isRefreshing = false,
-    onRefresh,
+    onRefresh: refreshHousehold,
     onPeriodFitted,
+    onResetServiceRecordLink,
 }: Omit<ClientServiceRecordsProps, "data-component">) {
     const dataComponent = useClientServiceRecordsDataComponent();
     const alertDataComponent = useClientServiceRecordsDataComponent("sessions-card", "out-of-period-alert");
+    const [selection, setSelection] = useState<{ clientId: number; caseId: string }>();
+    const selectedCaseId = selection?.clientId === client.id ? selection.caseId : undefined;
+    const selectedQuery = useClientServiceRecords(client.id, {
+        caseId: selectedCaseId, enabled: Boolean(selectedCaseId) && activeTab === "serviceRecords",
+    });
+    const overview = selectedCaseId ? selectedQuery.data : householdOverview;
+    const scheduleProjection = overview?.scheduleProjection;
+    const isLoading = selectedCaseId ? selectedQuery.isLoading : isHouseholdLoading;
+    const isError = selectedCaseId ? selectedQuery.isError : isHouseholdError;
+    const onRefresh = selectedCaseId ? () => void selectedQuery.refetch() : refreshHousehold;
+    const cases = overview?.cases ?? householdOverview?.cases ?? [];
+    const picker = cases.length > 1 || (!overview?.record && cases.length > 0) ? (
+        <ul data-component={`${dataComponent}_case-picker`} data-slot="case-picker" className="flex flex-wrap gap-2">
+            {cases.map((item) => {
+                const rankLabel = serviceRecordCaseLabel(item.babyId ? item : { ...item, babyCount: null });
+                const names = item.assignees.map(({ name }) => name).join(", ");
+                return <li key={item.caseId} data-component={`${dataComponent}_case-picker_option`} data-slot="option" className="min-w-0 max-w-full">
+                    <Button data-component={`${dataComponent}_case-picker_option_button`} data-slot="case-select"
+                        className="h-auto min-h-10 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere]"
+                        type="button" variant="outline" aria-pressed={selectedCaseId === item.caseId}
+                        onClick={() => setSelection({ clientId: client.id, caseId: item.caseId })}>
+                        {rankLabel}{names ? ` · ${names}` : ""} · {item.submittedSessions}/{item.totalSessions}회차{item.retired ? " · 보관" : ""}
+                    </Button>
+                </li>;
+            })}
+        </ul>
+    ) : null;
     const record = overview?.record ?? null;
+    const selectedCase = cases.find((item) => item.caseId === record?.id);
+    const babyLabel = !selectedCaseId || record?.id === selectedCaseId
+        ? activeServiceRecordBabyLabel(selectedCase, record?.header?.babyName ?? null) : null;
+    const retired = Boolean(selectedCase?.retired);
+    const credentialTarget = overview && serviceRecordResetTarget(overview, selectedCaseId);
+    const groupTarget = credentialTarget && "members" in credentialTarget.request ? credentialTarget.request : undefined;
+    const matchesCredential = (assignment: ServiceRecordAssignment) => {
+        if (retired || assignment.replaced) return false;
+        if (overview?.legacyLinkAssignment === undefined && !selectedCase?.babyId) return true;
+        return Boolean(credentialTarget?.scheduleId === assignment.scheduleId
+            && (!groupTarget || groupTarget.employeeId === assignment.employee.id));
+    };
+    const isSelectionFetching = selectedCaseId ? selectedQuery.isFetching : isRefreshing;
     const assignments = useMemo(
         () => sortAssignmentsNewestFirst(overview?.assignments ?? []),
         [overview?.assignments],
@@ -155,15 +218,15 @@ function ClientServiceRecordsContent({
     const [isMutating, setIsMutating] = useState(false);
     const isPeriodPending = isMutating || keepMutation.isPending || fitMutation.isPending;
     const handlePeriodMismatch = async (action: "keep" | "fit") => {
-        if (!canEditServiceRecord || !record?.startDate || !record.endDate || !unkept.length || mutationInFlight.current || isPeriodPending) return;
+        if (retired || !canEditServiceRecord || !record?.startDate || !record.endDate || !unkept.length || mutationInFlight.current || isPeriodPending) return;
         mutationInFlight.current = true;
         setIsMutating(true);
         const before = { startDate: record.startDate, endDate: record.endDate };
         try {
             if (action === "keep") {
-                await keepMutation.mutateAsync({ clientId: client.id, sessionIndexes: unkept.map((session) => session.sessionIndex) });
+                await keepMutation.mutateAsync({ clientId: client.id, ...(selectedCaseId ? { caseId: selectedCaseId } : {}), sessionIndexes: unkept.map((session) => session.sessionIndex) });
             } else {
-                const result = await fitMutation.mutateAsync({ clientId: client.id });
+                const result = await fitMutation.mutateAsync({ clientId: client.id, ...(selectedCaseId ? { caseId: selectedCaseId } : {}) });
                 const description = periodFitToast(before, result);
                 if (description) toast({ variant: "success", description });
                 await onPeriodFitted?.();
@@ -181,16 +244,12 @@ function ClientServiceRecordsContent({
         sessionIndex: number;
     } | null>(null);
 
-    const detailKey = `${activeTab}:${client.id}`;
+    const detailKey = `${activeTab}:${client.id}:${selectedCaseId ?? ""}`;
     const selectedAssignment = selectedEntry?.key === detailKey
         ? assignments.find((assignment) => assignment.scheduleId === selectedEntry.assignmentScheduleId) ?? null
         : null;
-    const selectedSession = selectedAssignment
-        ? selectedAssignment.sessions.find((session) => session.sessionIndex === selectedEntry?.sessionIndex) ?? null
-        : null;
-
     if (isLoading) {
-        return <ServiceRecordsSkeleton />;
+        return <>{picker}<ServiceRecordsSkeleton /></>;
     }
 
     // A failed load is not an empty result: with nothing cached, show the error with a retry.
@@ -217,6 +276,7 @@ function ClientServiceRecordsContent({
     ) : null;
 
     if (assignments.length === 0 && !record) {
+        if (picker) return <>{staleNotice}{picker}</>;
         return (
             <>
                 {staleNotice}
@@ -239,11 +299,20 @@ function ClientServiceRecordsContent({
                 data-source-component="ClientServiceRecords"
             >
                 {staleNotice}
-                <ServiceRecordSessionDetail
-                    record={selectedSession ?? null}
-                    sessionIndex={selectedEntry.sessionIndex}
-                    onBack={() => setSelectedEntry(null)}
-                />
+                <ServiceSessionSlots assignment={selectedAssignment} client={client} projection={scheduleProjection}>
+                    {(slots) => {
+                        const slot = slots[selectedEntry.sessionIndex - 1];
+                        return (
+                            <ServiceRecordSessionDetail
+                                record={slot?.record ?? null}
+                                babyLabel={babyLabel}
+                                expectedDate={slot?.expectedDate ?? null}
+                                sessionIndex={selectedEntry.sessionIndex}
+                                onBack={() => setSelectedEntry(null)}
+                            />
+                        );
+                    }}
+                </ServiceSessionSlots>
             </div>
         );
     }
@@ -256,84 +325,105 @@ function ClientServiceRecordsContent({
             className="detail-column"
         >
             {staleNotice}
-            {record ? <RecordStatusCard record={record} /> : null}
-            {record ? <ServiceHeaderCard header={record.header} delay={60} /> : null}
+            {picker}
+            {record ? <RecordStatusCard record={record} babyLabel={babyLabel} /> : null}
+            {record ? <ServiceHeaderCard header={record.header} babyLabel={babyLabel} delay={60} /> : null}
             {assignments.map((assignment, assignmentIndex) => (
                 <div
                     key={assignment.scheduleId}
                     className="detail-column"
-                    data-component={`${dataComponent}_assignment`}
+                    data-component={`${dataComponent}_assignment-${assignmentIndex + 1}`}
                     data-slot="client-service-records-assignment"
                 >
                     <LinkCard
+                        data-component={`${dataComponent}_assignment-${assignmentIndex + 1}_link-card`}
                         assignment={assignment}
                         clientId={client.id}
+                        caseId={selectedCaseId}
+                        formCaseId={record?.id}
+                        babyLabel={babyLabel}
+                        readOnly={!matchesCredential(assignment) || (Boolean(groupTarget) && (isSelectionFetching || isError))}
+                        target={matchesCredential(assignment) ? groupTarget : undefined}
+                        cases={cases}
+                        onResetLink={selectedCase?.babyId && groupTarget && onResetServiceRecordLink && matchesCredential(assignment)
+                            ? () => onResetServiceRecordLink({
+                                caseId: selectedCase.caseId,
+                                scheduleId: assignment.scheduleId,
+                                employeeId: groupTarget.employeeId,
+                                assignmentVersion: groupTarget.members[0].assignmentVersion,
+                                refresh: onRefresh,
+                            }) : undefined}
                         delay={assignmentIndex * 180}
                         showStatus={!record}
                     />
                     {!record ? <ServiceHeaderCard header={assignment.header} delay={assignmentIndex * 180 + 60} /> : null}
-                    <ServiceSessionsCard
-                        assignment={assignment}
-                        delay={assignmentIndex * 180 + 120}
-                        mismatchDates={mismatchDates}
-                        periodMismatchAlert={assignmentIndex === 0 && record && !PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status) && periodStart && periodEnd && unkept.length > 0 ? (
-                            <Alert
-                                variant="warning"
-                                className="mt-1 mb-2.5"
-                                data-component={alertDataComponent}
-                                dataComponents={{ icon: `${alertDataComponent}_icon`, content: `${alertDataComponent}_content` }}
-                            >
-                                <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>서비스 기간 밖에 기록된 회차가 있어요</AlertTitle>
-                                <AlertDescription data-component={`${alertDataComponent}_content_description`}>
-                                    {[...unkept.map((session) =>
-                                        `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,
-                                    ), periodMismatchQuestion(unkept, periodStart, periodEnd)].join(" ")}
-                                </AlertDescription>
-                                {canEditServiceRecord ? (
-                                    <div className="flex gap-2 mt-2.5" data-component={`${alertDataComponent}_content_actions`}>
-                                        <button
-                                            type="button"
-                                            data-component={`${alertDataComponent}_content_actions_keep`}
-                                            data-slot="period-mismatch-keep"
-                                            className="btn btn-secondary flex-1"
-                                            disabled={isPeriodPending}
-                                            onClick={() => void handlePeriodMismatch("keep")}
-                                        >
-                                            유지
-                                        </button>
-                                        <button
-                                            type="button"
-                                            data-component={`${alertDataComponent}_content_actions_fit`}
-                                            data-slot="period-mismatch-fit"
-                                            className="btn btn-primary flex-1"
-                                            disabled={isPeriodPending}
-                                            onClick={() => void handlePeriodMismatch("fit")}
-                                        >
-                                            변경
-                                        </button>
-                                    </div>
+                    <ServiceSessionSlots assignment={assignment} client={client} projection={scheduleProjection}>
+                        {(slots) => (
+                            <ServiceSessionsCard
+                                assignment={assignment}
+                                slots={slots}
+                                delay={assignmentIndex * 180 + 120}
+                                mismatchDates={mismatchDates}
+                                periodMismatchAlert={assignmentIndex === 0 && record && !retired && !PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status) && periodStart && periodEnd && unkept.length > 0 ? (
+                                    <Alert
+                                        variant="warning"
+                                        className="mt-1 mb-2.5"
+                                        data-component={alertDataComponent}
+                                        dataComponents={{ icon: `${alertDataComponent}_icon`, content: `${alertDataComponent}_content` }}
+                                    >
+                                        <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>{PERIOD_MISMATCH_WARNING_TITLE}</AlertTitle>
+                                        <AlertDescription data-component={`${alertDataComponent}_content_description`}>
+                                            {[...unkept.map((session) =>
+                                                `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,
+                                            ), periodMismatchQuestion(unkept, periodStart, periodEnd, record.plannedEndDate)].join(" ")}
+                                        </AlertDescription>
+                                        {canEditServiceRecord ? (
+                                            <div className="flex gap-2 mt-2.5" data-component={`${alertDataComponent}_content_actions`}>
+                                                <button
+                                                    type="button"
+                                                    data-component={`${alertDataComponent}_content_actions_keep`}
+                                                    data-slot="period-mismatch-keep"
+                                                    className="btn btn-secondary flex-1"
+                                                    disabled={isPeriodPending}
+                                                    onClick={() => void handlePeriodMismatch("keep")}
+                                                >
+                                                    유지
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    data-component={`${alertDataComponent}_content_actions_fit`}
+                                                    data-slot="period-mismatch-fit"
+                                                    className="btn btn-primary flex-1"
+                                                    disabled={isPeriodPending}
+                                                    onClick={() => void handlePeriodMismatch("fit")}
+                                                >
+                                                    변경
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                    </Alert>
                                 ) : null}
-                            </Alert>
-                        ) : null}
-                        isRefreshing={isRefreshing}
-                        onRefresh={onRefresh}
-                        onSelectSession={(sessionIndex, trigger) => {
-                            const selectSession = () => setSelectedEntry({
-                                key: detailKey,
-                                assignmentScheduleId: assignment.scheduleId,
-                                sessionIndex,
-                            });
-                            const scrollContainer = trigger.closest(".detail-body");
+                                isRefreshing={isRefreshing}
+                                onRefresh={onRefresh}
+                                onSelectSession={(sessionIndex, trigger) => {
+                                    const selectSession = () => setSelectedEntry({
+                                        key: detailKey,
+                                        assignmentScheduleId: assignment.scheduleId,
+                                        sessionIndex,
+                                    });
+                                    const scrollContainer = trigger.closest(".detail-body");
 
-                            if (scrollContainer instanceof HTMLElement && scrollContainer.scrollTop > 0) {
-                                scrollContainer.scrollTop = 0;
-                                window.requestAnimationFrame(selectSession);
-                                return;
-                            }
+                                    if (scrollContainer instanceof HTMLElement && scrollContainer.scrollTop > 0) {
+                                        scrollContainer.scrollTop = 0;
+                                        window.requestAnimationFrame(selectSession);
+                                        return;
+                                    }
 
-                            selectSession();
-                        }}
-                    />
+                                    selectSession();
+                                }}
+                            />
+                        )}
+                    </ServiceSessionSlots>
                 </div>
             ))}
             {record?.signatureDocs.map((signatureDoc) => (
@@ -346,14 +436,14 @@ function ClientServiceRecordsContent({
     );
 }
 
-function RecordStatusCard({ record }: { record: ServiceRecordCase }) {
+function RecordStatusCard({ record, babyLabel }: { record: ServiceRecordCase; babyLabel: string | null }) {
     const dataComponent = useClientServiceRecordsDataComponent("status-card");
     const statusLabel = getRecordStatusLabel(record.status);
     const submitted = record.sessions.filter((session) => session.locked).length;
 
     return (
         <div data-component={dataComponent}>
-            <InfoCard data-component={`${dataComponent}_info-card`} title="제공기록지 진행 상태">
+            <InfoCard data-component={`${dataComponent}_info-card`} title={babyLabel ? `${babyLabel} 제공기록지 진행 상태` : "제공기록지 진행 상태"}>
                 <InfoRow label="상태" value={statusLabel} />
                 <InfoRow
                     label="서비스 기간"
@@ -372,22 +462,63 @@ function getRecordStatusLabel(status: string): string {
 }
 
 function LinkCard({
+    "data-component": dataComponent,
     assignment,
     clientId,
+    caseId,
+    formCaseId,
+    babyLabel,
+    readOnly,
+    target,
+    cases,
+    onResetLink,
     delay,
     showStatus,
 }: {
+    "data-component": string;
     assignment: ServiceRecordAssignment;
     clientId: number;
+    caseId?: string;
+    formCaseId?: string;
+    babyLabel: string | null;
+    readOnly?: boolean;
+    target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
+    cases: AdminServiceRecordCaseSummary[];
+    onResetLink?: () => void;
     delay: number;
     showStatus: boolean;
 }) {
-    const dataComponent = useClientServiceRecordsDataComponent("link-card");
     const sendLinkMutation = useSendServiceRecordLink();
     const authUserQuery = useGetAuthUser();
     const canEditServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
     const [resendModalOpen, setResendModalOpen] = useState(false);
+    const [formViewerOpen, setFormViewerOpen] = useState(false);
     const [isSending, setIsSending] = useState(false);
+    const sendInFlight = useRef(false);
+    const [selection, setSelection] = useState<{ key: string; caseIds: string[] }>();
+    const [bundlePreview, setBundlePreview] = useState<{
+        scope: string;
+        data: Extract<Awaited<ReturnType<typeof prepareServiceRecordGroupLink>>, { version: 2 }>;
+    }>();
+    const defaultCaseId = target?.members[0]?.caseId;
+    const selectionKey = `${clientId}:${assignment.scheduleId}:${target?.employeeId}:${defaultCaseId}`;
+    const eligibleCases = target ? cases.flatMap((record) => {
+        const credential = caseServiceRecordLinkAssignment(record);
+        if (credential?.scheduleId !== assignment.scheduleId || credential.employeeId !== target.employeeId
+            || !record.babyId || record.rank === null) return [];
+        return [{ caseId: record.caseId, assignmentVersion: credential.assignmentVersion,
+            babyId: record.babyId, rank: record.rank, label: serviceRecordBabyLabel(record) ?? serviceRecordCaseLabel(record) }];
+    }).sort((a, b) => a.rank - b.rank) : [];
+    // Every baby of this caregiver is selected by default so the send carries one combined link.
+    const selectedCaseIds = eligibleCases.length > 1
+        ? selection?.key === selectionKey ? selection.caseIds : eligibleCases.map(({ caseId }) => caseId)
+        : [defaultCaseId];
+    const selectedBabies = eligibleCases.filter(({ caseId }) => selectedCaseIds.includes(caseId));
+    const sendTarget = target && eligibleCases.length > 1
+        ? { employeeId: target.employeeId, members: selectedBabies.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })) }
+        : target;
+    const scope = JSON.stringify([selectionKey, sendTarget, selectedBabies]);
+    const confirmedPreview = bundlePreview?.scope === scope ? bundlePreview.data : undefined;
     const statusMeta = LINK_STATUS_META[assignment.link.status];
     const isResend = assignment.link.status === "sent" || assignment.link.status === "failed";
     const showSentMetadata = assignment.link.status === "sent"
@@ -398,22 +529,43 @@ function LinkCard({
     const isExpired = assignment.link.token
         ? assignment.link.token.state === "expired" || isPastDate(expiresAt)
         : false;
+    // A link past its date that stays valid until the record is complete (missing value = false).
+    const validUntilRecordComplete = assignment.link.token?.validUntilRecordComplete === true;
     const isPending = isSending || sendLinkMutation.isPending;
     // A link in "sending" is already being delivered by the scheduler, so a manual
     // send is blocked to avoid a second SMS. "scheduled" stays sendable on purpose:
     // it is the manual "send now" path.
     const isLinkSending = assignment.link.status === "sending";
-    // The send handlers can run from a render older than the latest refresh, so they
-    // read the newest status through this ref instead of the captured prop.
-    const latestLinkStatusRef = useRef(assignment.link.status);
-    latestLinkStatusRef.current = assignment.link.status;
+    const actionBlocked = Boolean(readOnly || isLinkSending || sendTarget?.members.length === 0);
+    const latestSendState = useRef({ scope, actionBlocked });
+    latestSendState.current = { scope, actionBlocked };
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     const sendLink = async (): Promise<boolean> => {
-        if (latestLinkStatusRef.current === "sending") return false;
+        const canSend = () => mounted.current && !latestSendState.current.actionBlocked && latestSendState.current.scope === scope;
+        if (sendInFlight.current || !canSend() || (bundlePreview && !confirmedPreview)) return false;
+        sendInFlight.current = true;
         setIsSending(true);
         try {
+            const preview = confirmedPreview ?? (sendTarget && sendTarget.members.length > 1
+                ? await prepareServiceRecordGroupLink(assignment.scheduleId, sendTarget) : undefined);
+            if (!canSend()) return false;
+            if (preview?.version === 2 && !confirmedPreview) {
+                if (!preview.members.every(({ caseId, activeRank, babyId }) => selectedBabies.some((baby) =>
+                    baby.caseId === caseId && baby.rank === activeRank && baby.babyId === babyId))) {
+                    toast({ variant: "destructive", description: "제공기록지 배정이 변경되었어요." });
+                    return false;
+                }
+                setBundlePreview({ scope, data: preview });
+                return false;
+            }
             const result = await sendLinkMutation.mutateAsync({
-                scheduleId: assignment.scheduleId,
+                scheduleId: assignment.scheduleId, ...(sendTarget ? { target: sendTarget } : caseId ? { caseId } : {}),
+                ...(preview && { preview }),
                 clientId,
             });
             // The outcome is decided by the job status alone: `ok` is false for
@@ -440,14 +592,18 @@ function LinkCard({
                 description: getErrorDescription(error),
                 variant: "destructive",
             });
+            if (confirmedPreview && isAmbiguousServiceRecordLinkRequest(error)) return false;
         } finally {
+            sendInFlight.current = false;
             setIsSending(false);
         }
+        setBundlePreview(undefined);
         return true;
     };
 
     const handleSendClick = () => {
-        if (isLinkSending) return;
+        if (actionBlocked) return;
+        setBundlePreview(undefined);
         if (isResend) {
             setResendModalOpen(true);
             return;
@@ -461,8 +617,15 @@ function LinkCard({
         if (attempted) setResendModalOpen(false);
     };
 
+    const actionLabel = selectedBabies.length > 1 ? selectedBabies.map(({ label }) => label).join(", ")
+        : selectedBabies[0]?.caseId !== defaultCaseId ? selectedBabies[0]?.label : babyLabel;
+    const resendQuestion = actionLabel && !readOnly
+        ? `${actionLabel} 제공기록지 메시지를 재전송하시겠습니까?`
+        : "제공기록지 메시지를 재전송하시겠습니까?";
+    const previewDataComponent = `${dataComponent}_resend-approval_body`;
+
     return (
-        <InfoCard data-component={dataComponent} title="제공기록지 작성 링크" delay={delay}>
+        <InfoCard data-component={dataComponent} title={babyLabel && !readOnly ? `${babyLabel} 제공기록지 작성 링크` : "제공기록지 작성 링크"} delay={delay}>
             {showStatus ? (
                 <InfoRow
                     label="상태"
@@ -497,15 +660,38 @@ function LinkCard({
                     }
                 />
             ) : null}
-            <InfoRow
-                label="링크 만료"
-                value={
-                    <span className="status-value-with-time">
-                        <span>{formatDateTimeKo(expiresAt)}</span>
-                        {isExpired ? <span className="badge-mini burgundy">만료됨</span> : null}
-                    </span>
-                }
-            />
+            {validUntilRecordComplete ? (
+                <InfoRow label="링크 유효" value="기록지가 완성될 때까지 유효" />
+            ) : (
+                <InfoRow
+                    label="링크 만료"
+                    value={
+                        <span className="status-value-with-time" data-slot="status-value-with-time"
+                            data-component={`${dataComponent}_expiry`}>
+                            <span>{formatDateTimeKo(expiresAt)}</span>
+                            {isExpired ? <span className="badge-mini burgundy">만료됨</span> : null}
+                        </span>
+                    }
+                />
+            )}
+            {eligibleCases.length > 1 ? (
+                <fieldset data-component={`${dataComponent}_send-targets`} data-slot="send-targets" className="space-y-2">
+                    <legend>발송 대상</legend>
+                    <div className="flex flex-wrap gap-2">
+                        {eligibleCases.map(({ caseId, label, rank }) => (
+                            <Button key={caseId} type="button" size="sm" variant={selectedCaseIds.includes(caseId) ? "v3-soft" : "outline"}
+                                className="h-auto min-h-9 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere]"
+                                data-component={`${dataComponent}_send-targets_baby-${rank}`}
+                                aria-pressed={selectedCaseIds.includes(caseId)} disabled={readOnly || isPending}
+                                onClick={() => setSelection({ key: selectionKey, caseIds: selectedCaseIds.includes(caseId)
+                                    ? selectedBabies.filter((baby) => baby.caseId !== caseId).map((baby) => baby.caseId)
+                                    : [...selectedBabies.map((baby) => baby.caseId), caseId] })}>
+                                {label}
+                            </Button>
+                        ))}
+                    </div>
+                </fieldset>
+            ) : null}
             <div className="detail-actions card-actions flex-col">
                 <button
                     type="button"
@@ -513,13 +699,19 @@ function LinkCard({
                     data-component={isResend
                         ? `${dataComponent}_actions_resend`
                         : `${dataComponent}_actions_send`}
-                    disabled={isPending || isLinkSending}
+                    disabled={actionBlocked || isPending}
                     aria-busy={isPending || undefined}
                     data-loading={isPending ? "" : undefined}
                     onClick={handleSendClick}
                 >
                     <ButtonLoadingContent loading={isPending} loadingLabel="발송 중">제공기록지 링크 발송</ButtonLoadingContent>
                 </button>
+                {onResetLink && canEditServiceRecord ? (
+                    <Button type="button" variant="outline" disabled={readOnly}
+                        data-component={`${dataComponent}_actions_reset`} onClick={onResetLink}>
+                        제공기록지 링크 재설정
+                    </Button>
+                ) : null}
                 {isLinkSending ? (
                     <p className="info-row-value-muted" role="status">
                         발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.
@@ -534,7 +726,7 @@ function LinkCard({
                         data-component={`${dataComponent}_actions_edit-service-record`}
                     >
                         <a
-                            href={getServiceRecordAdminHref(clientId)}
+                            href={`${getServiceRecordAdminHref(clientId)}${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ""}`}
                             target="_blank"
                             rel="noopener noreferrer"
                         >
@@ -542,26 +734,74 @@ function LinkCard({
                         </a>
                     </Button>
                 ) : null}
+                {canEditServiceRecord && formCaseId ? (
+                    <Button
+                        type="button"
+                        variant="v3-outline"
+                        size="md"
+                        className="w-full"
+                        data-component={`${dataComponent}_actions_view-form`}
+                        onClick={(event) => {
+                            event.currentTarget.focus();
+                            setFormViewerOpen(true);
+                        }}
+                    >
+                        문서로 보기
+                    </Button>
+                ) : null}
             </div>
+            {formCaseId ? (
+                <ServiceRecordFormViewer
+                    data-component={`${dataComponent}_form-viewer`}
+                    open={formViewerOpen}
+                    onClose={() => setFormViewerOpen(false)}
+                    clientId={clientId}
+                    caseId={formCaseId}
+                    babyLabel={babyLabel}
+                />
+            ) : null}
             <ApprovalTwoButtonModal
-                open={resendModalOpen}
+                open={resendModalOpen || Boolean(bundlePreview)}
                 onOpenChange={(open) => {
                     if (!isPending) {
                         setResendModalOpen(open);
+                        if (!open) setBundlePreview(undefined);
                     }
                 }}
                 data-component={`${dataComponent}_resend-approval`}
-                title="제공기록지 메시지를 재전송하시겠습니까?"
+                title={resendModalOpen ? resendQuestion : "제공기록지 메시지를 발송하시겠습니까?"}
                 description={isLinkSending
                     ? "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요."
-                    : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."}
+                    : bundlePreview && !confirmedPreview ? "제공기록지 배정이 변경되었어요. 대상을 다시 선택해 주세요."
+                    : confirmedPreview ? `${actionLabel} · 제공기록지 링크 1개`
+                    : `${selectedBabies.length > 1 ? "제공기록지를 함께 작성하는 통합 링크를" : "제공기록지 작성 링크가 포함된 메시지를"} 다시 전송합니다. ${resendQuestion}`}
                 isDescriptionVisuallyHidden={false}
-                approvalLabel="메시지 재전송"
-                pendingLabel="메시지 재전송 중"
-                approvalDisabled={isLinkSending}
+                size={confirmedPreview ? "detail" : "compact"}
+                approvalLabel={resendModalOpen ? "메시지 재전송" : "메시지 발송"}
+                pendingLabel={resendModalOpen ? "메시지 재전송 중" : "메시지 발송 중"}
+                approvalDisabled={actionBlocked || Boolean(bundlePreview && !confirmedPreview)}
                 isPending={isPending}
                 onApprove={handleConfirmResend}
-            />
+            >
+                {confirmedPreview && !actionBlocked ? (
+                    <div className="space-y-2">
+                        <Textarea data-component={`${previewDataComponent}_message-preview`}
+                            aria-label="메시지 미리보기" value={confirmedPreview.previewContent} readOnly rows={5} />
+                        <Button data-component={`${previewDataComponent}_copy-link`} type="button" variant="outline"
+                            onClick={async () => {
+                                if (latestSendState.current.actionBlocked || latestSendState.current.scope !== scope) return;
+                                try {
+                                    await navigator.clipboard.writeText(confirmedPreview.serviceRecordUrl);
+                                    toast({ variant: "success", description: "제공기록지 링크를 복사했어요" });
+                                } catch {
+                                    toast({ variant: "destructive", description: "링크를 복사하지 못했어요" });
+                                }
+                            }}>
+                            링크 복사
+                        </Button>
+                    </div>
+                ) : null}
+            </ApprovalTwoButtonModal>
         </InfoCard>
     );
 }
@@ -591,9 +831,11 @@ function SignatureDocumentCard({ signatureDoc }: { signatureDoc: SignatureDocSta
 
 function ServiceHeaderCard({
     header,
+    babyLabel,
     delay,
 }: {
     header: ServiceRecordHeader | null;
+    babyLabel?: string | null;
     delay: number;
 }) {
     const dataComponent = useClientServiceRecordsDataComponent("header-card");
@@ -607,13 +849,14 @@ function ServiceHeaderCard({
                         label="산모 생년월일"
                         value={header.momBirth ? formatBirthdayYYMMDD(header.momBirth) : "-"}
                     />
-                    <InfoRow label="신생아 성명" value={header.babyName ?? "-"} />
+                    <InfoRow data-component={`${dataComponent}_baby-name`} label={`${babyLabel ?? "신생아"} 성명`} value={header.babyName ?? "-"} />
                     <InfoRow
-                        label="신생아 출생일자"
+                        data-component={`${dataComponent}_baby-birth`}
+                        label={`${babyLabel ?? "신생아"} 출생일자`}
                         value={header.babyBirth ? formatBirthdayYYMMDD(header.babyBirth) : "-"}
                     />
                     <InfoRow label="분만형태" value={header.deliveryType ?? "-"} />
-                    <InfoRow label="신생아 몸무게" value={formatBabyWeight(header.babyWeight)} />
+                    <InfoRow data-component={`${dataComponent}_baby-weight`} label={`${babyLabel ?? "신생아"} 몸무게`} value={formatBabyWeight(header.babyWeight)} />
                 </>
             ) : (
                 <div
@@ -629,6 +872,7 @@ function ServiceHeaderCard({
 
 function ServiceSessionsCard({
     assignment,
+    slots,
     delay,
     mismatchDates,
     periodMismatchAlert,
@@ -637,6 +881,7 @@ function ServiceSessionsCard({
     onSelectSession,
 }: {
     assignment: ServiceRecordAssignment;
+    slots: SessionSlot[];
     delay: number;
     mismatchDates: Map<number, string>;
     periodMismatchAlert: ReactNode;
@@ -645,7 +890,6 @@ function ServiceSessionsCard({
     onSelectSession: (sessionIndex: number, trigger: HTMLElement) => void;
 }) {
     const dataComponent = useClientServiceRecordsDataComponent("sessions-card");
-    const slots = buildSessionSlots(assignment);
     const lockedCount = assignment.sessions.filter((session) => session.locked).length;
     const draftCount = assignment.sessions.filter((session) => !session.locked).length;
 
@@ -718,7 +962,7 @@ function SessionRow({
         ? record.locked
             ? `제출 ${formatDateTimeKo(record.submittedAt ?? record.updatedAt)}`
             : `마지막 저장 ${formatDateTimeKo(record.updatedAt)} · 작성 중`
-        : "날짜 미정";
+        : formatUnwrittenSessionDate(slot.expectedDate);
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -750,10 +994,14 @@ function SessionRow({
 
 function ServiceRecordSessionDetail({
     record,
+    babyLabel,
+    expectedDate,
     sessionIndex,
     onBack,
 }: {
     record: ServiceRecordSession | null;
+    babyLabel: string | null;
+    expectedDate: string | null;
     sessionIndex: number;
     onBack: () => void;
 }) {
@@ -784,7 +1032,7 @@ function ServiceRecordSessionDetail({
                             ? <>제공일 {formatDateKo(record.serviceDate)} · {record.locked
                                 ? `제출 ${formatTimeKo(record.submittedAt ?? record.updatedAt)}`
                                 : `마지막 저장 ${formatTimeKo(record.updatedAt)}`}</>
-                            : <>날짜 미정</>}
+                            : formatUnwrittenSessionDate(expectedDate)}
                     </div>
                 </div>
                 <span className="message-detail-subtitle">
@@ -793,7 +1041,11 @@ function ServiceRecordSessionDetail({
             </div>
 
             {SERVICE_RECORD_FORM_LAYOUT.map((section) => (
-                <InfoCard data-component={`${dataComponent}_section-${section.id}`} key={section.id} title={section.title}>
+                <InfoCard
+                    data-component={`${dataComponent}_section-${section.id}`}
+                    key={section.id}
+                    title={section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
+                >
                     {section.fields.map((field) => (
                         <SessionFieldRow
                             key={field.key}
@@ -909,7 +1161,60 @@ function sortAssignmentsNewestFirst(assignments: ServiceRecordAssignment[]): Ser
     });
 }
 
-function buildSessionSlots(assignment: ServiceRecordAssignment): SessionSlot[] {
+interface ServiceSessionSlotsProps {
+    assignment: ServiceRecordAssignment;
+    client: Client;
+    projection?: ServiceRecordScheduleProjection;
+    children: (slots: SessionSlot[]) => ReactNode;
+}
+
+function ServiceSessionSlots({ assignment, client, projection, children }: ServiceSessionSlotsProps) {
+    if (projection === undefined) {
+        return <FallbackServiceSessionSlots assignment={assignment} client={client}>{children}</FallbackServiceSessionSlots>;
+    }
+
+    const plannedSessions = projection.blockingReasons.length === 0
+        ? projection.entries.filter((entry) => entry.scheduleId === assignment.scheduleId)
+        : [];
+    const datesByIndex = new Map(plannedSessions.map((entry) => [entry.sessionIndex, entry.serviceDate]));
+    return children(buildSessionSlots(assignment, (sessionIndex) => datesByIndex.get(sessionIndex) ?? null));
+}
+
+function FallbackServiceSessionSlots({ assignment, client, children }: Omit<ServiceSessionSlotsProps, "projection">) {
+    const calendarYears = useMemo(() => {
+        const years = new Set<number>();
+        for (const date of [assignment.startDate, ...assignment.sessions.map((session) => session.serviceDate)]) {
+            const datePart = datePartOf(date);
+            if (datePart) {
+                const year = Number(datePart.slice(0, 4));
+                years.add(year);
+                years.add(year + 1);
+            }
+        }
+        return [...years];
+    }, [assignment.startDate, assignment.sessions]);
+    const { calendar: branchCalendar } = useBusinessDayCalendar({ extraYears: calendarYears });
+    const saturday = client.allowSaturdayService ?? false;
+    const sunday = client.allowSundayService ?? false;
+    const holiday = client.allowHolidayService ?? false;
+    const calendar = useMemo(
+        () => branchCalendar.withServiceDays({ saturday, sunday, holiday }),
+        [branchCalendar, saturday, sunday, holiday],
+    );
+
+    return children(buildSessionSlots(assignment, (sessionIndex) => getFallbackSessionDate(assignment, sessionIndex, calendar)));
+}
+
+function getFallbackSessionDate(assignment: ServiceRecordAssignment, sessionIndex: number, calendar: KrBusinessDayCalendar): string | null {
+    try {
+        return getExpectedSessionDateFromRecords(assignment.startDate, sessionIndex, assignment.sessions, calendar);
+    } catch (error) {
+        if (error instanceof UnsupportedKoreanHolidayYearError) return null;
+        throw error;
+    }
+}
+
+function buildSessionSlots(assignment: ServiceRecordAssignment, getExpectedDate: (sessionIndex: number) => string | null): SessionSlot[] {
     const total = Math.max(
         assignment.totalSessions,
         assignment.sessions.reduce((max, session) => Math.max(max, session.sessionIndex), 0),
@@ -917,11 +1222,17 @@ function buildSessionSlots(assignment: ServiceRecordAssignment): SessionSlot[] {
     const sessionsByIndex = new Map(assignment.sessions.map((session) => [session.sessionIndex, session]));
     return Array.from({ length: total }, (_, index) => {
         const sessionIndex = index + 1;
+        const record = sessionsByIndex.get(sessionIndex) ?? null;
         return {
             sessionIndex,
-            record: sessionsByIndex.get(sessionIndex) ?? null,
+            record,
+            expectedDate: record ? null : getExpectedDate(sessionIndex),
         };
     });
+}
+
+function formatUnwrittenSessionDate(expectedDate: string | null): string {
+    return expectedDate ? `예정 ${formatDateKo(expectedDate)}` : "날짜 미정";
 }
 
 // Mirrors getServiceRecordTokenExpiresAt (end + CAREGIVER_DATE_WINDOW_DAYS + 1)

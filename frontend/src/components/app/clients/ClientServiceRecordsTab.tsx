@@ -1,4 +1,11 @@
 "use client";
+
+import { caseServiceRecordLinkAssignment, serviceRecordResetTarget } from "@babyjamjam/shared/utils";
+import type { ServiceRecordLinkResetSelection } from "./ServiceRecordLinkResetDialog";
+
+import { ServiceRecordCasePicker } from "@/components/app/service-record/ServiceRecordCasePicker";
+import { ServiceRecordFormDialog } from "@/components/app/service-record/ServiceRecordFormDialog";
+import { activeCaseBabyLabel, caseSummaryWithSavedHeader, serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import Link from "next/link";
 
 
@@ -6,6 +13,8 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import {
     getServiceRecordStatusMeta,
     getSignatureStatusMeta,
+    serviceRecordBabyLabel,
+    serviceRecordCaseLabel,
 } from "@babyjamjam/shared/constants/service-record-display";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
@@ -50,8 +59,10 @@ import {
     SERVICE_RECORD_LAYOUT_ANSWER_KEYS,
     type ServiceRecordFieldDescriptor,
 } from "@/features/service-records/constants/form-layout";
-import { ServiceRecordHeaderCard } from "@/features/service-records/components/ServiceRecordHeaderCard";
+import { ServiceRecordHeaderCard, serviceRecordHeaderRows } from "@/features/service-records/components/ServiceRecordHeaderCard";
+import type { Client } from "@/features/clients/types";
 import { useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/features/service-records/hooks/use-service-records";
+import { PERIOD_MISMATCH_WARNING_TITLE } from "@/features/service-records/period-mismatch-text";
 import type {
     ServiceRecordAssignment,
     ServiceRecordCase,
@@ -67,11 +78,17 @@ import type {
     SignatureDocStatus,
 } from "@/features/service-records/types";
 import { dateDirectionParticle } from "./service-record-period-mismatch";
+import { LegacyCaseReconciliation } from "./LegacyCaseReconciliation";
 
 interface ClientServiceRecordsTabProps {
     "data-component": string;
     layout?: "desktop" | "mobile";
     overview?: ServiceRecordOverview;
+    householdOverview?: ServiceRecordOverview;
+    client?: Client;
+    reconciliationConfirmed?: boolean;
+    canReconcileNow?: () => boolean;
+    onReconcileRefresh?: (adoptedCaseId?: string) => void | Promise<void>;
     clientId: number | null;
     isLoading: boolean;
     isError: boolean;
@@ -92,6 +109,9 @@ interface ClientServiceRecordsTabProps {
     retryingDocumentKey?: string | null;
     /** Days this client accepts service on besides plain business days; absent means none. */
     serviceDays?: ServiceDayPolicy;
+    selectedCaseId?: string;
+    onSelectCase?: (caseId: string) => void;
+    onResetServiceRecordLink?: (selection: ServiceRecordLinkResetSelection) => void;
 }
 
 const ClientServiceRecordsDataComponentContext = createContext<string | null>(null);
@@ -102,6 +122,7 @@ const SEND_LINK_DEFERRED_DESCRIPTION = "잠시 후 다시 발송돼요";
 // would queue a second SMS, so the button stays disabled until the job settles.
 const SEND_LINK_BLOCKED_HINT = "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.";
 const CANCELED_LINK_HINT = "자동 발송 예약이 취소되었습니다. 다시 보내려면 수동 전송하세요.";
+const LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT = "기록지가 완성될 때까지 유효";
 const MISSING_RECORD_ALERT_SESSION_COUNT = 2;
 const MISSING_RECORD_ALERT_HOUR_KST = 18;
 const KOREA_UTC_OFFSET = "+09:00";
@@ -149,7 +170,12 @@ export function ClientServiceRecordsTab({
 
 function ClientServiceRecordsTabContent({
     layout = "desktop",
-    overview,
+    overview: requestedOverview,
+    householdOverview,
+    client,
+    reconciliationConfirmed = true,
+    canReconcileNow,
+    onReconcileRefresh,
     clientId,
     isLoading,
     isError,
@@ -165,12 +191,60 @@ function ClientServiceRecordsTabContent({
     onRetryRevisionDocument,
     retryingDocumentKey = null,
     serviceDays,
+    selectedCaseId,
+    onSelectCase,
+    onResetServiceRecordLink,
 }: Omit<ClientServiceRecordsTabProps, "data-component">) {
     const dataComponent = useClientServiceRecordsDataComponent();
     const { toast } = useToast();
     const sendLinkMutation = useSendServiceRecordLink();
+    const overview = selectedCaseId && requestedOverview?.record && requestedOverview.record.id !== selectedCaseId
+        ? undefined : requestedOverview;
     const assignments = overview?.assignments ?? [];
     const record = overview?.record ?? null;
+    const selectedCase = overview?.cases?.find((item) => item.caseId === record?.id);
+    const caseList = householdOverview?.cases ?? overview?.cases ?? [];
+    const selectedSummary = selectedCase ?? caseList.find((item) => item.caseId === record?.id);
+    const activeCase = selectedSummary && caseSummaryWithSavedHeader(selectedSummary, record);
+    const cases = caseList.map((item) => activeCase?.caseId === item.caseId ? activeCase : item);
+    const babyLabel = activeCaseBabyLabel(activeCase);
+    const loadingBabyLabel = activeCaseBabyLabel(cases.find((item) => item.caseId === selectedCaseId));
+    const credentialTarget = overview && serviceRecordResetTarget(overview, selectedCaseId);
+    const groupTarget = credentialTarget && "members" in credentialTarget.request ? credentialTarget.request : undefined;
+    // One message covers every baby this caregiver records on the schedule, so the
+    // send carries a combined link instead of a new link for the selected baby only.
+    const sendCases = groupTarget ? (overview?.cases ?? []).filter((item) => {
+        const link = caseServiceRecordLinkAssignment(item);
+        return link?.scheduleId === credentialTarget?.scheduleId && link?.employeeId === groupTarget.employeeId;
+    }).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity)) : [];
+    const sendTarget = groupTarget && {
+        employeeId: groupTarget.employeeId,
+        members: sendCases.flatMap((item) => {
+            const link = caseServiceRecordLinkAssignment(item);
+            return link ? [{ caseId: item.caseId, assignmentVersion: link.assignmentVersion }] : [];
+        }),
+    };
+    const sendTargetKey = JSON.stringify(sendTarget?.members);
+    const matchesCredential = (assignment: ServiceRecordAssignment) => {
+        if (selectedCase?.retired || assignment.replaced) return false;
+        if (overview?.legacyLinkAssignment === undefined && !selectedCase?.babyId) return true;
+        return Boolean(credentialTarget?.scheduleId === assignment.scheduleId
+            && (!groupTarget || groupTarget.employeeId === assignment.employee.id));
+    };
+    const showPicker = cases.length > 1 || (!record && cases.length > 0);
+    const visibleCaseId = selectedCaseId ?? record?.id ?? (cases.length === 1 ? cases[0]?.caseId : undefined);
+    const picker = showPicker && onSelectCase ? (
+        <ServiceRecordCasePicker data-component={`${dataComponent}_case-picker`}
+            cases={cases} selectedCaseId={visibleCaseId} onSelect={onSelectCase} />
+    ) : null;
+    const householdCases = householdOverview?.cases;
+    const visibleCase = householdCases?.find(({ caseId }) => caseId === visibleCaseId);
+    const reconciliation = layout === "desktop" && client && client.id === clientId && householdCases && visibleCase ? (
+        <LegacyCaseReconciliation data-component={`${dataComponent}_legacy-reconciliation`}
+            client={client} record={visibleCase} householdCases={householdCases} detail={overview}
+            confirmed={reconciliationConfirmed && !isError && !isRefreshing}
+            canReconcileNow={canReconcileNow} onRefresh={onReconcileRefresh ?? onRefresh} />
+    ) : null;
     const scheduleProjection = overview?.scheduleProjection;
     const hasAuthoritativeProjection = scheduleProjection !== undefined;
     const isServiceRecordSourceUnavailable = scheduleProjection?.blockingReasons.some(
@@ -187,20 +261,28 @@ function ClientServiceRecordsTabContent({
     const projectionEntries = scheduleProjection && scheduleProjection.blockingReasons.length === 0
         ? scheduleProjection.entries
         : [];
-    const activeAssignment = assignments.find((assignment) => !assignment.replaced)
+    const activeAssignment = assignments.find(matchesCredential)
+        ?? assignments.find((assignment) => !assignment.replaced)
         ?? assignments[0]
         ?? null;
     // The confirmation remembers only which assignment it was opened for; the
     // assignment itself is always read from the latest overview, so a refresh that
     // moves the link to "sending" while the dialog is open is seen by the approve
     // button and the send handler.
-    const [pendingResendScheduleId, setPendingResendScheduleId] = useState<number | null>(null);
-    const pendingResendAssignment = pendingResendScheduleId === null
-        ? null
-        : assignments.find((assignment) => assignment.scheduleId === pendingResendScheduleId) ?? null;
+    const [pendingResend, setPendingResend] = useState<{
+        scheduleId: number;
+        employeeId: number;
+        caseId?: string;
+        sendTargetKey?: string;
+    } | null>(null);
+    const pendingResendAssignment = pendingResend
+        && pendingResend.caseId === selectedCaseId && pendingResend.sendTargetKey === sendTargetKey
+        ? assignments.find((assignment) => assignment.scheduleId === pendingResend.scheduleId
+            && assignment.employee.id === pendingResend.employeeId && matchesCredential(assignment)) ?? null
+        : null;
     const isPendingResendSending = pendingResendAssignment?.link.status === "sending";
-    const latestAssignmentsRef = useRef(assignments);
-    latestAssignmentsRef.current = assignments;
+    const latestSendState = useRef({ assignments, selectedCaseId, sendTargetKey });
+    latestSendState.current = { assignments, selectedCaseId, sendTargetKey };
     const [sendingSchedule, setSendingSchedule] = useState<{
         scheduleId: number;
         isResend: boolean;
@@ -212,17 +294,21 @@ function ClientServiceRecordsTabContent({
     });
 
     const sendLink = async (assignment: ServiceRecordAssignment): Promise<boolean> => {
+        if (!matchesCredential(assignment) || isRefreshing) return false;
         // The caller may hold an assignment captured before the latest refresh, so the
         // send itself checks the newest status instead of trusting the click handler.
-        const latest = latestAssignmentsRef.current.find(
-            (candidate) => candidate.scheduleId === assignment.scheduleId,
+        const current = latestSendState.current;
+        if (current.selectedCaseId !== selectedCaseId || current.sendTargetKey !== sendTargetKey) return false;
+        const latest = current.assignments.find(
+            (candidate) => candidate.scheduleId === assignment.scheduleId && candidate.employee.id === assignment.employee.id,
         );
-        if (!latest || latest.link.status === "sending") return false;
+        if (!latest || latest.replaced || latest.link.status === "sending") return false;
         setSendingSchedule(getSendingState(assignment));
         try {
             const result = await sendLinkMutation.mutateAsync({
                 scheduleId: assignment.scheduleId,
                 clientId: clientId ?? undefined,
+                ...(sendTarget ? { target: sendTarget } : selectedCaseId ? { caseId: selectedCaseId } : {}),
             });
             // The outcome is decided by the job status alone: `ok` is false for
             // every non-sent job, including one the scheduler is already
@@ -261,7 +347,12 @@ function ClientServiceRecordsTabContent({
         if (assignment.link.status === "sending") return;
         const isResend = assignment.link.status === "sent" || assignment.link.status === "failed";
         if (isResend) {
-            setPendingResendScheduleId(assignment.scheduleId);
+            setPendingResend({
+                scheduleId: assignment.scheduleId,
+                employeeId: assignment.employee.id,
+                caseId: selectedCaseId,
+                sendTargetKey,
+            });
             return;
         }
 
@@ -273,7 +364,7 @@ function ClientServiceRecordsTabContent({
 
         const sent = await sendLink(pendingResendAssignment);
         if (sent) {
-            setPendingResendScheduleId(null);
+            setPendingResend(null);
         }
     };
 
@@ -285,10 +376,6 @@ function ClientServiceRecordsTabContent({
         );
     }
 
-    if (isLoading) {
-        return <ClientServiceRecordsSkeleton layout={layout} />;
-    }
-
     // Failed read with nothing from an earlier successful load to show: the failure
     // state, never the "no assignments" empty text. With cached content (assignments,
     // a record, a schedule projection that renders, or revision-history rows that this
@@ -298,37 +385,34 @@ function ClientServiceRecordsTabContent({
     // alert, so one without blocking reasons is not cached content either.
     const hasCachedRevisionHistory = layout === "desktop" && revisionHistory !== undefined;
     const hasRenderedProjection = (scheduleProjection?.blockingReasons.length ?? 0) > 0;
-    if (
-        isError
+    const isFatalError = isError
         && assignments.length === 0
         && !record
         && !hasRenderedProjection
-        && !hasCachedRevisionHistory
-    ) {
-        return (
-            <QueryErrorState
-                dataComponent={`${dataComponent}_error`}
-                title="제공기록지 정보를 불러오지 못했습니다"
-                onRetry={() => onRefresh?.()}
-                isRetrying={isRefreshing}
-            />
-        );
-    }
-
+        && !hasCachedRevisionHistory;
     const hasRevisionHistoryState = revisionHistory !== undefined
         || isRevisionHistoryLoading
         || isRevisionHistoryError;
-    if (assignments.length === 0 && !record && !hasRevisionHistoryState && !hasAuthoritativeProjection) {
-        return (
-            <DetailEmptyState
-                message="제공기록지 배정 정보가 없습니다"
-            />
-        );
-    }
+    const showOnlyPicker = picker && !record && !selectedCaseId && !hasRevisionHistoryState;
+    const showEmpty = assignments.length === 0 && !record && !hasRevisionHistoryState && !hasAuthoritativeProjection;
 
-    return (
-        <>
-            <div data-component={dataComponent} data-source-component="ClientServiceRecordsTab" className="space-y-[calc(16px*var(--glint-ui-scale,1))]">
+    const renderBody = () => {
+        if (isLoading) return <ClientServiceRecordsSkeleton layout={layout} babyLabel={loadingBabyLabel} />;
+        if (isFatalError) {
+            return (
+                <QueryErrorState
+                    dataComponent={`${dataComponent}_error`}
+                    title="제공기록지 정보를 불러오지 못했습니다"
+                    onRetry={() => onRefresh?.()}
+                    isRetrying={isRefreshing}
+                />
+            );
+        }
+        if (showOnlyPicker) return null;
+        if (showEmpty) return <DetailEmptyState message="제공기록지 배정 정보가 없습니다" />;
+
+        return (
+            <>
                 {isError ? (
                     <QueryErrorState
                         dataComponent={`${dataComponent}_refresh-error`}
@@ -349,14 +433,16 @@ function ClientServiceRecordsTabContent({
                         >
                             <RecordStatusCard
                                 record={record}
+                                clientId={clientId}
                                 isRefreshing={isTextRefreshing}
                                 viewHref={layout === "desktop" && clientId != null
-                                    ? `/service-record-admin/${encodeURIComponent(String(clientId))}`
+                                    ? serviceRecordEditorPath(clientId, babyLabel ? record.id : selectedCaseId)
                                     : null}
                             />
                             {layout === "desktop" && (<ServiceRecordHeaderCard
                                 data-component={`${dataComponent}_overview-grid_header-card`}
                                 header={record.header}
+                                babyLabel={babyLabel}
                                 showStatusBadge={false}
                                 isLoading={isTextRefreshing}
                             />)}
@@ -364,6 +450,17 @@ function ClientServiceRecordsTabContent({
                                 <LinkStatusCard
                                     layout={layout}
                                     clientId={clientId}
+                                    caseId={selectedCaseId}
+                                    readOnly={!matchesCredential(activeAssignment) || (Boolean(groupTarget) && isRefreshing)}
+                                    onResetLink={selectedCase?.babyId && groupTarget && onResetServiceRecordLink && matchesCredential(activeAssignment)
+                                        ? () => onResetServiceRecordLink({
+                                            caseId: selectedCase.caseId,
+                                            scheduleId: activeAssignment.scheduleId,
+                                            employeeId: groupTarget.employeeId,
+                                            assignmentVersion: groupTarget.members[0]?.assignmentVersion,
+                                            employeeName: activeAssignment.employee.name,
+                                            ...(babyLabel ? { babyLabel } : {}),
+                                        }) : undefined}
                                     assignment={activeAssignment}
                                     isRefreshing={isTextRefreshing}
                                     isPending={sendingSchedule?.scheduleId === activeAssignment.scheduleId
@@ -388,6 +485,7 @@ function ClientServiceRecordsTabContent({
                             {layout === "mobile" && (<ServiceRecordHeaderCard
                                 data-component={`${dataComponent}_overview-grid_header-card`}
                                 header={record.header}
+                                babyLabel={babyLabel}
                                 showStatusBadge={false}
                                 isLoading={isTextRefreshing}
                             />)}
@@ -395,10 +493,13 @@ function ClientServiceRecordsTabContent({
                         {assignments.length > 1 && <AssignmentHistoryCard assignments={assignments} isRefreshing={isTextRefreshing} />}
                         <ServiceSessionsCard
                             clientId={clientId}
-                            enablePeriodMismatch
+                            caseId={selectedCaseId}
+                            babyLabel={babyLabel}
+                            enablePeriodMismatch={!selectedCase?.retired}
                             periodMismatchActionsLocked={PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status)}
                             startDate={record.startDate}
                             endDate={record.endDate}
+                            plannedEndDate={record.plannedEndDate}
                             totalSessions={record.totalSessions}
                             sessions={record.sessions}
                             plannedSessions={hasAuthoritativeProjection ? projectionEntries : undefined}
@@ -432,6 +533,7 @@ function ClientServiceRecordsTabContent({
                             layout={layout}
                             clientId={clientId}
                             assignment={assignment}
+                            readOnly={!matchesCredential(assignment)}
                             isRefreshing={isTextRefreshing}
                             isPending={sendingSchedule?.scheduleId === assignment.scheduleId
                                 || (sendLinkMutation.isPending
@@ -482,33 +584,44 @@ function ClientServiceRecordsTabContent({
                     onRetry={onRetryRevisionDocument}
                     retryingDocumentKey={retryingDocumentKey}
                 />}
-            </div>
+                <TwoButtonModal
+                    open={pendingResend !== null}
+                    onOpenChange={(open) => {
+                        if (!open) setPendingResend(null);
+                    }}
+                    dataComponent={`${dataComponent}_resend-approval`}
+                    title="제공기록지 메시지를 재전송하시겠습니까?"
+                    description={isPendingResendSending
+                        ? SEND_LINK_BLOCKED_HINT
+                        : pendingResendAssignment
+                            ? sendCases.length > 1
+                                ? `${sendCases.map((item) => serviceRecordBabyLabel(item) ?? serviceRecordCaseLabel(item)).join(", ")} 제공기록지를 함께 작성하는 통합 링크를 다시 전송합니다.`
+                                : "제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다."
+                            : "배정이 변경되었어요. 제공기록지를 다시 선택해 주세요."}
+                    isDescriptionVisuallyHidden={false}
+                    approvalLabel="메시지 재전송"
+                    pendingLabel="메시지 재전송 중"
+                    approvalDisabled={isPendingResendSending || !pendingResendAssignment}
+                    isPending={sendLinkMutation.isPending}
+                    onApprove={() => void handleResendConfirm()}
+                />
+            </>
+        );
+    };
 
-            <TwoButtonModal
-                open={pendingResendAssignment !== null}
-                onOpenChange={(open) => {
-                    if (!open) setPendingResendScheduleId(null);
-                }}
-                dataComponent={`${dataComponent}_resend-approval`}
-                title="제공기록지 메시지를 재전송하시겠습니까?"
-                description={isPendingResendSending
-                    ? SEND_LINK_BLOCKED_HINT
-                    : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."}
-                isDescriptionVisuallyHidden={false}
-                approvalLabel="메시지 재전송"
-                pendingLabel="메시지 재전송 중"
-                approvalDisabled={isPendingResendSending}
-                isPending={sendLinkMutation.isPending}
-                onApprove={() => void handleResendConfirm()}
-            />
-        </>
+    return (
+        <div data-component={dataComponent} data-source-component="ClientServiceRecordsTab" className="space-y-[calc(16px*var(--glint-ui-scale,1))]">
+            {picker}
+            {reconciliation}
+            {renderBody()}
+        </div>
     );
 }
 
-function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile" }) {
+function ClientServiceRecordsSkeleton({ layout, babyLabel }: { layout: "desktop" | "mobile"; babyLabel?: string | null }) {
     const dataComponent = useClientServiceRecordsDataComponent();
     return (
-        <div data-component={dataComponent} data-source-component="ClientServiceRecordsTab" className="space-y-[calc(16px*var(--glint-ui-scale,1))]">
+        <>
             <div
                 data-component={`${dataComponent}_overview-grid`}
                 className={cn("grid grid-cols-1 items-stretch [&>*]:content-start", layout === "desktop" ? "gap-[calc(16px*var(--glint-ui-scale,1))] lg:grid-cols-3" : "gap-3")}
@@ -532,15 +645,8 @@ function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile"
                     title="서비스 기본정보"
                     data-component={`${dataComponent}_overview-grid_header-card`}
                 >
-                    {[
-                        "산모 성명",
-                        "산모 생년월일",
-                        "신생아 성명",
-                        "신생아 출생일자",
-                        "분만형태",
-                        "신생아 몸무게",
-                    ].map((label) => (
-                        <ServiceRecordInfoRowSkeleton key={label} label={label} />
+                    {serviceRecordHeaderRows(babyLabel).map(([key, label]) => (
+                        <ServiceRecordInfoRowSkeleton key={key} label={label} />
                     ))}
                 </InfoCard>)}
 
@@ -562,15 +668,8 @@ function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile"
                     title="서비스 기본정보"
                     data-component={`${dataComponent}_overview-grid_header-card`}
                 >
-                    {[
-                        "산모 성명",
-                        "산모 생년월일",
-                        "신생아 성명",
-                        "신생아 출생일자",
-                        "분만형태",
-                        "신생아 몸무게",
-                    ].map((label) => (
-                        <ServiceRecordInfoRowSkeleton key={label} label={label} />
+                    {serviceRecordHeaderRows(babyLabel).map(([key, label]) => (
+                        <ServiceRecordInfoRowSkeleton key={key} label={label} />
                     ))}
                 </InfoCard>)}
             </div>
@@ -612,7 +711,7 @@ function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile"
                     <ServiceRecordInfoRowSkeleton key={label} label={label} />
                 ))}
             </InfoCard>}
-        </div>
+        </>
     );
 }
 
@@ -639,7 +738,7 @@ function ServiceRecordInfoRowSkeleton({ label }: { label: string }) {
             data-component={dataComponent}
             className="flex items-start gap-[calc(16px*var(--glint-ui-scale,1))] border-b border-v3-border py-[calc(10px*var(--glint-ui-scale,1))] last:border-b-0"
         >
-            <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
+            <span className="min-w-0 [overflow-wrap:anywhere] text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
                 {label}
             </span>
             <Skeleton className="ml-auto h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(88px*var(--glint-ui-scale,1))] bg-white/70" />
@@ -669,10 +768,12 @@ function ServiceRecordValueSkeleton() {
 
 function RecordStatusCard({
     record,
+    clientId,
     isRefreshing,
     viewHref,
 }: {
     record: ServiceRecordCase;
+    clientId: number | null;
     isRefreshing: boolean;
     /** Same destination as the client menu's 제공기록지 보기 item. */
     viewHref: string | null;
@@ -680,6 +781,8 @@ function RecordStatusCard({
     const dataComponent = useClientServiceRecordsDataComponent("overview-grid", "status-card");
     const authUserQuery = useGetAuthUser();
     const canViewServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
+    const [isFormOpen, setFormOpen] = useState(false);
+    const formTriggerRef = useRef<HTMLButtonElement>(null);
     const status = getRecordStatusMeta(record.status);
     const { activeSessions } = partitionSessionsByPeriod(
         record.startDate,
@@ -716,7 +819,7 @@ function RecordStatusCard({
                 isRefreshing={isRefreshing}
             />
             {viewHref && canViewServiceRecord && (
-                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
+                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] grid grid-cols-[repeat(auto-fit,minmax(min(7rem,100%),1fr))] gap-2">
                     <Button
                         asChild
                         variant="positive"
@@ -729,6 +832,31 @@ function RecordStatusCard({
                             제공기록지 보기
                         </a>
                     </Button>
+                    <Button
+                        ref={formTriggerRef}
+                        type="button"
+                        variant="positive-outline"
+                        size="sm"
+                        width="lg"
+                        className="shrink-0"
+                        data-component={`${dataComponent}_actions_form`}
+                        onClick={() => setFormOpen(true)}
+                    >
+                        문서로 보기
+                    </Button>
+                    {isFormOpen && clientId != null && (
+                        <ServiceRecordFormDialog
+                            key={`${clientId}:${record.id}`}
+                            data-component={`${dataComponent}_form-dialog`}
+                            clientId={clientId}
+                            caseId={record.id}
+                            onClose={() => setFormOpen(false)}
+                            onCloseAutoFocus={(event) => {
+                                event.preventDefault();
+                                formTriggerRef.current?.focus({ preventScroll: true });
+                            }}
+                        />
+                    )}
                 </div>
             )}
         </InfoCard>
@@ -1120,20 +1248,26 @@ function getRecordStatusMeta(status: string): {
 function LinkStatusCard({
     layout = "desktop",
     clientId,
+    caseId,
+    readOnly,
     assignment,
     isRefreshing,
     isPending,
     isSendingResend = false,
     onSendLink,
+    onResetLink,
     showStatusBadge = true,
 }: {
     layout?: "desktop" | "mobile";
     clientId?: number | null;
+    caseId?: string;
+    readOnly?: boolean;
     assignment: ServiceRecordAssignment;
     isRefreshing: boolean;
     isPending: boolean;
     isSendingResend?: boolean;
     onSendLink: () => void;
+    onResetLink?: () => void;
     showStatusBadge?: boolean;
 }) {
     const dataComponent = useClientServiceRecordsDataComponent("overview-grid", "link-card");
@@ -1147,6 +1281,8 @@ function LinkStatusCard({
     // "scheduled" stays sendable on purpose: it is the manual "send now" path.
     // "sending" (an in-flight job) blocks the button so staff cannot double-send.
     const expiresAt = link.token?.expiresAt ?? endDateExpiry(assignment.endDate);
+    // The link is past its date but stays usable until the record is complete (a missing value means false).
+    const validUntilRecordComplete = link.token?.validUntilRecordComplete === true;
 
     return (
         <InfoCard
@@ -1167,12 +1303,19 @@ function LinkStatusCard({
                 value={<TokenVerificationValue assignment={assignment} />}
                 isRefreshing={isRefreshing}
             />
+            {validUntilRecordComplete ? (
+                <ServiceRecordInfoRow label="링크 유효" value={LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT} isRefreshing={isRefreshing} />
+            ) : null}
             </> : <>
                 <ServiceRecordInfoRow label="제공인력" value={`${employee.name} · ${formatKoreanPhoneNumber(employee.phone) || "-"}`} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="최근 발송" value={formatDateTimeKo(link.lastSentAt)} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="발송 이력" value={link.sentCount > 0 ? `${link.sentCount}회` : "-"} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="링크 인증" value={link.token?.verifiedAt ? "전화번호 인증 완료" : "미인증"} isRefreshing={isRefreshing} />
-                <ServiceRecordInfoRow label="링크 만료" value={formatDateTimeKo(expiresAt)} isRefreshing={isRefreshing} />
+                {validUntilRecordComplete ? (
+                    <ServiceRecordInfoRow label="링크 유효" value={LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT} isRefreshing={isRefreshing} />
+                ) : (
+                    <ServiceRecordInfoRow label="링크 만료" value={formatDateTimeKo(expiresAt)} isRefreshing={isRefreshing} />
+                )}
             </>}
             <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
                 {/* Stays mounted and collapses so the button glides up instead of jumping. */}
@@ -1188,7 +1331,7 @@ function LinkStatusCard({
                             ? SEND_LINK_BLOCKED_HINT
                             : link.status === "canceled"
                             ? CANCELED_LINK_HINT
-                            : "서비스 시작 하루 전 12:00에 자동 발송됩니다. 지금 바로 보내려면 수동 전송하세요."}
+                            : "서비스 시작 전날 정오(한국 시간)에 자동 발송됩니다. 지금 바로 보내려면 수동 전송하세요."}
                     </p>
                 </div>
                 <Button
@@ -1201,7 +1344,7 @@ function LinkStatusCard({
                         "shrink-0 duration-500 ease-out motion-reduce:transition-none",
                         layout === "mobile" ? "w-full" : !usesResendLayout && "w-[calc(118px*var(--glint-ui-scale,1))]",
                     )}
-                    disabled={isPending || isLinkSending}
+                    disabled={readOnly || isPending || isLinkSending}
                     loading={isPending}
                     loadingLabel={isResend ? "메시지 재전송 중" : "링크 발송 중"}
                     onClick={onSendLink}
@@ -1211,9 +1354,15 @@ function LinkStatusCard({
                 >
                     {isResend ? "메시지 재전송" : layout === "mobile" ? "제공기록지 링크 발송" : "링크 수동 전송"}
                 </Button>
+                {onResetLink && canEditServiceRecord ? (
+                    <Button type="button" variant="outline" className="mt-2" disabled={readOnly}
+                        data-component={`${dataComponent}_actions_reset`} onClick={onResetLink}>
+                        제공기록지 링크 재설정
+                    </Button>
+                ) : null}
                 {layout === "mobile" && clientId != null && canEditServiceRecord && (
                     <Button asChild variant="outline" className="mt-2 w-full" data-component={`${dataComponent}_actions_edit`}>
-                        <Link href={`/service-record-admin/${clientId}`}>제공기록지 수정</Link>
+                        <Link href={serviceRecordEditorPath(clientId, caseId)}>제공기록지 수정</Link>
                     </Button>
                 )}
             </div>
@@ -1226,21 +1375,21 @@ function TokenVerificationValue({ assignment }: { assignment: ServiceRecordAssig
     return token?.verifiedAt ? "완료" : "미완료";
 }
 
-// Mirrors IMMUTABLE_FINALIZATION_STATUSES in backend/application/services/service-record-lifecycle.service.ts
-// used by service-record-period-mismatch.service.ts.
+// Mirrors service-record-period-mismatch.service.ts: a finalized case keeps or fits its
+// out-of-period sessions too, and only the seconds of document generation wait.
 const PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES = new Set<string>([
     "FINALIZING",
-    "FINALIZATION_FAILED",
-    "DOCUMENTS_CREATED",
-    "COMPLETED",
 ]);
 
 function ServiceSessionsCard({
     clientId,
+    caseId,
+    babyLabel,
     enablePeriodMismatch = false,
     periodMismatchActionsLocked = false,
     startDate,
     endDate,
+    plannedEndDate,
     totalSessions: configuredSessions,
     sessions,
     plannedSessions,
@@ -1252,10 +1401,13 @@ function ServiceSessionsCard({
     onRefresh,
 }: {
     clientId: number;
+    caseId?: string;
+    babyLabel?: string | null;
     enablePeriodMismatch?: boolean;
     periodMismatchActionsLocked?: boolean;
     startDate: string | null;
     endDate: string | null;
+    plannedEndDate?: string | null;
     totalSessions: number;
     sessions: ServiceRecordSession[];
     plannedSessions?: ReadonlyArray<ServiceRecordPlannedSession>;
@@ -1313,7 +1465,7 @@ function ServiceSessionsCard({
         : [];
     const unkeptSessions = mismatchSessions.filter((session) => session.periodMismatchKeptAt == null);
     const mismatchIndexes = new Set(mismatchSessions.map((session) => session.sessionIndex));
-    const question = getPeriodMismatchQuestion(unkeptSessions, startDate, endDate);
+    const question = getPeriodMismatchQuestion(unkeptSessions, startDate, endDate, plannedEndDate);
 
     const updatePeriod = async (action: "keep" | "fit") => {
         if (periodRequestInFlight.current || isPeriodPending || !canManagePeriod) return;
@@ -1323,10 +1475,11 @@ function ServiceSessionsCard({
             if (action === "keep") {
                 await keepMutation.mutateAsync({
                     clientId,
+                    ...(caseId ? { caseId } : {}),
                     sessionIndexes: unkeptSessions.map((session) => session.sessionIndex),
                 });
             } else {
-                const result = await fitMutation.mutateAsync({ clientId });
+                const result = await fitMutation.mutateAsync({ clientId, ...(caseId ? { caseId } : {}) });
                 if (result.startDate === null || result.endDate === null) return;
                 const startChanged = result.startDate !== datePartOf(startDate);
                 const endChanged = result.endDate !== datePartOf(endDate);
@@ -1430,7 +1583,7 @@ function ServiceSessionsCard({
                         className="mb-[calc(12px*var(--glint-ui-scale,1))]"
                     >
                         <AlertTitle data-component={`${dataComponent}_out-of-period-alert_title`}>
-                            서비스 기간 밖에 기록된 회차가 있어요
+                            {PERIOD_MISMATCH_WARNING_TITLE}
                         </AlertTitle>
                         <AlertDescription data-component={`${dataComponent}_out-of-period-alert_description`}>
                             {unkeptSessions.map((session) => (
@@ -1467,6 +1620,7 @@ function ServiceSessionsCard({
                         <SessionRow
                             key={slot.sessionIndex}
                             slot={slot}
+                            babyLabel={babyLabel}
                             periodMismatch={mismatchIndexes.has(slot.sessionIndex)}
                             isRefreshing={isTextRefreshing}
                             defaultOpen={Boolean(slot.record && index === 0)}
@@ -1477,6 +1631,7 @@ function ServiceSessionsCard({
             {outsideSessions.length > 0 ? (
                 <OutOfPeriodSessionsCard
                     sessions={outsideSessions}
+                    babyLabel={babyLabel}
                     plannedSessions={plannedSessions}
                     isRefreshing={isTextRefreshing}
                 />
@@ -1487,10 +1642,12 @@ function ServiceSessionsCard({
 
 function OutOfPeriodSessionsCard({
     sessions,
+    babyLabel,
     isRefreshing,
     plannedSessions,
 }: {
     sessions: ServiceRecordSession[];
+    babyLabel?: string | null;
     isRefreshing: boolean;
     plannedSessions?: ReadonlyArray<ServiceRecordPlannedSession>;
 }) {
@@ -1514,6 +1671,7 @@ function OutOfPeriodSessionsCard({
                         }}
                         isRefreshing={isRefreshing}
                         defaultOpen={index === 0}
+                        babyLabel={babyLabel}
                         outsidePeriod
                     />
                 ))}
@@ -1524,12 +1682,14 @@ function OutOfPeriodSessionsCard({
 
 function SessionRow({
     slot,
+    babyLabel,
     defaultOpen,
     isRefreshing = false,
     outsidePeriod = false,
     periodMismatch = false,
 }: {
     slot: SessionSlot;
+    babyLabel?: string | null;
     defaultOpen: boolean;
     isRefreshing?: boolean;
     outsidePeriod?: boolean;
@@ -1557,7 +1717,7 @@ function SessionRow({
                         <div className="min-w-0">
                             <div className="text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">{slot.sessionIndex}회차</div>
                             <div className="mt-0.5 flex flex-wrap gap-x-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] text-v3-text-muted">
-                                <span data-slot="revised-date">날짜 미정</span>
+                                <span data-slot="revised-date">{slot.expectedDate ? `예정 ${formatDateKo(slot.expectedDate)}` : "날짜 미정"}</span>
                                 {getOriginalDateLabel(slot.plannedSession, slot.expectedDate) ? (
                                     <span data-slot="original-date">원본 {formatDateKo(slot.plannedSession?.originalDate ?? null)}</span>
                                 ) : null}
@@ -1574,7 +1734,7 @@ function SessionRow({
                     </button>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                    <EmptySessionRecordDetail />
+                    <EmptySessionRecordDetail babyLabel={babyLabel} />
                 </CollapsibleContent>
             </Collapsible>
         );
@@ -1645,6 +1805,7 @@ function SessionRow({
                 <SessionRecordDetail
                     dataComponent={`${dataComponent}_detail`}
                     record={record}
+                    babyLabel={babyLabel}
                 />
             </CollapsibleContent>
         </Collapsible>
@@ -1669,9 +1830,11 @@ function SessionNumber({ index, state }: { index: number; state: "done" | "draft
 function SessionRecordDetail({
     dataComponent,
     record,
+    babyLabel,
 }: {
     dataComponent: string;
     record: ServiceRecordSession;
+    babyLabel?: string | null;
 }) {
     const answers = getAnswerObject(record.answers);
     const unknownEntries = Object.entries(answers)
@@ -1693,7 +1856,7 @@ function SessionRecordDetail({
                                 section.tone === "finish" && "bg-v3-green",
                             )}
                         />
-                        {section.title}
+                        {section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {section.fields.map((field) => (
@@ -1728,7 +1891,7 @@ function SessionRecordDetail({
     );
 }
 
-function EmptySessionRecordDetail() {
+function EmptySessionRecordDetail({ babyLabel }: { babyLabel?: string | null }) {
     const dataComponent = useClientServiceRecordsDataComponent("sessions", "list", "row", "detail");
     return (
         <div
@@ -1746,7 +1909,7 @@ function EmptySessionRecordDetail() {
                                 section.tone === "finish" && "bg-v3-green",
                             )}
                         />
-                        {section.title}
+                        {section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {section.fields.map((field) => (
@@ -1990,10 +2153,19 @@ function isPeriodMismatch(session: ServiceRecordSession, start: string | null, e
     return Boolean(session.locked && date && first && last && (date < first || date > last));
 }
 
-function getPeriodMismatchQuestion(sessions: ServiceRecordSession[], start: string | null, end: string | null): string {
+function getPeriodMismatchQuestion(
+    sessions: ServiceRecordSession[],
+    start: string | null,
+    end: string | null,
+    plannedEndDate?: string | null,
+): string {
     const dates = sessions.map((session) => datePartOf(session.serviceDate)!).sort();
     const early = dates.find((date) => date < (datePartOf(start) ?? ""));
-    const late = dates.findLast((date) => date > (datePartOf(end) ?? "9999"));
+    const storedEnd = datePartOf(end) ?? "9999";
+    const latestLate = dates.findLast((date) => date > storedEnd);
+    const late = typeof plannedEndDate === "string" && plannedEndDate > storedEnd && (!latestLate || plannedEndDate > latestLate)
+        ? plannedEndDate
+        : latestLate;
     const target = (date: string) => `${formatDateKo(date)}${dateDirectionParticle(date)}`;
     if (early && late) return `고객 정보의 서비스 시작일을 ${target(early)}, 종료일을 ${target(late)} 바꿀까요?`;
     if (early) return `고객 정보의 서비스 시작일을 ${target(early)} 바꿀까요?`;

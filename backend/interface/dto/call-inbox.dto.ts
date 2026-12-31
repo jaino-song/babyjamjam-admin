@@ -193,6 +193,15 @@ export class ConfirmDraftDto {
     @IsOptional()
     @IsObject()
     changes?: Record<string, unknown>;
+
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
+    @IsOptional()
+    @IsInt()
+    @Min(1)
+    expectedClientId?: number;
 }
 
 export class DiscardClientDraftDto {

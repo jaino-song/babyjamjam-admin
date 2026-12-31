@@ -56,7 +56,7 @@ export function ReviewSection({
           id={titleId}
           data-component={`${dataComponent}_header_title`}
           className={cn(
-            "inline-block rounded-[6px] px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] leading-[calc(16px*var(--glint-ui-scale,1))] font-extrabold",
+            "inline-block min-w-0 [overflow-wrap:anywhere] rounded-[6px] px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] leading-[calc(16px*var(--glint-ui-scale,1))] font-extrabold",
             TAG_TONE_CLASS[tone],
           )}
         >

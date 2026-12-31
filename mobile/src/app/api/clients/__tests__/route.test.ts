@@ -9,6 +9,7 @@ import { getErrorMessage } from "@/lib/errors/api-error-mapper";
 import { GET as getClients, POST as createClient } from "../route";
 import { GET as getClient, PATCH as updateClient, DELETE as deleteClient } from "../[id]/route";
 import { PATCH as terminateClient } from "../[id]/terminate/route";
+import { POST as previewTermination } from "../[id]/terminate/preview/route";
 import { PATCH as requestReplacement } from "../[id]/request-replacement/route";
 import { PATCH as completeReplacement } from "../[id]/complete-replacement/route";
 import { GET as checkClientPhone } from "../check-phone/route";
@@ -616,6 +617,23 @@ describe("client API routes", () => {
 
     await expectLocalValidationResponse(response, "Request body must be valid JSON");
     expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("forwards an authenticated termination preview POST without a body", async () => {
+    const preview = { state: "estimate", recordWindowClosesAt: null };
+    mockPost.mockResolvedValueOnce({ status: 200, data: preview });
+
+    const response = await previewTermination(
+      createRequest("/api/clients/12/terminate/preview", { method: "POST" }),
+      { params: Promise.resolve({ id: "12" }) },
+    );
+
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPost).toHaveBeenCalledWith("/clients/12/terminate/preview", undefined, {
+      headers: { Authorization: "Bearer auth-token" },
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(preview);
   });
 
   it("rejects terminate bodies with a wrong reason type before proxying", async () => {

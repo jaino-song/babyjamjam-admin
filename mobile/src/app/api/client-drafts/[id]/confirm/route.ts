@@ -27,6 +27,8 @@ const newClientShape = z.object({
 const clientUpdateShape = z
     .object({
         changes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+        confirmTermination: z.boolean().optional(),
+        expectedClientId: z.number().int().positive().optional(),
     })
     .refine(
         (obj) => Object.keys(obj.changes).length > 0,

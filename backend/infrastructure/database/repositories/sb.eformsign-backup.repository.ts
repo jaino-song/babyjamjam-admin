@@ -5,12 +5,17 @@ import {
     EFORMSIGN_COMPLETED_STATUS_STORAGE_VALUES, EFORMSIGN_REVIEW_STAGE_STATUS_STORAGE_VALUES,
 } from "domain/constants/eformsign-doc-status.constants";
 import { BackupRunInput, IEformsignBackupRepository } from "domain/repositories/eformsign-backup.repository.interface";
+import { isReviewerTempSave, reviewerTempSaveStorageFilter } from "domain/utils/eformsign-status-code";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { runSystemScope } from "infrastructure/tenant/run-system-scope";
 
 const backupStatuses = [...EFORMSIGN_COMPLETED_STATUS_STORAGE_VALUES, ...EFORMSIGN_REVIEW_STAGE_STATUS_STORAGE_VALUES];
+const backupEligibility = {
+    OR: [{ statusType: { in: backupStatuses } }, reviewerTempSaveStorageFilter()],
+} satisfies Prisma.eformsign_docWhereInput;
+
 const backupDocumentSelect = {
-    id: true, documentId: true, documentKind: true, documentName: true, statusType: true, detailPayload: true,
+    id: true, documentId: true, documentKind: true, documentName: true, statusType: true, stepType: true, detailPayload: true,
     customerName: true, createdDate: true,
     syncStatus: true, detailSourceUpdatedDate: true,
     serviceRecordCase: { select: { startDate: true } },
@@ -31,7 +36,7 @@ export class SbEformsignBackupRepository implements IEformsignBackupRepository {
     listDocuments(cursor: number | undefined, limit: number) {
         return runSystemScope(() => this.prisma.eformsign_doc.findMany({
             where: {
-                id: { gt: cursor }, statusType: { in: backupStatuses },
+                id: { gt: cursor }, ...backupEligibility,
                 permanentPurgeRequestedAt: null,
             },
             orderBy: { id: "asc" }, take: limit,
@@ -70,11 +75,12 @@ export class SbEformsignBackupRepository implements IEformsignBackupRepository {
             });
             if (!seed) return null;
             const chunk = seed.serviceRecordSnapshotChunk;
-            const peers = chunk && !seed.permanentPurgeRequestedAt && backupStatuses.includes(seed.statusType)
+            const eligible = backupStatuses.includes(seed.statusType) || isReviewerTempSave(seed.statusType, seed.stepType);
+            const peers = chunk && !seed.permanentPurgeRequestedAt && eligible
                 ? await tx.eformsign_doc.findMany({
                     where: {
                         id: { not: seed.id }, branchId: seed.branchId, permanentPurgeRequestedAt: null,
-                        statusType: { in: backupStatuses },
+                        ...backupEligibility,
                         serviceRecordSnapshotChunk: {
                             serviceRecordCaseId: chunk.serviceRecordCaseId, snapshotVersion: chunk.snapshotVersion,
                         },
@@ -92,7 +98,7 @@ export class SbEformsignBackupRepository implements IEformsignBackupRepository {
             select: {
                 content: true, sha256: true, sourceUpdatedDate: true,
                 eformsignDoc: { select: {
-                    statusType: true, permanentPurgeRequestedAt: true, syncStatus: true, detailSourceUpdatedDate: true,
+                    statusType: true, stepType: true, permanentPurgeRequestedAt: true, syncStatus: true, detailSourceUpdatedDate: true,
                 } },
             },
         }));

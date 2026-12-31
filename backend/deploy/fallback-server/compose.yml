@@ -20,7 +20,6 @@ services:
       # precedence over the supplied environment file and prevent split-brain
       # schedulers, retries, and provider mutations while AWS owns production.
       SCHEDULERS_ENABLED: "false"
-      SERVICE_RECORD_AUTO_FINALIZE_ENABLED: "false"
       CONTRACT_AUTO_FINALIZE_ENABLED: "false"
       EFORMSIGN_DOCUMENT_JOBS_ACCEPTING_ENABLED: "false"
       EFORMSIGN_DOCUMENT_JOBS_WORKER_ENABLED: "false"

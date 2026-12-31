@@ -470,9 +470,77 @@ function buildEformsignStubWireDocuments(): EformsignStubWireDocument[] {
         .sort((left, right) => Number(right.created_date) - Number(left.created_date));
 }
 
+/**
+ * A signed contract waiting at the reviewer step, for the review-step edit ("문서 수정").
+ * Served by id only, so the stubbed list and its counts stay as they are.
+ */
+export const EFORMSIGN_STUB_REVIEW_DOCUMENT_ID = "doc-stub-review-edit";
+
+const EFORMSIGN_STUB_REVIEW_FIELDS: ReadonlyArray<readonly [id: string, value: string]> = [
+    ["서비스 비용", "1000000"],
+    ["서비스 가격", "1000000"],
+    ["정부지원금", "600000"],
+    ["본인부담금", "400000"],
+    ["서비스 기간", "10"],
+    ["계약 시작 년도", "26"],
+    ["계약 시작 월", "12"],
+    ["계약 시작 일", "01"],
+    ["계약 종료 년도", "26"],
+    ["계약 종료 월", "12"],
+    ["계약 종료 일", "14"],
+    ["본인부담금 수령 년도", "26"],
+    ["본인부담금 수령 월", "12"],
+    ["본인부담금 수령 일", "01"],
+    ["제공인력 1 성명", "E2E 제공인력"],
+    ["제공인력 1 연락처", "010-0000-0000"],
+];
+
+type StubTempSave = { fields: Map<string, string>; savedAt: number };
+
+const stubTempSaves = new Map<string, StubTempSave>();
+
+/** What ⋮ → 임시 저장 does at the vendor: the values persist and the status becomes 001/06. */
+export function applyEformsignStubTempSave(
+    documentId: string,
+    writes: ReadonlyArray<{ id: string; value: string }>,
+): void {
+    const previous = stubTempSaves.get(documentId);
+    const fields = new Map(previous?.fields);
+    for (const { id, value } of writes) fields.set(id, value);
+    const current = Number(buildEformsignStubWireDocument(documentId).updated_date);
+    stubTempSaves.set(documentId, { fields, savedAt: Math.max(Date.now(), current + 1) });
+}
+
+function buildReviewStubDocument(): EformsignStubWireDocument {
+    const base = buildFallbackStubDocument(EFORMSIGN_STUB_REVIEW_DOCUMENT_ID);
+    return {
+        ...base,
+        current_status: {
+            ...base.current_status,
+            status_type: 70,
+            step_type: 6,
+            step_index: 4,
+            step_name: "제공기관 검토",
+        },
+        fields: EFORMSIGN_STUB_REVIEW_FIELDS.map(([id, value]) => ({ id, value, type: "string" })),
+    };
+}
+
 function buildEformsignStubWireDocument(documentId: string): EformsignStubWireDocument {
     const existing = STUB_EFORMSIGN_DOCUMENTS.find((document) => document.id === documentId);
-    return cloneStubDocument(existing ?? buildFallbackStubDocument(documentId));
+    const document = cloneStubDocument(existing ?? (documentId === EFORMSIGN_STUB_REVIEW_DOCUMENT_ID
+        ? buildReviewStubDocument()
+        : buildFallbackStubDocument(documentId)));
+    const saved = stubTempSaves.get(documentId);
+    if (!saved) return document;
+    const fields = new Map((document.fields ?? []).map((field) => [field.id, field]));
+    for (const [id, value] of saved.fields) fields.set(id, { id, value, type: "string" });
+    return {
+        ...document,
+        updated_date: String(saved.savedAt),
+        current_status: { ...document.current_status, status_type: 1, step_type: 6 },
+        fields: [...fields.values()],
+    };
 }
 
 export function buildEformsignStubDocuments(): EformsignApiDocumentResponse[] {
@@ -728,6 +796,7 @@ export class E2eAligoApiStub implements IAligoSmsApiPort {
         return Promise.resolve({
             resultCode: 1,
             message: "stubbed",
+            complete: true,
             rows: receivers.map((receiver) => ({
                 mdid: mid,
                 receiver,

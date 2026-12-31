@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { DefaultChatTransport } from "ai";
 import { useChat } from "@ai-sdk/react";
+import { z } from "zod";
 import type { UIMessage } from "ai";
 import {
     acceptAgentTaskSnapshot,
@@ -20,8 +22,31 @@ import {
     type AgentTaskPatchRequest,
 } from "@babyjamjam/shared/agent";
 import { normalizeApiError } from "@babyjamjam/shared";
+import { invalidateClientTermination } from "@/hooks/useClients";
 
 const AGENT_SESSION_KEY = "agent_session_id";
+
+const TerminationOutcomeSchema = z.enum(["succeeded", "uncertain"]);
+const OptionalClientIdSchema = z.int().positive().optional().catch(undefined);
+const TerminationApprovalSchema = z.object({
+    action: z.discriminatedUnion("capability", [
+        z.object({
+            capability: z.literal("clients.update"),
+            status: TerminationOutcomeSchema,
+            proposal: z.object({
+                input: z.object({ id: OptionalClientIdSchema, serviceStatus: z.literal("terminated") }),
+            }),
+        }),
+        z.object({
+            capability: z.literal("drafts.confirm"),
+            status: TerminationOutcomeSchema,
+            proposal: z.object({
+                input: z.object({ changes: z.object({ serviceStatus: z.literal("terminated") }) }),
+            }),
+        }),
+    ]),
+    result: z.object({ id: OptionalClientIdSchema }).optional().catch(undefined),
+});
 
 class SessionOperationEpoch {
     #value = 0;
@@ -187,6 +212,7 @@ export function useAgentShellEnabled(): AgentShellState {
 }
 
 export function useAgentChat() {
+    const queryClient = useQueryClient();
     // Display-only projection; request identity remains owned by the existing refs/storage.
     const [displayedSession, setDisplayedSession] = useState<Readonly<Pick<AgentSessionSummary, "id" | "title">> | null>(null);
     const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
@@ -698,12 +724,20 @@ export function useAgentChat() {
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({ expectedRevision, ...(acknowledgementToken ? { acknowledgementToken } : {}) }),
             });
+            if (response.ok) {
+                const approval = TerminationApprovalSchema.safeParse(await response.json().catch(() => null));
+                if (approval.success) {
+                    const { action, result } = approval.data;
+                    const clientId = result?.id ?? (action.capability === "clients.update" ? action.proposal.input.id : undefined);
+                    void invalidateClientTermination(queryClient, clientId);
+                }
+            }
             await refreshCurrentSession();
             if (!response.ok) setActionError(await resolveActionError(actionId, "approval_failed", "승인된 작업을 완료하지 못했습니다."));
         } catch {
             setActionError(await resolveActionError(actionId, "approval_unconfirmed", "승인 요청의 최종 결과를 확인하지 못했습니다."));
         }
-    }, [refreshCurrentSession, resolveActionError]);
+    }, [queryClient, refreshCurrentSession, resolveActionError]);
 
     const rejectAction = useCallback(async (actionId: string) => {
         setActionError(null);

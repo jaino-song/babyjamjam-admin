@@ -49,12 +49,15 @@ describe("edit template load states", () => {
     expect(mockRefetch).toHaveBeenCalledTimes(1);
     expect(mockDetail).toHaveBeenCalledWith(template.id);
   });
-  it.each<State>(["loading", "paused"])("shows existing skeletons for %s with no data", (state) => {
+  it.each<State>(["loading", "paused"])("keeps the page frame for %s with no data: the editor is locked, only its values wait", (state) => {
     mockDetail.mockReturnValue(query(undefined, state));
     const { container } = render(<EditTemplatePage />);
-    expect(container.querySelector('[data-component="desktop_messages_sections_template-edit-loading-skeleton"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-component="desktop_messages_sections_template-edit-loading-skeleton"]')).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/템플릿 이름/)).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /템플릿 이름/ })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: /템플릿 이름/ })).toHaveValue("");
+    expect(screen.getByRole("status", { name: "템플릿 이름을 불러오는 중" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
   });
   it.each<State>(["success", "disabled"])("preserves the old missing-template alert for %s", (state) => {
     mockId = state === "disabled" ? "" : template.id;

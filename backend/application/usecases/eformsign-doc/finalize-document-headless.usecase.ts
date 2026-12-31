@@ -1,10 +1,13 @@
+import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import type { ProblemCode, ProblemOutcome, ProblemRecovery } from "@babyjamjam/shared/errors/problem-details";
 import {
     EformsignDocumentWorkflowState,
     EformsignService,
+    STAFF_COMPLETION_END_BEFORE_START_REASON,
     StaffCompletionPrefillAmounts,
+    isStaffCompletionEndBeforeStartError,
 } from "application/services/eformsign.service";
 import { EformsignHeadlessService } from "infrastructure/automation/eformsign-headless.service";
 import { EformsignHeadlessProgressService } from "application/services/eformsign-headless-progress.service";
@@ -16,8 +19,10 @@ import {
     EFORMSIGN_DOC_REPOSITORY,
     IEformsignDocRepository,
 } from "domain/repositories/eformsign-doc.repository.interface";
+import { isActionableContractDocument } from "application/policies/contract-action-target.policy";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import type { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
+import type { EformsignDispatchIntentEntity } from "domain/entities/eformsign-dispatch-intent.entity";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import {
     EformsignCredentialBoundary,
@@ -26,10 +31,17 @@ import {
 import {
     EFORMSIGN_COMPLETED_STATUS_CODES,
     TERMINAL_STATUS_CODES,
+    isFinalContractCompletionStatus,
     isReviewerRejectedStatus,
     isRevokeRequestedStatus,
 } from "domain/constants/eformsign-doc-status.constants";
 import {
+    isProviderReviewWorkflowStep,
+    normalizeEformsignStepType,
+    resolveReviewStageStatusCode,
+} from "domain/utils/eformsign-status-code";
+import {
+    EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
     EformsignOperationAlreadyRunningError,
     EformsignOperationLease,
     EformsignOperationLockService,
@@ -44,6 +56,11 @@ export interface FinalizeHeadlessParams {
     prefillAmounts?: StaffCompletionPrefillAmounts;
     progressId?: string;
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>;
+    /**
+     * Set only by the nightly contract auto-complete job. When true, refuse
+     * before opening the editor unless the live eformsign step is the provider's.
+     */
+    requireProviderStep?: boolean;
 }
 
 export interface FinalizeHeadlessSuccess {
@@ -70,6 +87,8 @@ export interface FinalizeHeadlessFailure {
     durationMs: number;
     failedStep?: EformsignHeadlessProgressStep;
     dispatchIntentId?: string;
+    /** The lock is held by a 문서 수정, which never sends. Read by the job worker only. */
+    heldByReviewEdit?: true;
     /**
      * BJJ-319 phase 5-4b additive contract: every field above stays
      * byte-identical; these classify the same failure with the registered
@@ -108,6 +127,12 @@ const FINALIZE_REASON_PROBLEMS: Readonly<Record<string, {
     dispatch_already_accepted: { code: "DISPATCH_ALREADY_ACCEPTED", outcome: "UNKNOWN", recovery: RECOVERY_CHECK_STATUS },
     dispatch_uncertain_manual_reconciliation_required: { code: "DISPATCH_UNCERTAIN", outcome: "UNKNOWN", recovery: RECOVERY_CHECK_STATUS },
     eformsign_terminal_failure: { code: "EFORMSIGN_TERMINAL_FAILURE", outcome: "FAILED", recovery: RECOVERY_NONE },
+    // Refused while building the editor options, before any send: nothing was written.
+    [STAFF_COMPLETION_END_BEFORE_START_REASON]: {
+        code: "CONTRACT_END_DATE_BEFORE_START",
+        outcome: "NOT_APPLIED",
+        recovery: RECOVERY_NONE,
+    },
 });
 
 /**
@@ -135,6 +160,15 @@ function finalizeProblemFields(reason: string): {
         ?? { code: "DOCUMENT_FINALIZE_FAILED", outcome: "NOT_APPLIED", recovery: RECOVERY_NONE };
 }
 
+function isLiveProviderStep(state: EformsignDocumentWorkflowState | null): boolean {
+    if (resolveReviewStageStatusCode(state?.statusCode, state?.stepType) === "070") return true;
+    if (state?.statusCode !== "060") return false;
+
+    // At 060 the type does not establish whose turn it is. The shared helper
+    // accepts type 06 before checking the name, so require the name here.
+    return isProviderReviewWorkflowStep({ stepType: null, stepName: state.stepName });
+}
+
 // The embedded SDK callback and the document-detail API are not atomic. Keep
 // this bounded below the frontend proxy timeout while giving the vendor enough
 // time to expose the 070 -> 072 transition and recover from a transient read.
@@ -151,6 +185,7 @@ type VendorOutcome = "completed" | "advanced" | "failed" | "revoke_requested" | 
 function workflowStateAdvanced(
     initial: EformsignDocumentWorkflowState,
     current: EformsignDocumentWorkflowState,
+    requireStepChange: boolean,
 ): boolean {
     const comparableKeys: Array<keyof EformsignDocumentWorkflowState> = [
         "statusCode",
@@ -159,9 +194,19 @@ function workflowStateAdvanced(
         "stepName",
     ];
     for (const key of comparableKeys) {
-        const before = initial[key];
-        const after = current[key];
+        if (requireStepChange && key === "statusCode") continue;
+        // A reviewer-step temp save (001/06) is the same turn as 070, not progress.
+        const before = key === "statusCode" && initial.statusCode
+            ? resolveReviewStageStatusCode(initial.statusCode, initial.stepType)
+            : initial[key];
+        const after = key === "statusCode" && current.statusCode
+            ? resolveReviewStageStatusCode(current.statusCode, current.stepType)
+            : current[key];
         if (!before || !after) continue;
+        if (requireStepChange && key === "stepType") {
+            if (normalizeEformsignStepType(before) !== normalizeEformsignStepType(after)) return true;
+            continue;
+        }
         if (before !== after) return true;
     }
     return false;
@@ -211,6 +256,9 @@ export class FinalizeDocumentHeadlessUsecase {
                     ok: false,
                     reason: "operation_in_progress",
                     fallbackHint: "manual_check",
+                    ...(error.holder === EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER
+                        ? { heldByReviewEdit: true as const }
+                        : {}),
                     durationMs: Date.now() - start,
                     ...finalizeProblemFields("operation_in_progress"),
                 };
@@ -236,7 +284,7 @@ export class FinalizeDocumentHeadlessUsecase {
     ): Promise<FinalizeHeadlessResult> {
         const start = Date.now();
         let latestProgressStep: EformsignHeadlessProgressStep | undefined;
-        let dispatchIntent: Awaited<ReturnType<EformsignDispatchBoundaryService["claim"]>>["intent"] | undefined;
+        let dispatchIntent: EformsignDispatchIntentEntity | undefined;
         let sendWasAttempted = false;
         try {
             const target = await this.assertOwnedTarget(params);
@@ -302,10 +350,15 @@ export class FinalizeDocumentHeadlessUsecase {
             // A contract can contain consecutive provider-owned steps
             // (제공기관 확인 -> 제공기관 검토). Each HTTP request handles one
             // step so even a slow valid step remains below the 170s proxy limit.
-            const initialWorkflowState = await this.readInitialWorkflowState(
+            let workflowStateBeforeDispatch = await this.readInitialWorkflowState(
                 params.documentId,
                 accessToken,
             );
+            if (params.requireProviderStep === true && !isLiveProviderStep(workflowStateBeforeDispatch)) {
+                return this.refuseNonProviderStep(
+                    params.documentId, workflowStateBeforeDispatch, dispatchIntent, start,
+                );
+            }
             const documentOption = (await this.eformsignService.generateStaffCompletionOptions(
                 params.documentId,
                 accessToken,
@@ -313,6 +366,15 @@ export class FinalizeDocumentHeadlessUsecase {
                 params.prefillEndDate,
                 params.prefillAmounts,
             )) as Record<string, unknown>;
+
+            if (params.requireProviderStep === true) {
+                workflowStateBeforeDispatch = await this.readInitialWorkflowState(params.documentId, accessToken);
+                if (!isLiveProviderStep(workflowStateBeforeDispatch)) {
+                    return this.refuseNonProviderStep(
+                        params.documentId, workflowStateBeforeDispatch, dispatchIntent, start,
+                    );
+                }
+            }
 
             if (lease && !lease.isHeld()) {
                 if (dispatchIntent) {
@@ -391,7 +453,8 @@ export class FinalizeDocumentHeadlessUsecase {
             const settled = await this.waitForVendorOutcome(
                 params.documentId,
                 accessToken,
-                initialWorkflowState,
+                workflowStateBeforeDispatch,
+                params.requireProviderStep === true,
             );
             if (settled === "completed") {
                 if (!result.ok) {
@@ -472,7 +535,10 @@ export class FinalizeDocumentHeadlessUsecase {
                 },
             );
         } catch (error) {
-            const reason = sanitizeEformsignErrorMessage(error || "unknown headless finalize error");
+            const endBeforeStart = isStaffCompletionEndBeforeStartError(error);
+            const reason = endBeforeStart
+                ? STAFF_COMPLETION_END_BEFORE_START_REASON
+                : sanitizeEformsignErrorMessage(error || "unknown headless finalize error");
             if (dispatchIntent) {
                 if (sendWasAttempted) {
                     await this.dispatchBoundary?.markUncertain(dispatchIntent, reason, params.documentId).catch((persistError) => {
@@ -482,18 +548,52 @@ export class FinalizeDocumentHeadlessUsecase {
                     await this.dispatchBoundary?.releaseBeforeSend(dispatchIntent, reason).catch(() => undefined);
                 }
             }
-            this.logger.error(`FinalizeDocumentHeadlessUsecase failed: ${reason}`);
+            if (endBeforeStart) {
+                // A refusal, not a fault: the document was never touched.
+                this.logger.warn(
+                    `Finalize refused for ${params.documentId}: the end date is before the contract start date.`,
+                );
+            } else {
+                this.logger.error(`FinalizeDocumentHeadlessUsecase failed: ${reason}`);
+            }
             this.progressService.emit(params.progressId, "failed", reason, latestProgressStep);
             return {
                 ok: false,
                 reason,
-                fallbackHint: sendWasAttempted ? "manual_check" : "iframe",
+                fallbackHint: sendWasAttempted || error instanceof OutboundRecipientBlockedError ? "manual_check" : "iframe",
                 dispatchIntentId: dispatchIntent?.id,
                 durationMs: Date.now() - start,
                 failedStep: latestProgressStep,
                 ...finalizeProblemFields(reason),
             };
         }
+    }
+
+    private async refuseNonProviderStep(
+        documentId: string,
+        workflowState: EformsignDocumentWorkflowState | null,
+        dispatchIntent: EformsignDispatchIntentEntity | undefined,
+        start: number,
+    ): Promise<FinalizeHeadlessFailure> {
+        if (dispatchIntent) {
+            await this.dispatchBoundary?.releaseBeforeSend(
+                dispatchIntent,
+                "not_provider_step",
+            ).catch(() => undefined);
+        }
+        const statusCode = workflowState?.statusCode ?? "";
+        const liveStatus = /^[0-9]{3}$/.test(statusCode) ? statusCode : "unreadable";
+        this.logger.warn(
+            `Nightly contract finalize refused for ${documentId} (eformsign status: ${liveStatus}).`,
+        );
+        return {
+            ok: false,
+            reason: "not_provider_step",
+            fallbackHint: "iframe",
+            dispatchIntentId: dispatchIntent?.id,
+            durationMs: Date.now() - start,
+            ...finalizeProblemFields("not_provider_step"),
+        };
     }
 
     /**
@@ -520,25 +620,10 @@ export class FinalizeDocumentHeadlessUsecase {
             // missing or cross-branch row.
             return { ok: false };
         }
-        if (!document
-            || !document.id
-            || !document.documentKind
-            || ![
-                EFORMSIGN_DOCUMENT_KIND.CONTRACT,
-                EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
-            ].includes(document.documentKind)
-            || TERMINAL_STATUS_CODES.has(document.statusType)
-            // 071 (a reviewer rejection) is not terminal either (계약-04), but a rejected document
-            // is not finalized as if the review had not happened: refused here as it always was.
-            || isReviewerRejectedStatus(document.statusType)
-            // 040 is not terminal, but a document whose cancellation was requested is
-            // not finalized as if nothing happened (it was refused here while 040 was terminal).
-            || isRevokeRequestedStatus(document.statusType)
-            || document.expired
-            // A voided (파기) contract is dead: no finalize path, staff or queued, may reach the
-            // vendor/editor for it. Same denial shape as a terminal row.
-            || document.isVoided
-            || document.clientId === null) {
+        if (!isActionableContractDocument(document, [
+            EFORMSIGN_DOCUMENT_KIND.CONTRACT,
+            EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
+        ])) {
             return { ok: false };
         }
 
@@ -630,6 +715,7 @@ export class FinalizeDocumentHeadlessUsecase {
         documentId: string,
         accessToken: string,
         initialWorkflowState: EformsignDocumentWorkflowState | null,
+        isNightlyContract: boolean,
     ): Promise<VendorOutcome> {
         try {
             if (initialWorkflowState) {
@@ -637,24 +723,31 @@ export class FinalizeDocumentHeadlessUsecase {
                     documentId,
                     accessToken,
                 );
-                if (current.statusCode && EFORMSIGN_COMPLETED_STATUS_CODES.has(current.statusCode)) {
+                const statusCode = current.statusCode;
+                if (statusCode && (isNightlyContract
+                    ? isFinalContractCompletionStatus(statusCode)
+                    : EFORMSIGN_COMPLETED_STATUS_CODES.has(statusCode))) {
                     return "completed";
                 }
+                // Provider acceptance at 062 can be followed by another contract step.
+                const isIntermediateAcceptance = isNightlyContract && statusCode === "062";
                 // 071 left the terminal set (계약-04) but still ends this finalize attempt as failed:
                 // the reviewer rejected the document, so it will not complete by waiting.
-                if (current.statusCode
-                    && (TERMINAL_STATUS_CODES.has(current.statusCode) || isReviewerRejectedStatus(current.statusCode))) {
+                if (statusCode && (
+                    (!isIntermediateAcceptance && TERMINAL_STATUS_CODES.has(statusCode))
+                    || isReviewerRejectedStatus(statusCode)
+                )) {
                     return "failed";
                 }
                 // Before the advancement check: a revoke request moves the status code, which
                 // would otherwise read as the document advancing to its next step.
-                if (isRevokeRequestedStatus(current.statusCode)) {
+                if (isRevokeRequestedStatus(statusCode)) {
                     return "revoke_requested";
                 }
-                if (workflowStateAdvanced(initialWorkflowState, current)) {
+                if (workflowStateAdvanced(initialWorkflowState, current, isNightlyContract)) {
                     return "advanced";
                 }
-                return current.statusCode ? "pending" : "unknown";
+                return statusCode ? "pending" : "unknown";
             }
 
             const statusCode = await this.eformsignService.fetchDocumentStatusCode(
@@ -681,6 +774,7 @@ export class FinalizeDocumentHeadlessUsecase {
         documentId: string,
         accessToken: string,
         initialWorkflowState: EformsignDocumentWorkflowState | null,
+        isNightlyContract: boolean,
     ): Promise<VendorOutcome> {
         let latest: "pending" | "unknown" | "revoke_requested" = "unknown";
 
@@ -693,6 +787,7 @@ export class FinalizeDocumentHeadlessUsecase {
                 documentId,
                 accessToken,
                 initialWorkflowState,
+                isNightlyContract,
             );
             if (outcome === "completed" || outcome === "advanced" || outcome === "failed") {
                 return outcome;

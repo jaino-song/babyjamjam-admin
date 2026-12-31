@@ -71,13 +71,14 @@ export function ListCardHeader({
   return (
     <div
       className="list-title"
+      data-slot="list-title"
       data-component={dataComponent}
       data-source-component={SOURCE_COMPONENT}
     >
-      <span className="list-title-text">
+      <span className="list-title-text" data-slot="list-title-text">
         {title}
         {beforeCount}
-        {count && <span className="list-count">{count}</span>}
+        {count != null && count !== "" && <span className="list-count" data-slot="list-count">{count}</span>}
       </span>
       {action}
     </div>

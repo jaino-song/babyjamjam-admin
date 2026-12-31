@@ -156,7 +156,7 @@ describe("mobile dispatch outcome-first classification", () => {
     // (showSubmissionFailure → buildContractSubmissionAlert lock) — it must
     // return before the adopt, duplicate-force, or iframe branches can run.
     const intercept = source.slice(unknownAt, source.indexOf("return;", unknownAt));
-    expect(intercept).toContain("CONTRACT_OUTCOME_COPY.UNKNOWN.message");
+    expect(intercept).toContain('showSubmissionFailure(headless, "UNKNOWN")');
     expect(intercept).not.toContain("runIframeFallback");
     expect(intercept).not.toContain("dispatchHeadless");
   });
@@ -172,7 +172,6 @@ describe("mobile dispatch outcome-first classification", () => {
     );
     expect(standaloneAt).toBeGreaterThan(adoptAt);
     const partialBranch = source.slice(standaloneAt, source.indexOf('headless.reason === "remote_unconfirmed"'));
-    expect(partialBranch).toContain("CONTRACT_OUTCOME_COPY.PARTIALLY_APPLIED.message");
     expect(partialBranch).toContain('showSubmissionFailure(headless, "PARTIALLY_APPLIED")');
     expect(partialBranch).toContain("return;");
   });

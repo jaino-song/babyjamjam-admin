@@ -10,6 +10,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { dashboardQueryKeys } from "@/hooks/useDashboardStats";
 import { isoDateInKorea } from "@/lib/date/business-days";
 import {
   holidaySettingsApi,
@@ -67,6 +68,7 @@ export function HolidaySettingsSection({ branchId, branchName }: HolidaySettings
       queryClient.invalidateQueries({ queryKey: settingsQueryKey(branchId) }),
       // The business-day calendar hook (`["holidays", branchId, year]`) must see the change too.
       queryClient.invalidateQueries({ queryKey: ["holidays", branchId] }),
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() }),
     ]);
   }
 

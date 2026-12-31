@@ -1,6 +1,7 @@
 import {
     normalizeEformsignStatusCode,
     normalizeEformsignStepType,
+    resolveReviewStageStatusCode,
 } from "domain/utils/eformsign-status-code";
 import type {
     ServiceRecordRevisionContractLockedFacts,
@@ -861,7 +862,7 @@ function deriveStage(
     // Status, recipient type, and an explicit provider save permission are
     // accepted only as a structured adapter observation. A display label is
     // never used as workflow authority.
-    if (statusType === "070" && stepType === "06") {
+    if (resolveReviewStageStatusCode(statusType, stepType) === "070" && stepType === "06") {
         return "provider_review";
     }
     if (stepType === "05") {

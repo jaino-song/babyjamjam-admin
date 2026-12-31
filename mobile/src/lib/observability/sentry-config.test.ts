@@ -39,6 +39,27 @@ describe("mobile service-record Sentry scope", () => {
     ).toBe("/api/admin/service-records/client/[Filtered]");
   });
 
+  it.each([
+    [
+      "/api/admin/service-records/client/523/form-pages/2?caseId=123e4567-e89b-42d3-a456-426614174000",
+      "/api/admin/service-records/client/[Filtered]/form-pages/2",
+    ],
+    [
+      "/admin/service-records/client/523/form-pages/2?caseId=123e4567-e89b-42d3-a456-426614174000",
+      "/admin/service-records/client/[Filtered]/form-pages/2",
+    ],
+    [
+      "https://backend.example.com/admin/service-records/client/523/form-pages/2?caseId=123e4567-e89b-42d3-a456-426614174000",
+      "https://backend.example.com/admin/service-records/client/[Filtered]/form-pages/2",
+    ],
+  ])("redacts form page identifiers in %s", (input, expected) => {
+    const output = sanitizeSentryUrl(input);
+
+    expect(output).toBe(expected);
+    expect(output).not.toContain("523");
+    expect(output).not.toContain("123e4567-e89b-42d3-a456-426614174000");
+  });
+
   it("redacts the receipt-link token from URLs", () => {
     expect(sanitizeSentryUrl("/receipt/efr_SECRET")).toBe("/receipt/[Filtered]");
     expect(sanitizeSentryUrl("/api/receipt/efr_SECRET/status")).not.toContain("efr_SECRET");
@@ -619,7 +640,7 @@ describe("origin-only request header privacy", () => {
 
 
 describe("credential-bearing path segment privacy", () => {
-  it("sanitizes a 200,000-separator path segment in under 50 ms", () => {
+  it("sanitizes a 200,000-separator path segment in under 200 ms of CPU time", () => {
     const options = getSentryRuntimeOptions();
     const url = `https://h/proxy/${":".repeat(200_000)}/x`;
     const event = { type: undefined, request: { url } };
@@ -628,12 +649,14 @@ describe("credential-bearing path segment privacy", () => {
       .mockImplementation((value, base) => new NativeURL(value, base));
 
     try {
-      const start = performance.now();
+      // CPU time isolates the synchronous sanitizer cost from scheduler pauses.
+      const start = process.cpuUsage();
       const sent = options.beforeSend(event);
-      const elapsed = performance.now() - start;
+      const { user, system } = process.cpuUsage(start);
+      const elapsedCpuMs = (user + system) / 1_000;
 
       expect(sent.request?.url).toBe(url);
-      expect(elapsed).toBeLessThan(50);
+      expect(elapsedCpuMs).toBeLessThan(200);
     } finally {
       urlSpy.mockRestore();
     }

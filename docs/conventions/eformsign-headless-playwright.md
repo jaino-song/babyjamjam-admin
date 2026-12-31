@@ -66,6 +66,8 @@ Backend:
   - Clicks creation gates.
 - `backend/infrastructure/automation/eformsign-finalize-gates.ts`
   - Clicks staff-finalize gates.
+- `backend/infrastructure/automation/eformsign-temp-save-gates.ts`
+  - Clicks `추가 메뉴` -> `임시 저장` for the review-step edit (see below).
 - `backend/infrastructure/automation/eformsign-gate-utils.ts`
   - Shared visible-locator, success-latch, and diagnostic snapshot helpers.
 - `backend/application/services/eformsign-headless-progress.service.ts`
@@ -167,6 +169,63 @@ top-level 전송
 ```
 
 Finalize does not currently stream progress to the frontend. It returns `ok: false` and `fallbackHint: "iframe"` on failure, then the caller opens the staff completion iframe.
+
+## Review-step Temp Save: 문서 수정
+
+A branch can correct a signed contract's values while it is at the review step (업무 규칙
+계약-02). The document is not completed and the customer's signature stays.
+
+Why not an embedded editor: in both live contract templates every field is locked for the
+reviewer step, and `prefill.fields[].enabled` does not unlock a field there. `prefill.fields[]`
+values (`{ id, value }`) in mode `"02"` are applied at that step, and the viewer menu `⋮` ->
+`임시 저장` persists them (checked live on 2026-12-29 with a QA document).
+
+```text
+client detail contract card "문서 수정"
+  -> Next.js proxy /api/eformsign-docs/{documentId}/review-edit
+  -> Nest GET  /eformsign-docs/{documentId}/review-edit   { revision, values }
+  -> Nest POST /eformsign-docs/{documentId}/review-edit   { revision, changes }
+  -> ContractReviewEditUsecase (operation lock finalize:{documentId})
+  -> EformsignService.generateStaffCompletionOptions(...) + prefill.fields, no viewer_toolbar
+  -> EformsignHeadlessService.dispatchReviewTempSave(...)
+  -> runEformsignTempSaveGates(...): 추가 메뉴 (⋮) -> 임시 저장
+  -> SDK success callback (code "-1")
+  -> read the document back, then refresh the mirror
+```
+
+Rules:
+
+- The editable fields are a server-owned list
+  (`backend/application/policies/contract-review-edit-fields.policy.ts`).
+- `revision` is the vendor `updated_date`. A moved document answers 409 and nothing is written.
+- The gate clicks only the `⋮` button and the menu item `임시 저장`. The same viewer carries
+  `전송` (completes the contract) and `반려` (rejects it); the gate must never click either.
+  It looks up two things and nothing else, a button whose accessible name is `추가 메뉴` and the
+  exact text `임시 저장`, so a `전송` or `반려` button is never a candidate, with visible text or as
+  an icon.
+- The viewer gets 45 seconds to load (it took 4 seconds live). That keeps a normal worst case
+  under the proxy's 170 second timeout.
+- In the `view_service` frame the `⋮` button is a `button` whose accessible name is exactly
+  `추가 메뉴` (`button.header_ic_more`, title `추가 메뉴`, seen live on 2026-12-29). It is found by
+  that role and name, never by screen position: two `전송` buttons are visible in the same viewer.
+- `임시 저장` matches two elements once the menu is open, one of them hidden.
+- Both lookups need exactly one visible match. None, or more than one, ends the run without
+  clicking.
+- An edit and a finalize take the same `finalize:{documentId}` lock. The edit names itself as the
+  holder, so a finalize job that meets it is retried on the pre-send schedule instead of going to
+  `requires_attention`. A holder that is another finalize, or unknown, is handled as before, and so
+  is a job that already sent an earlier step.
+- A nightly job that has sent nothing yet asks the due-contract selection before it sends
+  (`ContractAutoFinalizeSchedulerService.findDueEndDate`), because the edit may have moved the end
+  date it was queued with. Not due any more: the job ends hidden, with no attempt counted, no alert
+  and its active key free. A staff job keeps the date the staff chose.
+- Success means every written field reads back and the document is still at the review step.
+  Anything else after the save click is reported as not confirmed, never as success.
+
+Status after a temp save: `status_type` `"001"` (doc_tempsave) with `step_type` `"06"`, the same
+`step_index`, no longer `"070"`. That pair is the review step everywhere `"070"` is
+(`resolveReviewStageStatusCode`). `"001"` at any other step is still an unsent draft. The document
+can be opened and temp-saved again and still offers `전송`.
 
 ## Embedded SDK HTML
 

@@ -4,7 +4,7 @@ import React from "react";
 import { ChevronLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DetailTabs } from "./DetailTabs";
-import { PanelTitleGroup } from "./PanelTitleGroup";
+import { PanelTitleGroup, type PanelTitleNotice } from "./PanelTitleGroup";
 import { useSplitLayoutNavOptional } from "./SplitLayoutContext";
 import { useScrollActivity } from "./useScrollActivity";
 
@@ -20,10 +20,21 @@ interface DetailPanelProps {
   header?: React.ReactNode;
   /** Optional avatar element on the left */
   avatar?: React.ReactNode;
-  /** Title text or node */
+  /** Title text or node, replaced by a skeleton while loading. */
   title?: React.ReactNode;
-  /** Subtitle below the title */
+  /** Subtitle below the title, including while the body is loading. */
   subtitle?: React.ReactNode;
+  /**
+   * One-line notice on the subtitle's line, right after it (tone, optional icon, content). Adds
+   * no height and reserves no space while absent. Reusable for any state the reader should see
+   * before the panel body; hidden while loading.
+   */
+  headerNotice?: PanelTitleNotice | null;
+  /**
+   * Keep the title row and the subtitle line fixed one-line boxes, so the header is the same size
+   * whether its values are loading, loaded or absent. See `PanelTitleGroup` `stableLines`.
+   */
+  stableHeaderLines?: boolean;
   /** Badges/chips rendered before the title (leftmost position) */
   badgesLeft?: React.ReactNode;
   /** Badges/chips inline after the title */
@@ -50,6 +61,7 @@ interface DetailPanelProps {
   footer?: React.ReactNode;
   footerClassName?: string;
   isLoading?: boolean;
+  loadingContent?: React.ReactNode;
   mainAnimationKey?: React.Key;
   children: React.ReactNode;
 }
@@ -82,20 +94,17 @@ export function DetailPanelFooterActions({
   );
 }
 
-function DetailPanelTextSkeleton({
-  name,
-  className,
-}: {
-  name: string;
-  className?: string;
-}) {
+function DetailPanelTextSkeleton({ name }: { name: string }) {
   return (
-    <span
-      aria-hidden="true"
-      data-component={name}
-      data-slot="skeleton"
-      className={cn("block animate-pulse rounded-md bg-v3-dim-white", className)}
-    />
+    <span aria-hidden="true">
+      {/* The heading's text line sets the height at the current font size and scale. */}
+      {"\u200b"}
+      <span
+        data-component={name}
+        data-slot="skeleton"
+        className="pointer-events-none absolute inset-y-0 left-0 my-auto h-[calc(18px*var(--glint-ui-scale,1))] w-36 max-w-full animate-pulse rounded-md bg-v3-dim-white"
+      />
+    </span>
   );
 }
 
@@ -106,6 +115,8 @@ export function DetailPanel({
   avatar,
   title,
   subtitle,
+  headerNotice = null,
+  stableHeaderLines = false,
   badgesLeft,
   badges,
   badgesRight,
@@ -121,6 +132,7 @@ export function DetailPanel({
   footer,
   footerClassName,
   isLoading = false,
+  loadingContent,
   mainAnimationKey,
   children,
 }: DetailPanelProps) {
@@ -129,26 +141,14 @@ export function DetailPanel({
   const resolvedOverlay = overlay ?? emptyState;
   const showCompactBackButton = splitLayoutNav?.isMobile ?? false;
   const shouldAnimateMain = mainAnimationKey !== undefined && !showCompactBackButton;
-  const resolvedBackAction = backAction ?? (
-    showCompactBackButton && splitLayoutNav
-      ? { label: compactBackLabel, onClick: splitLayoutNav.goToList }
-      : null
-  );
 
   const resolvedTitle =
     isLoading && title ? (
       <DetailPanelTextSkeleton
-        name={`${dataComponent}_header_title-group_title-row_title-skeleton`}
-        className="h-[calc(18px*var(--glint-ui-scale,1))] w-36"
+        name={`${dataComponent}_header_title-group_title-row_title_text-skeleton`}
       />
     ) : title;
-  const resolvedSubtitle =
-    isLoading && subtitle ? (
-      <DetailPanelTextSkeleton
-        name={`${dataComponent}_header_title-group_subtitle-skeleton`}
-        className="h-[calc(14px*var(--glint-ui-scale,1))] w-80 max-w-full"
-      />
-    ) : subtitle;
+  const hasTitleBadges = !!(badgesLeft || badges || badgesRight);
   const hasStructuredHeader = !!resolvedTitle;
   const hasHeaderTrailing = !!stepper || !!trailing;
   const shouldPlaceStepperBelowTitle = stepperPlacement === "below-title" && !!stepper;
@@ -156,10 +156,12 @@ export function DetailPanel({
   // would squeeze the title to a sliver on a phone, so below md they stack right-aligned under it.
   const shouldStackTrailingBelowMd = !!trailing && !stepper;
   const renderedTabs =
-    isLoading &&
     React.isValidElement<React.ComponentProps<typeof DetailTabs>>(tabs) &&
     tabs.type === DetailTabs
-      ? React.cloneElement(tabs, { isLoading: true })
+      ? React.cloneElement(tabs, {
+          "data-component": tabs.props["data-component"] ?? `${dataComponent}_tabs_tab-list`,
+          isLoading: isLoading || tabs.props.isLoading,
+        })
       : tabs;
 
   const renderedHeader = hasStructuredHeader ? (
@@ -172,18 +174,24 @@ export function DetailPanel({
           : "items-center",
       shouldStackTrailingBelowMd && "max-md:flex-col max-md:items-stretch",
     )}>
-      <div className="flex min-w-0 items-center gap-[calc(12px*var(--glint-ui-scale,1))]">
+      <div className="flex min-w-0 flex-1 items-center gap-[calc(12px*var(--glint-ui-scale,1))]">
         {avatar}
         <PanelTitleGroup
           data-component={`${dataComponent}_header_title-group`}
           title={resolvedTitle}
-          subtitle={resolvedSubtitle}
+          subtitle={subtitle}
+          notice={isLoading ? null : headerNotice}
+          stableLines={stableHeaderLines}
           badgesLeft={badgesLeft}
           badges={badges}
           badgesRight={badgesRight}
           className="flex-1"
           subtitleClassName="min-w-0 max-w-full overflow-hidden text-[calc(14px*var(--glint-ui-scale,1))]"
-          titleClassName="text-[calc(16px*var(--glint-ui-scale,1))]"
+          titleClassName={cn(
+            "relative text-[calc(16px*var(--glint-ui-scale,1))]",
+            !hasTitleBadges && "w-full",
+            hasTitleBadges && isLoading && "w-36 max-w-full",
+          )}
         />
       </div>
       {hasHeaderTrailing ? (
@@ -199,6 +207,22 @@ export function DetailPanel({
     </div>
   ) : header;
 
+  // With compact-below-breakpoint CSS the first paint is already compact, so the back action is
+  // rendered before the mode is measured and CSS hides it above the breakpoint.
+  const showCssCompactBackButton =
+    !showCompactBackButton && !!renderedHeader && (splitLayoutNav?.compactBelowBreakpointCss ?? false);
+  const resolvedBackAction = backAction ?? (
+    (showCompactBackButton || showCssCompactBackButton) && splitLayoutNav
+      ? { label: compactBackLabel, onClick: splitLayoutNav.goToList }
+      : null
+  );
+  const hideBackActionAboveBreakpoint = !backAction && showCssCompactBackButton;
+  // Only the automatic back action under the compact-CSS opt-in fills the header width so its box
+  // does not change when the label font activates; an explicit backAction or a panel without the
+  // opt-in keeps its content width (and hit area).
+  const isAutomaticCompactBackAction =
+    !backAction && !!resolvedBackAction && (splitLayoutNav?.compactBelowBreakpointCss ?? false);
+
   return (
     <div
       data-component={dataComponent}
@@ -213,7 +237,11 @@ export function DetailPanel({
             <button
               data-component={`${dataComponent}_header_back`}
               type="button"
-              className="mb-[calc(16px*var(--glint-ui-scale,1))] inline-flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] self-start text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted transition-colors hover:text-v3-primary md:mb-[calc(24px*var(--glint-ui-scale,1))] md:text-[calc(12.8px*var(--glint-ui-scale,1))]"
+              className={cn(
+                "mb-[calc(16px*var(--glint-ui-scale,1))] inline-flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] self-start text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted transition-colors hover:text-v3-primary md:mb-[calc(24px*var(--glint-ui-scale,1))] md:text-[calc(12.8px*var(--glint-ui-scale,1))]",
+                isAutomaticCompactBackAction && "w-full justify-start",
+                hideBackActionAboveBreakpoint && "min-[1280px]:hidden",
+              )}
               onClick={resolvedBackAction.onClick}
             >
               <ChevronLeft className="h-[calc(18px*var(--glint-ui-scale,1))] w-[calc(18px*var(--glint-ui-scale,1))] md:h-[calc(20px*var(--glint-ui-scale,1))] md:w-[calc(20px*var(--glint-ui-scale,1))]" aria-hidden="true" />
@@ -252,8 +280,9 @@ export function DetailPanel({
           className="scrollbar-on-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-[calc(24px*var(--glint-ui-scale,1))]"
           data-scroll-active={isScrollActive ? "true" : "false"}
           onScroll={handleScroll}
+          aria-busy={isLoading || undefined}
         >
-          {isLoading ? null : children}
+          {isLoading ? loadingContent : children}
         </div>
         <div
           data-component={`${dataComponent}_main_bottom-spacer`}

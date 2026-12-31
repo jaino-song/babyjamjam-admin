@@ -1,7 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 import type { ErrorEvent } from "@sentry/nextjs";
 
-import { captureApiError } from "./capture-service-record-error";
+import { captureApiError, captureServiceRecordError } from "./capture-service-record-error";
 import { getSentryRuntimeOptions } from "./sentry-config";
 
 // No network transport: even SDK outcomes stay inside this process.
@@ -122,6 +122,27 @@ describe("real browser SDK API deduplication", () => {
 
     expect(events).toHaveLength(1);
     expect(events[0].tags?.feature).toBe("service-records");
+  });
+
+  it("does not serialize a frame-like line cached from the old service-record error message", async () => {
+    const fakeName = "홍길동";
+    const fakeCredential = "efa_FAKEFAKEFAKEFAKEFAKE0123456789";
+    const fakeFrameUrl = "https://x.example/a";
+    const marker = `cachedMessageMarker_${fakeName}_${fakeCredential}`;
+    const original = new Error(`Failed to fetch\n    at ${marker} (${fakeFrameUrl}:1:1)`);
+    expect(original.stack).toContain(marker);
+    original.message = "Failed to fetch";
+
+    expect(captureServiceRecordError(original, { operation: "context" })).toBe(true);
+    await Sentry.flush(2000);
+
+    expect(events).toHaveLength(1);
+    expect(events[0].exception?.values?.[0]?.type).toBe("ServiceRecordError");
+    const serialized = JSON.stringify(events[0]);
+    for (const value of [marker, fakeName, fakeCredential, fakeFrameUrl]) {
+      expect(serialized).not.toContain(value);
+    }
+    expect(events[0].exception?.values?.[0]?.stacktrace?.frames?.length).toBeGreaterThan(0);
   });
 
   it.each(["api-error", "service-record"])("exempts the %s API fingerprint even with a different feature tag", async (prefix) => {

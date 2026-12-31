@@ -108,7 +108,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
      * sentinels, no co-due siblings): the dispatch tick sees exactly this one
      * job, so a scripted "throw" aborts only this scenario's tick.
      */
-    async function makeDueJob(tag: string, receiver: string): Promise<{ ruleId: string; jobId: string }> {
+    async function makeDueJob(tag: string, receiver: string): Promise<{ ruleId: string; jobId: string; clientId: number }> {
         const ruleId = `e2e:cron-retry:${tag}:${RUN}`;
         const rule = await harness.prisma.message_trigger_rule.create({
             data: {
@@ -169,7 +169,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
             },
         });
         jobIds.push(job.id);
-        return { ruleId, jobId: job.id };
+        return { ruleId, jobId: job.id, clientId: client.id };
     }
 
     /** The single aligo_sms log row the first dispatch of a job produced. */
@@ -321,6 +321,41 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
         expect(sourceAfter?.id).toBe(source.id);
         expect(sourceAfter?.status).toBe("failed");
         expect(sourceAfter?.nextRetryAt).toBeNull();
+    });
+
+    it("retries a rejected send at the client's current phone after the phone changes", async () => {
+        const receiver = phoneDigits(++scenarioSeq);
+        const currentPhone = phoneDigits(++scenarioSeq);
+        aligoStub.script(receiver, "reject");
+        const { jobId, clientId } = await makeDueJob("phone-changed", receiver);
+        const sendCountBefore = aligoStub.sendCalls.length;
+
+        await harness.prepareFreshDispatchWindow();
+        await harness.tick.dispatch();
+
+        const source = await readLogByJobId(jobId);
+        expect(source).toMatchObject({ receiver, status: "failed", providerAcceptanceState: "rejected" });
+        expect(aligoStub.sendCalls).toHaveLength(sendCountBefore + 1);
+        expect(digits(aligoStub.sendCalls[sendCountBefore]!.receiver)).toBe(receiver);
+
+        await harness.prisma.client.update({
+            where: { id: clientId },
+            data: { phone: currentPhone, phoneNormalized: currentPhone },
+        });
+        await harness.forceRetryDue(source!.id);
+        await harness.tick.retry();
+
+        expect(aligoStub.sendCalls).toHaveLength(sendCountBefore + 2);
+        expect(digits(aligoStub.sendCalls[sendCountBefore + 1]!.receiver)).toBe(currentPhone);
+        expect(aligoStub.sendCalls[sendCountBefore + 1]!.message).toBe(source!.messageBody);
+        expect(await readRetryAttempt(source!.id)).toMatchObject({
+            receiver: currentPhone, recipientPhone: currentPhone, messageBody: source!.messageBody,
+            status: "sent", providerAcceptanceState: "accepted",
+        });
+        expect(await harness.prisma.message_log.count({ where: { triggerJobId: jobId, provider: "aligo_sms" } })).toBe(2);
+        expect(await readLogByJobId(jobId)).toMatchObject({
+            id: source!.id, receiver, status: "failed", nextRetryAt: null, errorMessage: source!.errorMessage,
+        });
     });
 
     it("2. uncertain (thrown) provider call is never auto-retried", async () => {
@@ -503,6 +538,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
         const results = checked?.carrierResults as Array<Record<string, unknown>> | null;
         expect(results?.some((entry) => entry["verdict"] === "failure"
             && String(entry["smsState"]) === SCRIPTED_ALIGO_CARRIER_FAIL_STATE)).toBe(true);
+        expect(results).toEqual([expect.objectContaining({ exclusive: true })]);
         expect(aligoStub.deliveryDetailCalls).toContain(mid);
 
         // Restore the job as due: the carrier-failed log must fence the resend
@@ -560,6 +596,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
         expect(checked?.status).toBe("sent");
         const results = checked?.carrierResults as Array<Record<string, unknown>> | null;
         expect(results?.every((entry) => entry["verdict"] === "success")).toBe(true);
+        expect(results).toEqual([expect.objectContaining({ exclusive: true })]);
         expect(aligoStub.deliveryDetailCalls).toContain(mid);
     });
 });

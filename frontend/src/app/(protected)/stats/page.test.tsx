@@ -18,6 +18,7 @@ import StatsPage from "./page";
 
 jest.mock("next/navigation", () => ({
   redirect: jest.fn(),
+  useRouter: () => ({ refresh: jest.fn() }),
 }));
 
 jest.mock("@/lib/auth/cookies", () => ({

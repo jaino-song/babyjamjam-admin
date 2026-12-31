@@ -1,4 +1,13 @@
 {
+  "service-record": {
+    "baby-1": "First baby's service record",
+    "baby-2": "Second baby's service record",
+    "baby-3": "Third baby's service record",
+    "baby-4": "Fourth baby's service record",
+    "baby-5": "Fifth baby's service record",
+    "baby-6": "Sixth baby's service record",
+    "baby-n": "Baby {rank}'s service record"
+  },
   "roles": {
     "owner": "Owner",
     "admin": "Branch Manager",
@@ -237,6 +246,7 @@
     "no-data": "No clients registered.",
     "load-error": "고객 목록을 불러오는데 실패했어요.",
     "delete-confirm": "A deleted client disappears from the list and cannot be restored.",
+    "delete-confirm-question": "Delete this client?",
     "delete-success": "Client deleted",
     "delete-success-description": "The client has been deleted.",
     "delete-fail": "고객을 삭제하지 못했어요",
@@ -281,6 +291,7 @@
       "contract-status": "Contract Status",
       "start-date": "Start Date",
       "end-date": "End Date",
+      "copayment-received-date": "Co-payment received date",
       "voucher-client": "Voucher Client",
       "self-pay-client": "Self-pay Client",
       "customer-type": "Customer Type",

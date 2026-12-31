@@ -1,8 +1,10 @@
 import type { ReactElement } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ClientServiceRecords } from "../client-service-records";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import type { useClientServiceRecords } from "@/hooks/useServiceRecords";
 import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import type {
@@ -10,12 +12,14 @@ import type {
     ServiceRecordCase,
     ServiceRecordOverview,
 } from "@babyjamjam/shared/types/service-record";
+import { createKrBusinessDayCalendar, KR_BUILTIN_HOLIDAYS } from "@babyjamjam/shared/utils/business-days";
 
 const mockMutateAsync = jest.fn();
 const mockKeep = jest.fn();
 const mockFit = jest.fn();
 let mockPeriodPending = false;
 const mockUseGetAuthUser = jest.fn();
+const mockUseClientServiceRecords = jest.fn<ServiceRecordOverview | undefined, Parameters<typeof useClientServiceRecords>>();
 const TEST_COMPONENT =
     "mobile_clients_detail-sheet_stack_detail-page_content_tab-panel_service-records_content";
 const TEST_START_DATE = "2026-07-16T00:00:00+09:00";
@@ -25,7 +29,11 @@ const TEST_LAST_SENT_AT = "2026-07-16T15:02:00+09:00";
 const TEST_VERIFIED_AT = "2026-07-16T15:10:00+09:00";
 const TEST_EXPIRY = "2026-07-30T20:00:00+09:00";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useServiceRecords", () => ({
+    useClientServiceRecords: (...args: Parameters<typeof useClientServiceRecords>) => ({
+        data: mockUseClientServiceRecords(...args), isLoading: false, isError: false,
+    }),
     useKeepPeriodMismatch: () => ({ isPending: mockPeriodPending, mutateAsync: mockKeep }),
     useFitPeriodMismatch: () => ({ isPending: mockPeriodPending, mutateAsync: mockFit }),
     useSendServiceRecordLink: () => ({
@@ -96,6 +104,51 @@ function createAssignment(
     };
 }
 
+const decemberWrittenDates = [
+    "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17",
+    "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23",
+];
+const decemberPlannedDates = ["2026-12-24", "2026-12-28", "2026-12-29"];
+const decemberSessions: ServiceRecordAssignment["sessions"] = decemberWrittenDates.map((serviceDate, index) => ({
+    sessionIndex: index + 1,
+    serviceDate,
+    locked: true,
+    submittedAt: `${serviceDate}T18:00:00+09:00`,
+    updatedAt: `${serviceDate}T18:00:00+09:00`,
+    answers: {},
+    etcService: null,
+    notes: null,
+    paymentConfirmed: true,
+    hasMomApproval: true,
+}));
+
+function createDecemberAssignment(scheduleId: number, sessions = decemberSessions): ServiceRecordAssignment {
+    return {
+        ...createAssignment(scheduleId, "sent", sessions),
+        startDate: "2026-12-11",
+        endDate: "2026-12-29",
+        totalSessions: 12,
+    };
+}
+
+function createDecemberProjection(replaced = false): NonNullable<ServiceRecordOverview["scheduleProjection"]> {
+    return {
+        blockingReasons: [],
+        entries: [...decemberWrittenDates, ...decemberPlannedDates].map((serviceDate, index) => {
+            const scheduleId = replaced && index >= 6 ? 2 : 1;
+            return {
+                sessionIndex: index + 1,
+                serviceDate,
+                originalDate: serviceDate,
+                scheduleId,
+                assignmentId: `assignment-${scheduleId}`,
+                employeeId: scheduleId,
+                provenanceVersion: "1",
+            };
+        }),
+    };
+}
+
 function createRecord(status: string): ServiceRecordCase {
     return {
         id: "record-1",
@@ -116,12 +169,12 @@ function createRecord(status: string): ServiceRecordCase {
 
 function renderComponent(
     overview: ServiceRecordOverview,
-    options: { isRefreshing?: boolean; onRefresh?: () => void; onPeriodFitted?: () => Promise<void> } = {},
+    options: { client?: Client; isRefreshing?: boolean; onRefresh?: () => void; onPeriodFitted?: () => Promise<void> } = {},
 ) {
     return render(
         <ClientServiceRecords
             data-component={TEST_COMPONENT}
-            client={client}
+            client={options.client ?? client}
             activeTab="serviceRecords"
             overview={overview}
             isLoading={false}
@@ -145,6 +198,68 @@ describe("ClientServiceRecords", () => {
             isFetching: false,
             isError: false,
         });
+    });
+
+    afterEach(() => {
+        mockUseClientServiceRecords.mockReset();
+    });
+
+    it("sends only the second case link after its sibling is left out", async () => {
+        const assignment = createAssignment(1, "none");
+        const secondCaseId = "case-second";
+        const cases: NonNullable<ServiceRecordOverview["cases"]> = [
+            { caseId: "case-first", babyId: "baby-first", rank: 1 },
+            { caseId: secondCaseId, babyId: "baby-second", rank: 2 },
+        ].map((item, index) => ({
+            ...item,
+            babyCount: 2,
+            babyName: index === 0 ? " 이아기 " : "이애기",
+            legacyName: null,
+            retired: false,
+            status: "IN_PROGRESS",
+            assignees: [assignment.employee],
+            linkAssignments: [{
+                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion: index + 6,
+            }],
+            totalSessions: 1,
+            submittedSessions: 0,
+        }));
+        mockUseClientServiceRecords.mockImplementation((clientId, options) => {
+            const selectedCase = cases.find(({ caseId }) => caseId === options?.caseId);
+            return clientId === client.id && selectedCase ? {
+                cases,
+                legacyLinkAssignment: null,
+                record: { ...createRecord("IN_PROGRESS"), id: selectedCase.caseId, header: {
+                    momName: "테스트 산모", momBirth: null, babyName: selectedCase.babyName ?? null,
+                    babyBirth: "2026-07-16", deliveryType: null, babyWeight: "3.2", createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                } },
+                assignments: [{ ...assignment, sessions: decemberSessions.slice(0, 1) }],
+            } : undefined;
+        });
+        mockMutateAsync.mockResolvedValue({ ok: true, status: "sent" });
+        renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
+
+        fireEvent.click(screen.getByRole("button", { name: /^첫째\(이아기\) ·/ }));
+        expect(screen.getByText("첫째(이아기) 성명")).toBeInTheDocument();
+        expect(screen.getByText("첫째(이아기) 출생일자")).toBeInTheDocument();
+        expect(screen.getByText("첫째(이아기) 몸무게")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: /^둘째\(이애기\) ·/ }));
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+        expect(screen.getByText("둘째(이애기) 성명")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "첫째(이아기)" }));
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+        });
+
+        expect(mockUseClientServiceRecords).toHaveBeenCalledWith(client.id, { caseId: secondCaseId, enabled: true });
+        expect(mockMutateAsync.mock.calls).toEqual([[
+            {
+                clientId: client.id, scheduleId: assignment.scheduleId,
+                target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+            },
+        ]]);
+        fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
+        expect(screen.getByText("둘째(이애기) 기록", { exact: true })).toBeInTheDocument();
     });
 
     it("shows just the latest case header, not stale assignment headers", () => {
@@ -241,6 +356,36 @@ describe("ClientServiceRecords", () => {
         });
 
         expect(screen.getByText("링크 만료").closest("div")).toHaveTextContent("2026.08.07 00:00");
+    });
+
+    describe("link validity row", () => {
+        function assignmentWithToken(validUntilRecordComplete: boolean | undefined) {
+            const assignment = createAssignment(1, "sent");
+            assignment.link.token = {
+                ...assignment.link.token!,
+                state: validUntilRecordComplete ? "active" : "expired",
+                ...(validUntilRecordComplete === undefined ? {} : { validUntilRecordComplete }),
+            };
+            return assignment;
+        }
+
+        it("says the link stays valid until the record is complete, with no expiry date or 만료됨 badge", () => {
+            renderComponent({ assignments: [assignmentWithToken(true)] });
+
+            const row = screen.getByText("링크 유효").closest("div");
+            expect(row).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(screen.queryByText("링크 만료")).not.toBeInTheDocument();
+            expect(screen.queryByText("만료됨")).not.toBeInTheDocument();
+        });
+
+        it.each([false, undefined])("keeps the 링크 만료 date and 만료됨 badge when validUntilRecordComplete is %s", (value) => {
+            renderComponent({ assignments: [assignmentWithToken(value)] });
+
+            const row = screen.getByText("링크 만료").closest("div");
+            expect(row).toHaveTextContent("2026.07.30 20:00");
+            expect(row).toHaveTextContent("만료됨");
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+        });
     });
 
     it("formats the newborn birth date instead of exposing raw YYMMDD", () => {
@@ -381,7 +526,9 @@ describe("ClientServiceRecords", () => {
         await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
 
         expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" })).toBeInTheDocument();
-        expect(screen.getByText("기존 링크가 그대로 포함된 메시지를 다시 전송합니다.")).toBeInTheDocument();
+        const description = "제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?";
+        expect(screen.getByText(description)).toHaveClass("text-balance");
+        expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
         expect(mockMutateAsync).not.toHaveBeenCalled();
 
         await user.click(screen.getByRole("button", { name: "메시지 재전송" }));
@@ -392,6 +539,68 @@ describe("ClientServiceRecords", () => {
                 clientId: 100,
             });
         });
+    });
+
+    it("identifies each selected child in the visible and accessible resend question", async () => {
+        const user = userEvent.setup();
+        const assignment = createAssignment(1, "sent");
+        const cases: NonNullable<ServiceRecordOverview["cases"]> = [" 이아기 ", "이애기"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`,
+            babyId: `baby-${index + 1}`,
+            rank: index + 1,
+            babyCount: 2,
+            babyName,
+            legacyName: null,
+            retired: false,
+            status: "IN_PROGRESS",
+            assignees: [assignment.employee],
+            linkAssignments: [{
+                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion: index + 1,
+            }],
+            totalSessions: 1,
+            submittedSessions: 0,
+        }));
+        mockUseClientServiceRecords.mockImplementation((_clientId, options) => {
+            const selectedCase = cases.find(({ caseId }) => caseId === options?.caseId);
+            if (!selectedCase) return undefined;
+            return {
+                cases,
+                legacyLinkAssignment: null,
+                record: {
+                    ...createRecord("IN_PROGRESS"),
+                    id: selectedCase.caseId,
+                    header: {
+                        momName: null, momBirth: null, babyName: selectedCase.babyName ?? null, babyBirth: null,
+                        deliveryType: null, babyWeight: null, createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                    },
+                },
+                assignments: [assignment],
+            };
+        });
+        renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
+
+        const labels = ["첫째(이아기)", "둘째(이애기)"];
+        await user.click(screen.getByRole("button", { name: `${labels[0]} · ${assignment.employee.name} · 0/1회차` }));
+        await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+        const combined = screen.getByRole("dialog", { name: `${labels.join(", ")} 제공기록지 메시지를 재전송하시겠습니까?` });
+        expect(within(combined).getByText(/제공기록지를 함께 작성하는 통합 링크를 다시 전송합니다/)).toBeVisible();
+        await user.click(within(combined).getByRole("button", { name: "취소" }));
+
+        for (const [index, label] of labels.entries()) {
+            await user.click(screen.getByRole("button", { name: `${label} · ${assignment.employee.name} · 0/1회차` }));
+            await user.click(screen.getByRole("button", { name: labels[1 - index] }));
+            await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+
+            const question = `${label} 제공기록지 메시지를 재전송하시겠습니까?`;
+            const description = `제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다. ${question}`;
+            const dialog = screen.getByRole("dialog", { name: question });
+            expect(dialog).toHaveAccessibleDescription(description);
+            const body = within(dialog).getByText(description);
+            expect(body).toBeVisible();
+            expect(body).not.toHaveClass("sr-only");
+            await user.click(within(dialog).getByRole("button", { name: "취소" }));
+        }
+        expect(mockMutateAsync).not.toHaveBeenCalled();
     });
 
     describe("resend confirmation while the link starts sending", () => {
@@ -422,7 +631,10 @@ describe("ClientServiceRecords", () => {
             const dialog = screen.getByRole("dialog", { name: RESEND_DIALOG });
             const approve = within(dialog).getByRole("button", { name: "메시지 재전송" });
             expect(approve).toBeDisabled();
-            expect(within(dialog).getByText(/발송 처리 중이에요/)).toBeInTheDocument();
+            const description = "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.";
+            expect(dialog).toHaveAccessibleDescription(description);
+            expect(within(dialog).getByText(description)).toHaveClass("text-balance");
+            expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
             await user.click(approve);
             expect(mockMutateAsync).not.toHaveBeenCalled();
         });
@@ -561,6 +773,35 @@ describe("ClientServiceRecords", () => {
         expect(screen.queryByText("✓ 완료")).not.toBeInTheDocument();
     });
 
+    it.each([
+        { rank: 2, babyCount: 2, babyName: " 이애기 ", heading: "둘째(이애기) 기록" },
+        { rank: 2, babyCount: 2, babyName: null, heading: "둘째 아기 기록" },
+        { rank: 1, babyCount: 1, babyName: "이아기", heading: "신생아 기록" },
+    ])("renders the $heading section in session detail", ({ rank, babyCount, babyName, heading }) => {
+        const record = createRecord("IN_PROGRESS");
+        renderComponent({
+            record: {
+                ...record,
+                header: {
+                    momName: null, momBirth: null, babyName, babyBirth: null,
+                    deliveryType: null, babyWeight: null, createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                },
+            },
+            cases: [{
+                caseId: record.id, babyId: "baby-1", rank, babyCount, babyName,
+                legacyName: null, retired: false, status: record.status,
+                assignees: [], totalSessions: 1, submittedSessions: 1,
+            }],
+            assignments: [createAssignment(1, "sent", decemberSessions.slice(0, 1))],
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
+
+        expect(screen.getByText(heading, { exact: true })).toHaveAttribute(
+            "data-component", `${TEST_COMPONENT}_sessions-card_row_detail_section-baby_title`,
+        );
+    });
+
     it("opens an empty detail for an unsubmitted session", async () => {
         const user = userEvent.setup();
         renderComponent({
@@ -569,12 +810,11 @@ describe("ClientServiceRecords", () => {
             ],
         });
 
-        expect(screen.getByRole("button", { name: /1회차/ })).toHaveTextContent("날짜 미정");
+        expect(screen.getByRole("button", { name: /1회차/ })).toHaveTextContent("예정 2026.07.16");
         await user.click(screen.getByRole("button", { name: /1회차/ }));
 
         expect(screen.getByText("1회차 제공기록")).toBeInTheDocument();
-        expect(screen.getByText("날짜 미정")).toBeInTheDocument();
-        expect(screen.queryByText(/예정일/)).not.toBeInTheDocument();
+        expect(screen.getByText("예정 2026.07.16")).toBeInTheDocument();
         expect(screen.getAllByText("-").length).toBeGreaterThan(0);
         expect(screen.getByRole("button", { name: "목록으로" })).toBeInTheDocument();
     });
@@ -609,12 +849,111 @@ describe("ClientServiceRecords", () => {
         animationFrame.mockRestore();
     });
 
-    it("shows unwritten sessions as undated", () => {
+    it("shows expected dates from the assignment start when no sessions are written", () => {
         const assignment = { ...createAssignment(1, "none"), totalSessions: 3 };
         renderComponent({ assignments: [assignment] });
-        expect(screen.getAllByText("날짜 미정").map((node) => node.textContent)).toEqual([
-            "날짜 미정", "날짜 미정", "날짜 미정",
+        expect(screen.getAllByText(/^예정 /).map((node) => node.textContent)).toEqual([
+            "예정 2026.07.16", "예정 2026.07.20", "예정 2026.07.21",
         ]);
+    });
+
+    it("shows projected dates in unwritten rows and session detail", async () => {
+        const user = userEvent.setup();
+        renderComponent({
+            assignments: [createDecemberAssignment(1)],
+            scheduleProjection: createDecemberProjection(),
+        }, { client: { ...client, allowHolidayService: true } });
+
+        expect(screen.getByRole("button", { name: /10회차/ })).toHaveTextContent("예정 2026.12.24");
+        expect(screen.getByRole("button", { name: /11회차/ })).toHaveTextContent("예정 2026.12.28");
+        expect(screen.getByRole("button", { name: /12회차/ })).toHaveTextContent("예정 2026.12.29");
+        expect(screen.getByRole("button", { name: /10회차/ })).toHaveTextContent("미작성");
+        expect(screen.getByRole("button", { name: /9회차/ })).toHaveTextContent("9회차 · 2026.12.23");
+
+        await user.click(screen.getByRole("button", { name: /10회차/ }));
+
+        expect(screen.getByText("10회차 제공기록")).toBeInTheDocument();
+        expect(screen.getByText("예정 2026.12.24")).toBeInTheDocument();
+        expect(screen.getByText("미작성")).toBeInTheDocument();
+        expect(useBusinessDayCalendar).not.toHaveBeenCalled();
+    });
+
+    it("shows undetermined dates for a blocked projection", async () => {
+        const user = userEvent.setup();
+        renderComponent({
+            assignments: [createDecemberAssignment(1)],
+            scheduleProjection: {
+                entries: [],
+                blockingReasons: [{ code: "SERVICE_RECORD_SOURCE_UNAVAILABLE", message: "일정을 확인할 수 없습니다." }],
+            },
+        });
+
+        for (const sessionIndex of [10, 11, 12]) {
+            expect(screen.getByRole("button", { name: new RegExp(`${sessionIndex}회차`) })).toHaveTextContent("날짜 미정");
+        }
+        await user.click(screen.getByRole("button", { name: /10회차/ }));
+        expect(screen.getByText("날짜 미정")).toBeInTheDocument();
+        expect(useBusinessDayCalendar).not.toHaveBeenCalled();
+    });
+
+    it("keeps projected dates on the matching caregiver schedule after replacement", () => {
+        const replaced = { ...createDecemberAssignment(1, decemberSessions.slice(0, 6)), replaced: true, endDate: "2026-12-18" };
+        const active = { ...createDecemberAssignment(2, decemberSessions.slice(6)), startDate: "2026-12-21" };
+        renderComponent({ assignments: [replaced, active], scheduleProjection: createDecemberProjection(true) });
+
+        const replacedCard = screen.getByText(/^제공1 ·/).closest<HTMLElement>('[data-slot="client-service-records-assignment"]');
+        const activeCard = screen.getByText(/^제공2 ·/).closest<HTMLElement>('[data-slot="client-service-records-assignment"]');
+        if (!replacedCard || !activeCard) throw new Error("Expected both caregiver assignments");
+
+        for (const [sessionIndex, date] of [[10, "2026.12.24"], [11, "2026.12.28"], [12, "2026.12.29"]]) {
+            const name = new RegExp(`${sessionIndex}회차`);
+            expect(within(replacedCard).getByRole("button", { name })).toHaveTextContent("날짜 미정");
+            expect(within(activeCard).getByRole("button", { name })).toHaveTextContent(`예정 ${date}`);
+        }
+    });
+
+    it.each([
+        { days: "weekdays only", flags: {}, dates: ["2026.12.24", "2026.12.28", "2026.12.29"] },
+        { days: "Saturdays", flags: { allowSaturdayService: true }, dates: ["2026.12.24", "2026.12.26", "2026.12.28"] },
+        { days: "Sundays", flags: { allowSundayService: true }, dates: ["2026.12.24", "2026.12.27", "2026.12.28"] },
+        { days: "holidays", flags: { allowHolidayService: true }, dates: ["2026.12.24", "2026.12.25", "2026.12.28"] },
+    ])("calculates dates with $days when the projection is absent", ({ flags, dates }) => {
+        renderComponent({ assignments: [createDecemberAssignment(1)] }, { client: { ...client, ...flags } });
+
+        dates.forEach((date, index) => {
+            expect(screen.getByRole("button", { name: new RegExp(`${index + 10}회차`) })).toHaveTextContent(`예정 ${date}`);
+        });
+    });
+
+    it("skips branch holidays when the projection is absent", () => {
+        const calendar = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-12-24"], {
+            supportedYears: [2026],
+        });
+        jest.mocked(useBusinessDayCalendar).mockReturnValueOnce({
+            calendar,
+            ready: true,
+            error: null,
+            retry: jest.fn(),
+            refreshForSave: async () => ({ ok: true, calendar, changed: false }),
+            version: calendar.version,
+        });
+
+        renderComponent({ assignments: [createDecemberAssignment(1)] });
+
+        expect(screen.getByRole("button", { name: /10회차/ })).toHaveTextContent("예정 2026.12.28");
+    });
+
+    it("shows an undetermined date when the fallback crosses into an unsupported year", () => {
+        const assignment = {
+            ...createAssignment(1, "sent"),
+            startDate: "2027-12-31",
+            endDate: "2028-01-03",
+            totalSessions: 2,
+        };
+
+        renderComponent({ assignments: [assignment] });
+
+        expect(screen.getByRole("button", { name: /2회차/ })).toHaveTextContent("날짜 미정");
     });
 });
 
@@ -772,6 +1111,12 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.getByText("기간 밖")).toBeInTheDocument();
     });
 
+    it("does not flag a session 8 days outside the period in the client records view", () => {
+        renderComponent(overview([session(1, "2026-11-25")]));
+        expect(screen.queryByText(title)).not.toBeInTheDocument();
+        expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();
+    });
+
     it("asks about the latest late date and lists sessions in index order", () => {
         renderComponent(overview([session(2, "2026-11-19"), session(1, "2026-11-18")]));
         expect(screen.getByText(/1회차 서비스 제공일\(2026.11.18\)이 고객의 서비스 기간\(2026.11.02 ~ 2026.11.17\)보다 뒤예요\./)).toBeInTheDocument();
@@ -786,7 +1131,36 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByText(/3회차 서비스 제공일/)).not.toBeInTheDocument();
     });
 
-    it.each(["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
+    it("proposes the later planned end without changing the submitted session line", () => {
+        const data = overview([session(1, "2026-12-08")]);
+        data.record = { ...data.record!, startDate: "2026-12-01", endDate: "2026-12-07", plannedEndDate: "2026-12-16" };
+        renderComponent(data);
+        expect(screen.getByText("1회차 서비스 제공일(2026.12.08)이 고객의 서비스 기간(2026.12.01 ~ 2026.12.07)보다 뒤예요. 고객 정보의 서비스 종료일을 2026.12.16으로 바꿀까요?")).toBeInTheDocument();
+    });
+
+    it("does not show the notice for a planned end with only in-period or kept sessions", () => {
+        const data = overview([session(1, "2026-11-10"), session(2, "2026-11-19", "2026-11-20T00:00:00Z")]);
+        data.record = { ...data.record!, plannedEndDate: "2026-11-26" };
+        renderComponent(data);
+        expect(screen.queryByText(title)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "변경" })).not.toBeInTheDocument();
+    });
+
+    it.each(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
+        "shows mismatch actions for a finalized %s case",
+        (status) => {
+            const data = overview([session(1, "2026-10-30")]);
+            data.record = { ...createRecord(status), startDate: "2026-11-02", endDate: "2026-11-17", totalSessions: 10 };
+            renderComponent(data);
+
+            expect(screen.getByText(title)).toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "유지" })).toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "변경" })).toBeInTheDocument();
+        },
+    );
+
+    it.each(["FINALIZING"])(
         "hides mismatch actions for %s while keeping the out-of-period mark",
         (status) => {
             const data = overview([session(1, "2026-10-30")]);
@@ -809,7 +1183,7 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
     });
 
-    it.each(["2026-11-02", "2026-11-10", "2026-11-17", "2026-10-25", "2026-11-25"])("has no alert or badge for %s", (date) => {
+    it.each(["2026-11-02", "2026-11-10", "2026-11-17", "2026-10-25", "2026-11-25", "2026-12-31"])("has no alert or badge for %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.queryByText(title)).not.toBeInTheDocument();
         expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();

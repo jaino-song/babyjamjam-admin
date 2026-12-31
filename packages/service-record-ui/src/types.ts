@@ -8,6 +8,8 @@ export interface ServiceRecordSession {
     sessionIndex: number;
     serviceDate: string;
     locked: boolean;
+    insertedBlank?: boolean;
+    canRemoveBlank?: boolean;
     submittedAt?: string | null;
     updatedAt?: string;
     answers?: Record<string, unknown>;
@@ -23,9 +25,16 @@ export interface ServiceRecordSession {
 }
 
 export interface ServiceRecordContext {
+    missingSessionEnabled?: boolean;
     org?: { name: string };
     employee?: { id: number; name: string };
     client?: { id: number; name: string };
+    /** KST service-date cutoff and the instant the record link closes. */
+    termination?: { day: string; closesAt: string };
+    babyId?: string | null;
+    /** Current one-based rank, independent of the baby's immutable ordinal. */
+    babyRank?: number | null;
+    babyCount?: number | null;
     totalSessions: number;
     startDate: string | null;
     header: Record<string, unknown> | null;

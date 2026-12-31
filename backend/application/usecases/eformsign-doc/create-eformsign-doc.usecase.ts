@@ -10,6 +10,7 @@ import { EFORMSIGN_DOC_REPOSITORY, IEformsignDocRepository } from "domain/reposi
 import { CLIENT_REPOSITORY, IClientRepository } from "domain/repositories/client.repository.interface";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
+import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
 
 export interface CreateEformsignDocParams {
     documentId: string;
@@ -121,22 +122,30 @@ export class CreateEformsignDocUsecase {
             try {
                 const client = linkedClient ?? await this.clientRepository.findById(branchid, clientId);
                 if (client) {
-                    // SAVED computation: the client update re-derives its duration.
+                    // The client update uses the branch calendar to fill a missing duration.
                     const calendar = await this.holidayCalendar.forBranch(branchid, { fresh: true });
-                    if (params.clientTargetVersion) {
-                        const linked = await this.clientRepository.updateIfTargetVersion(
-                            branchid,
-                            client.id,
-                            params.clientTargetVersion,
-                            { eDocId: params.documentId },
-                            calendar,
-                        );
-                        if (!linked) {
-                            throw new Error("Client changed before contract link could be persisted");
+                    const updates = { eDocId: params.documentId };
+                    let linked = await this.clientRepository.updateIfTargetVersion(
+                        branchid,
+                        client.id,
+                        params.clientTargetVersion || clientAgentTargetVersion(client),
+                        updates,
+                        calendar,
+                    );
+                    if (!linked && !params.clientTargetVersion) {
+                        const current = await this.clientRepository.findById(branchid, client.id);
+                        if (current) {
+                            linked = await this.clientRepository.updateIfTargetVersion(
+                                branchid,
+                                client.id,
+                                clientAgentTargetVersion(current),
+                                updates,
+                                calendar,
+                            );
                         }
-                    } else {
-                        client.update({ eDocId: params.documentId }, calendar);
-                        await this.clientRepository.update(branchid, client);
+                    }
+                    if (!linked) {
+                        throw new Error("Client changed before contract link could be persisted");
                     }
                     this.logger.log(`Linked document ${params.documentId} to client ${client.id}`);
                 } else {

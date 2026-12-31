@@ -193,6 +193,28 @@ export function isContractReviewWindowOpen(
 }
 
 /**
+ * A branch calendar only covers the years it loaded, and the review-window rule
+ * throws for an uncovered year. Hand back `undefined` (the built-in calendar)
+ * when the calendar does not cover the end date's year or the year before it
+ * (the window opens one business day earlier, which can cross New Year).
+ */
+export function calendarForEndDate(
+    contractEndDate: string | null | undefined,
+    calendar: KrBusinessDayCalendar | undefined,
+): KrBusinessDayCalendar | undefined {
+    if (!calendar || !contractEndDate) return calendar;
+    const year = Number(/^(\d{4})/.exec(contractEndDate)?.[1]);
+    if (!Number.isInteger(year)) return calendar;
+    try {
+        calendar.assertSupportedYear(year);
+        calendar.assertSupportedYear(year - 1);
+        return calendar;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
  * Resolve the wire display status for a contract document from its category,
  * workflow step, and end date. Single rule shared by both apps; the backend
  * keeps a parity-tested copy.

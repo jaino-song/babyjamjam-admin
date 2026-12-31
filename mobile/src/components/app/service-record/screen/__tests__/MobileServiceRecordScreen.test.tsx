@@ -1,3 +1,4 @@
+import { GUIDE_SLIDES } from "../../guide/guideSlides";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DEFAULT_DAILY_ANSWERS } from "@babyjamjam/service-record-ui";
@@ -82,6 +83,66 @@ describe("MobileServiceRecordScreen", () => {
     beforeEach(() => { jest.useFakeTimers(); jest.setSystemTime(new Date("2026-09-21T00:00:00Z")); });
     afterEach(() => jest.useRealTimers());
 
+    it("uses saved identity in the verified header, fields, day and review", () => {
+        const context = { ...makeProps().context!, babyId: "baby-2", babyRank: 2, babyCount: 2, header: { babyName: " 이애기 " } };
+        const props = makeProps({ context, header: { babyName: "입력 중" } });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} screen="service" />);
+
+        expect(screen.getByRole("heading", { name: "둘째(이애기) 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("둘째(이애기) 성명")).toHaveValue("입력 중");
+        expect(screen.getByLabelText("둘째(이애기) 출생일자")).toBeInTheDocument();
+        expect(screen.getByLabelText("둘째(이애기) 몸무게 (kg)")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        expect(screen.getByText("둘째(이애기) 출생일자를 입력해 주세요")).toBeInTheDocument();
+
+        rerender(<MobileServiceRecordScreen {...props} screen="day" pageIdx={1} />);
+        expect(q("top-bar")).toHaveTextContent("1회차 · 둘째(이애기) 기록 (2/4)");
+        expect(q("body_day-title")).toHaveTextContent("둘째(이애기) 기록");
+        rerender(<MobileServiceRecordScreen {...props} screen="day" pageIdx={3} />);
+        expect(screen.getByText("둘째(이애기)", { exact: true })).toBeInTheDocument();
+    });
+
+    it.each(["phone", "invalid", "loading", "load-failed"] as const)("hides a saved name on %s", (step) => {
+        const context = { ...makeProps().context!, babyId: "baby-1", babyRank: 1, babyCount: 2, header: { babyName: "이아기" } };
+        render(<MobileServiceRecordScreen {...makeProps({ screen: step, context })} />);
+        expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("산모·신생아 건강관리 서비스 제공기록지");
+        expect(document.body).not.toHaveTextContent("이아기");
+    });
+
+    it("closes the open guide when verification is required again", () => {
+        const context = { ...makeProps().context!, babyId: "baby-1", babyRank: 1, babyCount: 2, header: { babyName: "저장된이름" } };
+        const props = makeProps({ context });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} />);
+        fireEvent.click(screen.getByRole("button", { name: "사용방법" }));
+        const guide = screen.getByRole("dialog", { name: "제공기록지 작성 가이드" });
+        expect(guide).not.toHaveTextContent("저장된이름");
+        rerender(<MobileServiceRecordScreen {...props} screen="phone" />);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("uses the shared seventh-child wording and falls back for unverifiable identity", () => {
+        const context = { ...makeProps().context!, babyId: "baby-7", babyRank: 7, babyCount: 7, header: {} };
+        const props = makeProps({ context, screen: "service" });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} />);
+        expect(screen.getByRole("heading", { name: "일곱째 아기 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("일곱째 아기 성명")).toBeInTheDocument();
+        rerender(<MobileServiceRecordScreen {...props} context={{ ...context, babyCount: 1 }} />);
+        expect(screen.getByLabelText("신생아 성명")).toBeInTheDocument();
+    });
+
+    it("uses the unnamed first child on first entry until the saved header arrives", () => {
+        const context = { ...makeProps().context!, babyId: "baby-1", babyRank: 1, babyCount: 2, header: null };
+        const props = makeProps({ context, screen: "service", header: { babyName: "이아기" } });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} />);
+        fireEvent.click(screen.getByRole("button", { name: "건너뛰기" }));
+
+        expect(screen.getByRole("heading", { name: "첫째 아기 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("첫째 아기 성명")).toHaveValue("이아기");
+        rerender(<MobileServiceRecordScreen {...props} context={{ ...context, header: { babyName: "이아기" } }} />);
+        expect(screen.getByRole("heading", { name: "첫째(이아기) 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("첫째(이아기) 성명")).toHaveValue("이아기");
+    });
+
     describe("status screens and the header", () => {
         it("shows a loading status with placeholder shapes and an indeterminate header bar", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "loading", context: null })} />);
@@ -103,6 +164,30 @@ describe("MobileServiceRecordScreen", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid", context: null })} />);
             expect(q("body_invalid-center_title")).toHaveTextContent("링크를 사용할 수 없습니다");
             expect(screen.getByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).toBeInTheDocument();
+            expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        });
+
+        it("renders the load failure with a retry action and the same header as invalid", () => {
+            const onRetryLoad = jest.fn();
+            const { rerender } = render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid" })} />);
+            const invalidHeader = q("top-bar")?.outerHTML;
+            rerender(<MobileServiceRecordScreen {...makeProps({ screen: "load-failed", onRetryLoad })} />);
+
+            const alert = screen.getByRole("alert");
+            expect(alert).toBe(q("body_load-failed"));
+            expect(within(alert).getByText("불러오지 못했습니다")).toBeInTheDocument();
+            expect(within(alert).getByText("잠시 후 다시 시도해 주세요.")).toBeInTheDocument();
+            expect(screen.queryByText("링크를 사용할 수 없습니다")).not.toBeInTheDocument();
+            expect(q("top-bar")?.outerHTML).toBe(invalidHeader);
+            fireEvent.click(within(alert).getByRole("button", { name: "다시 시도" }));
+            expect(onRetryLoad).toHaveBeenCalledTimes(1);
+        });
+
+        it("tells the caregiver the write went through if only the reload failed", () => {
+            render(<MobileServiceRecordScreen {...makeProps({ screen: "load-failed", loadFailedAfterWrite: true })} />);
+            const alert = within(screen.getByRole("alert"));
+            expect(alert.getByText("요청은 처리됐어요. 잠시 후 다시 시도해 주세요.")).toBeInTheDocument();
+            expect(alert.queryByText("잠시 후 다시 시도해 주세요.")).not.toBeInTheDocument();
         });
 
         it("shows the wrong-link copy when the link matches no record", () => {
@@ -110,12 +195,14 @@ describe("MobileServiceRecordScreen", () => {
             expect(q("body_invalid-center_title")).toHaveTextContent("링크를 사용할 수 없습니다");
             expect(screen.getByText("잘못된 링크입니다. 다시 확인해 주세요.")).toBeInTheDocument();
             expect(screen.queryByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).not.toBeInTheDocument();
+            expect(screen.getByText("받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.")).toBeVisible();
         });
 
         it("keeps the expired copy for an unavailable link", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid", context: null, invalidReason: "unavailable" })} />);
             expect(screen.getByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).toBeInTheDocument();
             expect(screen.queryByText("잘못된 링크입니다. 다시 확인해 주세요.")).not.toBeInTheDocument();
+            expect(screen.getByText("받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.")).toBeVisible();
         });
 
         it("shows the completion state with the final crumb and a full progress bar", () => {
@@ -361,7 +448,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
     it("opens over the service step when the customer has no saved header", () => {
         render(<MobileServiceRecordScreen {...makeProps({ screen: "service", context: FIRST_TIME })} />);
         expect(guide()).toBeInTheDocument();
-        expect(within(guide() as HTMLElement).getByText("1 / 6")).toBeInTheDocument();
+        expect(within(guide() as HTMLElement).getByText(`1 / ${GUIDE_SLIDES.length}`)).toBeInTheDocument();
         expect(q("guide_sheet")).toBe(guide());
     });
 
@@ -404,7 +491,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
         expect(props.onSaveHeader).toHaveBeenCalledTimes(1);
     });
 
-    it("shows 사용방법 in the overview title row, which opens the guide on 1 / 6", async () => {
+    it("shows 사용방법 in the overview title row, which opens the guide on its first slide", async () => {
         const user = userEvent.setup();
         render(<MobileServiceRecordScreen {...makeProps({ screen: "overview", context: SAVED })} />);
         expect(guide()).toBeNull();
@@ -415,7 +502,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
         expect(open.parentElement).toBe(title.parentElement);
 
         await user.click(open);
-        expect(within(guide() as HTMLElement).getByText("1 / 6")).toBeInTheDocument();
+        expect(within(guide() as HTMLElement).getByText(`1 / ${GUIDE_SLIDES.length}`)).toBeInTheDocument();
 
         await user.click(within(guide() as HTMLElement).getByRole("button", { name: "다음" }));
         await user.click(within(guide() as HTMLElement).getByRole("button", { name: "건너뛰기" }));
@@ -423,7 +510,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
 
         // Opened again, it starts from the first slide.
         await user.click(screen.getByRole("button", { name: "사용방법" }));
-        expect(within(guide() as HTMLElement).getByText("1 / 6")).toBeInTheDocument();
+        expect(within(guide() as HTMLElement).getByText(`1 / ${GUIDE_SLIDES.length}`)).toBeInTheDocument();
     });
 });
 

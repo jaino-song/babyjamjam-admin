@@ -4,11 +4,14 @@ import { randomUUID } from "node:crypto";
 import { isAgentAutomationOperationValid, type AgentAutomationAuthority, type AgentAutomationCoverage, type AgentAutomationCoverageScope, type AgentAutomationEffect, type AgentAutomationGrandfatheredScope, type AgentAutomationScope, type AgentAutomationTaskCommitReference } from "domain/entities/agent-automation-consent";
 import { AGENT_AUTOMATION_RECORD_CANCEL_REASON, AGENT_AUTOMATION_RECORD_PAYLOAD_KEY, AGENT_AUTOMATION_TASK_SCOPE_CANCEL_REASON } from "domain/constants/agent-automation-storage";
 import { MESSAGE_AUTOMATION_INTENT_RULE_ID } from "domain/constants/message-automation-intent";
+import { CLIENT_TERMINATION_MESSAGE_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { runSystemScope } from "infrastructure/tenant/run-system-scope";
 import { MessageAutomationBranchLockService } from "application/services/message-automation-branch-lock.service";
+import { isTerminationCoveredJob } from "application/services/client-termination-message-cancel";
 import type { AgentContext } from "./agent-context";
 import { recordAgentActionEffect, readAgentActionEffect, type AgentActionEffectReceipt } from "./agent-action-effect-receipt";
 import { parseTaskAutomationArtifact, TASK_AUTOMATION_ARTIFACT_KEY, type AgentTaskAutomationArtifact } from "./agent-task-automation-artifact";
@@ -138,11 +141,14 @@ export class AgentAutomationRecordStoreService {
             const mutation = await prepare(tx);
             if (!Number.isSafeInteger(mutation.clientId) || mutation.clientId < 1 || mutation.coverages.length > 500
                 || (artifact.targetClientId !== null && mutation.clientId !== artifact.targetClientId)) refuse();
-            await this.cancelAffectedJobs(tx, artifact.branchId, mutation.affectedJobs);
-            const client = await tx.client.findFirst({ where: { id: mutation.clientId, branchId: artifact.branchId }, select: { id: true, createdAt: true } });
+            const client = await tx.client.findFirst({
+                where: { id: mutation.clientId, branchId: artifact.branchId },
+                select: { id: true, createdAt: true, serviceStatus: true },
+            });
             if (!client?.createdAt) refuse();
             const clientIdentity = agentBindingHash({ version: 1, resource: "client", id: client.id, createdAt: client.createdAt.toISOString() });
             if (artifact.impact.clientIdentity !== null && clientIdentity !== artifact.impact.clientIdentity) refuse();
+            await this.cancelAffectedJobs(tx, artifact.branchId, mutation.affectedJobs, client.serviceStatus);
             const recordedAt = new Date().toISOString();
             const origin = { kind: "task" as const, actionId: artifact.actionId, userId: artifact.userId,
                 taskId: artifact.taskId, taskRevision: artifact.taskRevision, consentEventId: artifact.consent.binding?.consentEventId ?? null };
@@ -579,6 +585,7 @@ export class AgentAutomationRecordStoreService {
         tx: Prisma.TransactionClient,
         branchId: string,
         affectedJobs: Array<{ id: string; version: string }>,
+        serviceStatus: string | null,
     ): Promise<void> {
         if (!Array.isArray(affectedJobs) || affectedJobs.length > MAX_AFFECTED_JOBS) refuse();
         const ids = affectedJobs.map(({ id }) => id);
@@ -591,27 +598,29 @@ export class AgentAutomationRecordStoreService {
             select: {
                 id: true, branchId: true, ruleId: true, status: true, scheduledFor: true,
                 recipientPhone: true, payload: true, updatedAt: true, claimToken: true,
-                dedupeKey: true, canceledByUser: true,
+                dedupeKey: true, canceledByUser: true, employeeScheduleId: true, templateKey: true,
+                rule: { select: { eventType: true, recipientType: true } },
             },
-        }) as AgentAutomationAffectedJobRow[];
+        });
         if (rows.length !== affectedJobs.length) refuse();
         const byId = new Map(rows.map((row) => [row.id, row]));
-        const checked: AgentAutomationAffectedJobRow[] = [];
-        for (const expected of affectedJobs) {
+        const checked = affectedJobs.map((expected) => {
             const row = byId.get(expected.id);
-            if (!row || row.branchId !== branchId || !["pending", "processing"].includes(row.status)
+            if (!row || row.branchId !== branchId
                 || row.canceledByUser || affectedJobVersion(row) !== expected.version) refuse();
-            checked.push(row);
-        }
+            const terminationCancel = serviceStatus === SERVICE_STATUS.TERMINATED && isTerminationCoveredJob(row, row.rule);
+            if (!terminationCancel && !["pending", "processing"].includes(row.status)) refuse();
+            return { row, cancelReason: terminationCancel ? CLIENT_TERMINATION_MESSAGE_CANCEL_REASON : AGENT_AUTOMATION_TASK_SCOPE_CANCEL_REASON };
+        });
 
         const canceledAt = new Date();
-        for (const row of checked) {
+        for (const { row, cancelReason } of checked) {
             const result = await tx.message_trigger_job.updateMany({
                 where: { id: row.id, branchId, status: row.status, updatedAt: row.updatedAt, canceledByUser: false },
                 data: {
                     status: "canceled",
                     canceledAt,
-                    cancelReason: AGENT_AUTOMATION_TASK_SCOPE_CANCEL_REASON,
+                    cancelReason,
                     nextAttemptAt: null,
                     claimToken: null,
                 },

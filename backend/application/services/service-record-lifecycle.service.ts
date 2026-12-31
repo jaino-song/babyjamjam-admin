@@ -1,7 +1,22 @@
+import { setRecordBundleMemberExpiry } from "application/policies/service-record-link-bundle.policy";
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
-import { ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
+import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
+import { reconcileClientSessionCut } from "./client-session-cut";
+import { TODAY_SESSION_CUT_RULE } from "domain/services/client-session-cut";
+import { applyClientServiceRecordCompletion, isCountedServiceRecordDay } from "./service-record-client-completion.service";
+import { readSessionCutRule } from "infrastructure/database/utils/client-session-cut-rule";
+import {
+    CLIENT_RECORD_COMPLETION_ACTION, readClientRecordCompletionLatch,
+} from "infrastructure/database/utils/client-service-record-completion-latch";
+import { SERVICE_RECORD_COMPLETION_RULE_START_DATE } from "domain/value-objects/service-status.vo";
+import { FINALIZED_SERVICE_RECORD_CASE_STATUSES, REVIEW_SERVICE_RECORD_CASE_STATUSES } from "domain/repositories/client-record-completion";
+import { MessageTriggerService } from "./message-trigger.service";
+import { lockMessageAutomationBranch } from "./message-automation-branch-lock.service";
+import { GROUP_RECORD_LINK_PREFIX } from "application/policies/baby-record-provenance.policy";
+import { reconcileClientServiceStatus } from "application/policies/client-service-status-reconcile.policy";
 import {
     EFORMSIGN_TOMBSTONE_STATUS,
     EFORMSIGN_TOMBSTONE_STATUSES,
@@ -30,14 +45,18 @@ import { getEffectiveClientServiceStatus } from "domain/repositories/client.repo
 import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
-import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
+import { isTransientPrismaConnectivityError } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { INITIAL_PROVIDER_SETTLE_MS } from "infrastructure/database/utils/service-record-initial-recovery-sql";
+import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import {
     lockServiceRecordCaseForWrite,
     lockServiceRecordWriteSet,
 } from "application/policies/service-record-write-lock.policy";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
+import { recordLinkHash, recordLinkPhone } from "./service-record-link-group-source";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
 
 export const SERVICE_RECORD_CASE_STATUS = {
@@ -65,7 +84,25 @@ export const IMMUTABLE_FINALIZATION_STATUSES = new Set<string>([
     SERVICE_RECORD_CASE_STATUS.COMPLETED,
 ]);
 
+/**
+ * Finalized cases whose period still follows a client date edit. FINALIZING is
+ * generating its documents for a few seconds, so a date edit waits for it.
+ */
+export const DATE_EDITABLE_FINALIZED_STATUSES = new Set<string>([
+    SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
+    SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
+    SERVICE_RECORD_CASE_STATUS.COMPLETED,
+]);
+
+type RecomputeOptions = {
+    preserveVersion: boolean;
+    onFirstCompletion?: () => void;
+    onClientLatched?: (clientId: number) => void;
+    beforeClientCompletion?: () => void;
+};
+
 type DbClient = Prisma.TransactionClient | PrismaService;
+type SessionCutOptions = { deferSessionCut?: boolean; terminationGuard?: boolean };
 type InitialSnapshotTerminalOutcomeInput = {
     branchId: string;
     documentId: string;
@@ -75,7 +112,39 @@ type InitialSnapshotTerminalOutcomeInput = {
 };
 
 const initialTombstoneSettledSql = Prisma.sql`doc.updated_date <= now() - (${INITIAL_PROVIDER_SETTLE_MS}::int * interval '1 millisecond')`;
+// Staged keys include the case or baby ID. A single-column collision here
+// means this database still has a pre-cutover key on a case artifact.
+function isLegacyBabyCaseKeyConflict(error: unknown): boolean {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") return false;
+    const model = error.meta?.["modelName"];
+    const columns = error.meta?.["target"];
+    if (!Array.isArray(columns) || columns.length !== 1) return false;
+    return (model === "service_record_case" && columns[0] === "client_id")
+        || ((model === "service_record" || model === "service_record_assignment") && columns[0] === "schedule_id");
+}
+
 type ServiceRecordCaseRecord = Prisma.service_record_caseGetPayload<Prisma.service_record_caseDefaultArgs>;
+
+const lifecycleClientSelect = {
+    id: true,
+    branchId: true,
+    deletedAt: true,
+    fetalConfirmation: true,
+    startDate: true,
+    endDate: true,
+    duration: true,
+    serviceStatus: true,
+    bookingConfirmedAt: true,
+    allowSaturdayService: true,
+    allowSundayService: true,
+    allowHolidayService: true,
+    employeeSchedules: {
+        include: { primaryEmployee: { select: { id: true, name: true, phone: true } } },
+        orderBy: [{ startDate: "asc" }, { id: "asc" }],
+    },
+} satisfies Prisma.clientSelect;
+
+type LifecycleClient = Prisma.clientGetPayload<{ select: typeof lifecycleClientSelect }>;
 
 type LockedServiceRecordSnapshot = {
     id: number;
@@ -203,27 +272,6 @@ function deriveInitialSessionCount(params: {
     }
 }
 
-function isWithinServicePeriod(serviceDate: Date, startDate: Date | null, endDate: Date | null): boolean {
-    const serviceDateIso = isoDate(serviceDate);
-    const startDateIso = isoDate(startDate);
-    const endDateIso = isoDate(endDate);
-    if (!serviceDateIso || !startDateIso || !endDateIso) return true;
-    return serviceDateIso >= startDateIso && serviceDateIso <= endDateIso;
-}
-
-function isWithinCaregiverDateWindow(serviceDate: Date, startDate: Date | null, endDate: Date | null): boolean {
-    const offset = (date: Date, days: number): Date => {
-        const copy = new Date(`${date.toISOString().slice(0, 10)}T00:00:00.000Z`);
-        copy.setUTCDate(copy.getUTCDate() + days);
-        return copy;
-    };
-    return isWithinServicePeriod(
-        new Date(`${serviceDate.toISOString().slice(0, 10)}T00:00:00.000Z`),
-        startDate ? offset(startDate, -7) : serviceDate,
-        endDate ? offset(endDate, 7) : serviceDate,
-    );
-}
-
 function hasCompleteHeader(record: {
     momName: string | null;
     momBirth: string | null;
@@ -267,16 +315,17 @@ function isReadyCurrentSnapshot(snapshot: LockedServiceRecordSnapshot): boolean 
 
 /** The few caller frames above the lifecycle service, for the in-transaction calendar warning. */
 function callPath(): string {
-    const frames = (new Error().stack ?? "").split("\n").slice(1)
+    return (new Error().stack ?? "").split("\n").slice(1)
         .map((line) => line.trim().replace(/^at (async )?/, ""))
-        .filter((line) => line && !/service-record-lifecycle\.service\.(ts|js)/.test(line));
-    return frames.slice(0, 3).join(" <- ") || "unknown";
+        .filter((line) => line && !/service-record-lifecycle\.service\.(ts|js)/.test(line))
+        .slice(0, 3).join(" <- ") || "unknown";
 }
 
 export interface StartDateChangeDecision {
     mode: StartDateChangeMode;
     previousStartDate: Date | null;
     recordedSessionCount: number;
+    cases?: Array<{ caseId: string; previousStartDate: Date | null; recordedSessionCount: number }>;
 }
 
 @Injectable()
@@ -286,71 +335,67 @@ export class ServiceRecordLifecycleService {
     constructor(
         private readonly prisma: PrismaService,
         private readonly holidayCalendar: HolidayCalendarService,
+        @Optional() private readonly automationRecords?: AgentAutomationRecordStoreService,
+        @Optional() private readonly messageTriggers?: MessageTriggerService,
     ) {}
 
-    async ensureForSchedule(
-        scheduleId: number,
-        tx?: Prisma.TransactionClient,
-    ): Promise<ServiceRecordCaseRecord | null> {
-        if (!tx && typeof this.prisma.$transaction === "function") {
-            // The calendar is read through the root client, so it must be read
-            // before the owning transaction pins a pooled connection.
-            const preRead = await this.prisma.employee_schedule.findUnique({
-                where: { id: scheduleId },
-                select: { clientId: true },
-            });
-            const calendar = preRead
-                ? await this.resolveCalendarBeforeTransaction(preRead.clientId)
-                : undefined;
-            return this.prisma.$transaction(async (transaction) => {
-                const schedule = await transaction.employee_schedule.findUnique({
-                    where: { id: scheduleId },
-                    select: { clientId: true },
-                });
-                if (!schedule) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-                return this.ensureForClient(
-                    schedule.clientId,
-                    transaction,
-                    schedule.clientId === preRead?.clientId ? calendar : undefined,
-                );
-            });
-        }
-        const db = tx ?? this.prisma;
-        const schedule = await db.employee_schedule.findUnique({
-            where: { id: scheduleId },
-            select: { clientId: true },
-        });
-        if (!schedule) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-        return this.ensureForClient(schedule.clientId, tx);
+    async ensureForSchedule(scheduleId: number, tx?: Prisma.TransactionClient): Promise<ServiceRecordCaseRecord | null> {
+        const [record] = await this.ensureScheduleCases(scheduleId, tx, true);
+        return record ?? null;
     }
 
-    /**
-     * `calendar` is the branch calendar a transaction-opening caller already
-     * read (fresh) before its transaction began. It is optional: without it the
-     * calendar is read in here, and only when a count actually has to be
-     * derived (a brand-new case, a null N, or a period that really changed).
-     */
+    async ensureAllForSchedule(scheduleId: number, tx?: Prisma.TransactionClient): Promise<ServiceRecordCaseRecord[]> {
+        return this.ensureScheduleCases(scheduleId, tx, false);
+    }
+
+    private async ensureScheduleCases(scheduleId: number, tx: Prisma.TransactionClient | undefined, single: boolean) {
+        const schedule = await (tx ?? this.prisma).employee_schedule.findUnique({
+            where: { id: scheduleId },
+            select: { clientId: true, branchId: true },
+        });
+        if (!schedule) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        return this.ensureCases(schedule.clientId, tx, undefined, single, { ...schedule, id: scheduleId });
+    }
+
     async ensureForClient(
         clientId: number,
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
+        onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
     ): Promise<ServiceRecordCaseRecord | null> {
-        // A no-transaction lifecycle call still performs a business write.
-        // Put the complete read/lock/reread/upsert sequence in one owning
-        // transaction so callers cannot observe a stale client or schedule
-        // set and then repair it from a separate root transaction.
+        const [record] = await this.ensureCases(clientId, tx, calendar, true, undefined, undefined, onFirstCompletion, options);
+        return record ?? null;
+    }
+
+    async ensureAllForClient(
+        clientId: number,
+        tx?: Prisma.TransactionClient,
+        calendar?: KrBusinessDayCalendar,
+        alreadyBoundCaseId?: string,
+        onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
+    ): Promise<ServiceRecordCaseRecord[]> {
+        return this.ensureCases(clientId, tx, calendar, false, undefined, alreadyBoundCaseId, onFirstCompletion, options);
+    }
+
+    private async ensureCases(
+        clientId: number,
+        tx: Prisma.TransactionClient | undefined,
+        calendar: KrBusinessDayCalendar | undefined,
+        single: boolean,
+        scheduleTarget?: { id: number; clientId: number; branchId: string | null },
+        alreadyBoundCaseId?: string,
+        onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
+    ): Promise<ServiceRecordCaseRecord[]> {
         if (!tx && typeof this.prisma.$transaction === "function") {
-            // `holidayCalendar.forBranch` reads through the root client, so the
-            // calendar is resolved before this transaction takes a pooled
-            // connection; resolving it inside would hold one connection while
-            // waiting for a second.
-            const resolvedCalendar = calendar ?? await this.resolveCalendarBeforeTransaction(clientId);
+            const resolved = calendar ?? await this.resolveCalendarBeforeTransaction(clientId);
             return this.prisma.$transaction((transaction) =>
-                this.ensureForClient(clientId, transaction, resolvedCalendar));
+                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget, undefined, alreadyBoundCaseId, onFirstCompletion, options));
         }
-        // Captured here, before any await, while the caller's frames are still on the stack.
-        const callSite = tx && !calendar ? callPath() : undefined;
-        return this.ensureForClientInTransaction(clientId, tx, calendar, callSite);
+        return this.ensureForClientInTransaction(clientId, tx, calendar, single, scheduleTarget,
+            tx && !calendar ? callPath() : undefined, alreadyBoundCaseId, onFirstCompletion, options);
     }
 
     /**
@@ -378,6 +423,7 @@ export class ServiceRecordLifecycleService {
                 branchId: true,
                 startDate: true,
                 endDate: true,
+                fetalConfirmation: true,
                 employeeSchedules: {
                     select: { branchId: true },
                     orderBy: [{ startDate: "asc" }, { id: "asc" }],
@@ -394,285 +440,366 @@ export class ServiceRecordLifecycleService {
             ?? client.employeeSchedules.find((schedule) => schedule.branchId)?.branchId
             ?? null;
         if (!branchId) return undefined;
-        const existing = await this.prisma.service_record_case.findUnique({ where: { clientId } });
-        if (existing && existingCaseKeepsStoredCount(existing, period)) return undefined;
+        const scope = { branchId, clientId };
+        const existing = await this.prisma.service_record_case.findMany({ where: scope });
+        if (existing.length && existing.every((record) => existingCaseKeepsStoredCount(record, period))) {
+            if (client.fetalConfirmation !== "CONFIRMED" || existing.some(({ babyId }) => babyId === null)) return undefined;
+            const missing = await this.prisma.client_baby.count({
+                where: { ...scope, active: true, id: { notIn: existing.flatMap(({ babyId }) => babyId ? [babyId] : []) } },
+            });
+            if (missing === 0) return undefined;
+        }
         return this.holidayCalendar.forBranch(branchId, { fresh: true });
     }
 
     private async ensureForClientInTransaction(
         clientId: number,
-        tx?: Prisma.TransactionClient,
-        passedCalendar?: KrBusinessDayCalendar,
-        callSite?: string,
-    ): Promise<ServiceRecordCaseRecord | null> {
+        tx: Prisma.TransactionClient | undefined,
+        passedCalendar: KrBusinessDayCalendar | undefined,
+        single: boolean,
+        scheduleTarget?: { id: number; clientId: number; branchId: string | null },
+        caller?: string,
+        alreadyBoundCaseId?: string,
+        onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
+    ): Promise<ServiceRecordCaseRecord[]> {
         const db = tx ?? this.prisma;
-        let client = await db.client.findUnique({
-            where: { id: clientId },
-            select: {
-                id: true,
-                branchId: true,
-                startDate: true,
-                endDate: true,
-                duration: true,
-                serviceStatus: true,
-                bookingConfirmedAt: true,
-                allowSaturdayService: true,
-                allowSundayService: true,
-                allowHolidayService: true,
-                employeeSchedules: {
-                    include: { primaryEmployee: true },
-                    orderBy: [{ startDate: "asc" }, { id: "asc" }],
-                },
-            },
-        });
+        const loadClient = () => db.client.findUnique({ where: { id: clientId }, select: lifecycleClientSelect });
+        let client = await loadClient();
         if (!client) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-        const branchId = client.branchId
-            ?? client.employeeSchedules.find((schedule) => schedule.branchId)?.branchId
-            ?? null;
-        if (!branchId || !client.startDate) return null;
+        const owningBranch = (row: LifecycleClient) =>
+            row.branchId ?? row.employeeSchedules.find((schedule) => schedule.branchId)?.branchId ?? null;
+        const branchId = owningBranch(client);
+        if (!branchId || client.deletedAt) return [];
 
-        let existing = await db.service_record_case.findUnique({ where: { clientId } });
-
-        // Lifecycle synchronization is a business write. When an owning
-        // transaction is supplied, acquire the same client -> employee -> case
-        // -> schedule/assignment/day order as the schedule and entry writers,
-        // then reread the target set before deriving any values. This removes
-        // the old post-commit root transaction race without changing lifecycle
-        // status or duration semantics.
-        if (
-            tx
-            && typeof tx.$queryRaw === "function"
-        ) {
-            await lockServiceRecordWriteSet(tx, {
-                branchId,
-                clientId,
-                caseId: existing?.id,
-                scheduleIds: client.employeeSchedules.map((schedule) => schedule.id),
-                employeeIds: client.employeeSchedules.flatMap((schedule) => [
-                    schedule.primaryEmployeeId,
-                    schedule.secondaryEmployeeId,
-                ]),
-            });
-            const rereadClient = await db.client.findUnique({
-                where: { id: clientId },
-                select: {
-                    id: true,
-                    branchId: true,
-                    startDate: true,
-                    endDate: true,
-                    duration: true,
-                    serviceStatus: true,
-                    bookingConfirmedAt: true,
-                    allowSaturdayService: true,
-                    allowSundayService: true,
-                    allowHolidayService: true,
-                    employeeSchedules: {
-                        include: { primaryEmployee: true },
-                        orderBy: [{ startDate: "asc" }, { id: "asc" }],
-                    },
-                },
-            });
-            if (!rereadClient) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-            const rereadBranchId = rereadClient.branchId
-                ?? rereadClient.employeeSchedules.find((schedule) => schedule.branchId)?.branchId
-                ?? null;
-            if (rereadBranchId !== branchId) {
+        const scope = { branchId, clientId };
+        if (tx && typeof tx.$queryRaw === "function") {
+            await lockServiceRecordWriteSet(tx, scope);
+            client = await loadClient();
+            if (!client || client.deletedAt || owningBranch(client) !== branchId) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
-            client = rereadClient;
-            existing = await db.service_record_case.findUnique({ where: { clientId } });
-            if (existing && (existing.branchId !== branchId || existing.clientId !== clientId)) {
+            if (scheduleTarget && !client.employeeSchedules.some(({ id, branchId, clientId }) =>
+                id === scheduleTarget.id && branchId === scheduleTarget.branchId && clientId === scheduleTarget.clientId)) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
         }
-        if (
-            !existing
-            && getEffectiveClientServiceStatus(client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt) === "pre_booking"
-        ) {
-            return null;
+        if (!client.startDate) return [];
+        const existing = await db.service_record_case.findMany({ where: scope, orderBy: { id: "asc" } });
+        const babies = client.fetalConfirmation === "CONFIRMED"
+            ? await db.client_baby.findMany({ where: { ...scope, active: true },
+                select: { id: true, createdAt: true, legacyBackfilled: true }, orderBy: { ordinal: "asc" } })
+            : [];
+        const unbound = existing.find(({ babyId }) => babyId === null);
+        // Legacy consumers may only act on an unambiguous household.
+        // A retired sibling is historical when the remaining baby's case is identified.
+        if (single) {
+            if (babies.length > 1) return [];
+            const [baby] = babies;
+            if (existing.length > 1 && (unbound || !baby || !existing.some(({ babyId }) => babyId === baby.id))) return [];
         }
-        // The derived session count is persisted, so any calendar used for it
-        // is read fresh (or handed in by a caller that read it before opening
-        // its transaction). It is resolved lazily: a holiday-calendar edit must
-        // never change a stored N on its own, so an existing case with a stored
-        // N and an unchanged period needs no calendar at all.
+        const isPreBooking = getEffectiveClientServiceStatus(
+            client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt,
+        ) === "pre_booking";
+        if (unbound && babies.length > 1) return [unbound];
+        if (client.fetalConfirmation === "CONFIRMED" && babies.length === 0) return [];
+        if (babies.length === 0 && existing.some(({ babyId }) => babyId !== null)) return [];
+
+        const targets = unbound || babies.length === 0
+            ? [{ babyId: null, existing: unbound, firstAllocationAt: undefined }]
+            : babies.map(baby => ({
+                babyId: baby.id, existing: existing.find(({ babyId }) => babyId === baby.id),
+                firstAllocationAt: babies.length > 1 && !baby.legacyBackfilled ? baby.createdAt : undefined,
+            }));
         let calendar = passedCalendar;
-        // N and the planned dates are the CLIENT's service days: apply the
-        // service-day policy of the row read under the write lock, so a flag
-        // change racing this write cannot be missed. Callers hand in the branch
-        // calendar; re-wrapping replaces any policy already on it.
-        const resolveCalendar = async (): Promise<KrBusinessDayCalendar> => {
+        const resolveCalendar = async () => {
             if (!calendar) {
                 if (tx) {
-                    // The caller owns this transaction and did not hand a
-                    // calendar in: the read below goes through the root client
-                    // while the transaction holds a pooled connection. Name the
-                    // call path so the caller can resolve it beforehand.
                     this.logger.warn(
                         `[CALENDAR_READ_INSIDE_TRANSACTION] clientId=${clientId} branchId=${branchId} — `
-                        + "resolveCalendarBeforeTransaction() before opening the transaction and pass it "
-                        + `to ensureForClient. callPath=${callSite ?? "unknown"}`,
+                        + `Resolve the calendar before opening the transaction. callPath=${caller ?? "unknown"}`,
                     );
                 }
                 calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
             }
             return withClientServiceDays(calendar, client);
         };
-        const finalizationDueAt = client.endDate
-            ? getServiceRecordFinalizationDueAt(client.endDate)
-            : null;
-        const tokenExpiresAt = client.endDate
-            ? getServiceRecordTokenExpiresAt(client.endDate)
-            : null;
-        // N is a service-record fact, separate from the nominal voucher
-        // duration. A case keeps its initialized N through postponed or
-        // shortened outer periods; only a brand-new case may derive N from a
-        // complete supported client period. A legacy case (no revision) keeps
-        // its stored N unless the client's own period moved, in which case N is
-        // re-capped by the business days of the NEW period. A holiday-calendar
-        // change alone never lowers (or restores) N. Legacy null/zero values
-        // remain visible and are not silently backfilled.
+        const schedules = client.employeeSchedules.filter((schedule) => schedule.branchId === branchId);
+        const owners = babies.length > 0 && !unbound
+            ? await db.service_record_baby_assignment.findMany({
+                where: { ...scope, babyId: { in: babies.map(({ id }) => id) } },
+                select: {
+                    babyId: true, scheduleId: true, activeOwner: true,
+                    employee: { select: { id: true, name: true, phone: true } },
+                },
+                orderBy: [{ version: "desc" }, { id: "asc" }],
+            })
+            : [];
+        const canCreateBabyArtifacts = !!tx && !isPreBooking && !unbound;
+        let records: ServiceRecordCaseRecord[] = [];
+        const beforeCounts = options?.deferSessionCut ? null
+            : new Map(existing.map(({ id, requiredSessionCount }) => [id, requiredSessionCount]));
+        const rule = options?.terminationGuard === false ? TODAY_SESSION_CUT_RULE
+            : await readSessionCutRule(db, scope, { serviceStatus: client.serviceStatus });
+        const latched = Boolean(await readClientRecordCompletionLatch(db, scope));
+        let becameComplete = false;
+        for (const target of targets) {
+            if (alreadyBoundCaseId && target.existing?.id === alreadyBoundCaseId) {
+                // First allocation has proved the original owner and period.
+                // Its signed record and credential expiry are preserved as-is.
+                records.push(target.existing);
+                continue;
+            }
+            if (!target.existing && (isPreBooking || (target.babyId !== null && !canCreateBabyArtifacts))) continue;
+            const ownedSchedules = schedules.flatMap((schedule) => {
+                if (target.babyId === null) return [{ schedule, employee: schedule.primaryEmployee }];
+                const owner = owners.find((candidate) => candidate.babyId === target.babyId
+                    && candidate.scheduleId === schedule.id && (schedule.replaced || candidate.activeOwner === true));
+                return [{ schedule, employee: owner?.employee ?? null }];
+            });
+            try {
+                records.push(await this.syncCase(db, tx, {
+                    ...scope, ...target, client, ownedSchedules, resolveCalendar,
+                    legacyArtifacts: target.babyId === null && existing.length <= 1,
+                    canCreateBabyArtifacts, latched, holdDurationBackfill: rule.kind === "hold",
+                    onFirstCompletion: () => { becameComplete = true; },
+                }));
+            } catch (error) {
+                if (target.babyId !== null && isLegacyBabyCaseKeyConflict(error)) {
+                    throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_CASE_KEYS_NOT_STAGED" });
+                }
+                throw error;
+            }
+        }
+        if (becameComplete) {
+            if (onFirstCompletion) onFirstCompletion();
+            else if (tx && await this.applyCompletionInTransaction(tx, scope)) {
+                const refreshed = await db.service_record_case.findMany({ where: { ...scope, id: { in: records.map(({ id }) => id) } } });
+                const byId = new Map(refreshed.map((record) => [record.id, record]));
+                records = records.map((record) => byId.get(record.id) ?? record);
+            }
+        }
+        if (beforeCounts) await reconcileClientSessionCut(db, scope, beforeCounts, rule);
+        return records;
+    }
+
+    private async syncCase(db: DbClient, tx: Prisma.TransactionClient | undefined, params: {
+        branchId: string;
+        clientId: number;
+        babyId: string | null;
+        existing: ServiceRecordCaseRecord | undefined;
+        client: LifecycleClient;
+        ownedSchedules: Array<{
+            schedule: LifecycleClient["employeeSchedules"][number];
+            employee: { id: number; name: string; phone: string | null } | null;
+        }>;
+        resolveCalendar: () => Promise<KrBusinessDayCalendar>;
+        legacyArtifacts: boolean;
+        canCreateBabyArtifacts: boolean;
+        firstAllocationAt?: Date;
+        latched: boolean;
+        holdDurationBackfill: boolean;
+        onFirstCompletion: () => void;
+    }): Promise<ServiceRecordCaseRecord> {
+        const { branchId, clientId, babyId, existing, client, ownedSchedules, resolveCalendar, legacyArtifacts } = params;
+        if (existing && (IMMUTABLE_FINALIZATION_STATUSES.has(existing.status)
+            || existing.status === SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED)) return existing;
+
         const sessionCount = existing
-            ? existingCaseKeepsStoredCount(existing, client)
+            ? (params.latched || existingCaseKeepsStoredCount(existing, client))
                 ? existing.requiredSessionCount
-                : legacySessionCount(
-                    client.startDate,
-                    client.endDate,
-                    existing.requiredSessionCount,
-                    await resolveCalendar(),
-                )
+                : legacySessionCount(client.startDate, client.endDate, existing.requiredSessionCount, await resolveCalendar())
             : deriveInitialSessionCount({
-                startDate: client.startDate,
-                endDate: client.endDate,
-                calendar: await resolveCalendar(),
+                startDate: client.startDate, endDate: client.endDate, calendar: await resolveCalendar(),
             });
-        const immutableFinalized = Boolean(
-            existing && IMMUTABLE_FINALIZATION_STATUSES.has(existing.status),
-        );
-        // A new client without a nominal duration may still be initialized
-        // from its complete service period. Never derive a nominal duration
-        // from an existing case's N.
-        if (
-            !existing
-            && client.duration === null
-            && sessionCount !== null
-            && typeof db.client.updateMany === "function"
-        ) {
-            await db.client.updateMany({
-                where: { id: clientId, branchId },
-                data: { duration: sessionCount },
-            });
+        if (!params.holdDurationBackfill && !existing && client.duration === null && sessionCount !== null
+            && typeof db.client.updateMany === "function") {
+            await db.client.updateMany({ where: { id: clientId, branchId, duration: null }, data: { duration: sessionCount } });
         }
-        const status = existing && IMMUTABLE_FINALIZATION_STATUSES.has(existing.status)
-            ? existing.status
-            : this.deriveBaseStatus({
-                startDate: client.startDate,
-                endDate: client.endDate,
-                duration: sessionCount,
-                hasAssignment: client.employeeSchedules.some((schedule) => !schedule.replaced),
-                terminated: client.serviceStatus === "terminated",
-            });
 
-        const record = await db.service_record_case.upsert({
-            where: { clientId, branchId },
-            create: {
-                branchId,
-                clientId,
-                status,
-                startDate: client.startDate,
-                endDate: client.endDate,
-                requiredSessionCount: sessionCount,
-                finalizationDueAt,
-            },
-            update: {
-                branchId,
-                ...(immutableFinalized
-                    ? {}
-                    : {
-                        startDate: client.startDate,
-                        endDate: client.endDate,
-                        requiredSessionCount: sessionCount,
-                        finalizationDueAt,
-                        status,
-                        version: { increment: 1 },
-                    }),
-            },
+        const period = {
+            startDate: client.startDate,
+            endDate: client.endDate,
+            requiredSessionCount: sessionCount,
+            finalizationDueAt: client.endDate ? getServiceRecordFinalizationDueAt(client.endDate) : null,
+        };
+        const terminated = client.serviceStatus === "terminated";
+        const status = this.deriveBaseStatus({
+            ...period,
+            duration: sessionCount,
+            hasAssignment: ownedSchedules.some(({ schedule, employee }) => !schedule.replaced && !!employee),
+            terminated,
         });
+        const periodChanged = existing && (
+            isoDate(existing.startDate) !== isoDate(period.startDate)
+            || isoDate(existing.endDate) !== isoDate(period.endDate)
+            || existing.requiredSessionCount !== period.requiredSessionCount
+        );
+        const wasTerminated = existing?.status === SERVICE_RECORD_CASE_STATUS.TERMINATED_REVIEW_REQUIRED;
+        // Recompute treats termination as terminal, so persist the transition first.
+        const caseChanged = periodChanged || wasTerminated !== terminated;
+        const record = !existing
+            ? await db.service_record_case.create({ data: { ...period, branchId, clientId, babyId, status } })
+            : caseChanged
+                ? await db.service_record_case.update({
+                    where: { id: existing.id, branchId },
+                    data: { ...period, status, ...(terminated ? { version: { increment: 1 } } : {}) },
+                })
+                : existing;
 
-        // Finalization claims freeze the case's source, assignments, and
-        // planned vector. Lifecycle repair may still be invoked by an older
-        // writer after that claim, but it must not reproject mutable client or
-        // schedule fields onto the immutable case.
-        if (immutableFinalized) return record;
+        const serviceRecordCaseId = record.id;
+        const caseScope = { branchId, serviceRecordCaseId };
+        const schedules = ownedSchedules.map(({ schedule }) => schedule);
+        const scheduleIds = schedules.map(({ id }) => id);
 
-        for (const schedule of client.employeeSchedules) {
-            await db.service_record_assignment.upsert({
-                where: { scheduleId: schedule.id, branchId: schedule.branchId ?? branchId },
-                create: {
-                    branchId: schedule.branchId ?? branchId,
-                    serviceRecordCaseId: record.id,
-                    scheduleId: schedule.id,
-                    employeeId: schedule.primaryEmployeeId,
-                    employeeNameSnapshot: schedule.primaryEmployee.name,
-                    employeePhoneSnapshot: schedule.primaryEmployee.phone,
-                    startDate: schedule.startDate,
-                    endDate: schedule.endDate,
-                },
-                update: {
-                    serviceRecordCaseId: record.id,
-                    employeeId: schedule.primaryEmployeeId,
-                    employeeNameSnapshot: schedule.primaryEmployee.name,
-                    employeePhoneSnapshot: schedule.primaryEmployee.phone,
-                    startDate: schedule.startDate,
-                    endDate: schedule.endDate,
-                },
+        const assignments = scheduleIds.length ? await db.service_record_assignment.findMany({ where: caseScope }) : [];
+        let assignmentChanged = false;
+        for (const { schedule, employee } of ownedSchedules) {
+            const assignment = assignments.find(({ scheduleId }) => scheduleId === schedule.id);
+            if (!employee && !assignment) continue;
+            const data = {
+                employeeId: employee?.id ?? null,
+                employeeNameSnapshot: employee?.name ?? assignment?.employeeNameSnapshot ?? "",
+                employeePhoneSnapshot: employee ? employee.phone : assignment?.employeePhoneSnapshot ?? null,
+                startDate: schedule.startDate,
+                endDate: schedule.endDate,
+            };
+            if (!assignment) {
+                if (babyId !== null && !params.canCreateBabyArtifacts) continue;
+                await db.service_record_assignment.create({ data: { ...caseScope, scheduleId: schedule.id, ...data } });
+                assignmentChanged = true;
+            } else if (assignment.employeeId !== data.employeeId
+                || assignment.employeeNameSnapshot !== data.employeeNameSnapshot
+                || assignment.employeePhoneSnapshot !== data.employeePhoneSnapshot
+                || isoDate(assignment.startDate) !== isoDate(data.startDate)
+                || isoDate(assignment.endDate) !== isoDate(data.endDate)) {
+                await db.service_record_assignment.update({ where: { id: assignment.id, ...caseScope }, data });
+                assignmentChanged = true;
+            }
+        }
+
+        if (scheduleIds.length > 0 && legacyArtifacts) {
+            const unresolved = { branchId, scheduleId: { in: scheduleIds }, serviceRecordCaseId: null };
+            const linkedHeaders = await db.service_record.findMany({ where: caseScope, select: { scheduleId: true } });
+            await db.service_record.updateMany({
+                where: { ...unresolved, scheduleId: { in: scheduleIds, notIn: linkedHeaders.map(({ scheduleId }) => scheduleId) } },
+                data: { serviceRecordCaseId },
             });
+            await db.service_record_token.updateMany({ where: unresolved, data: { serviceRecordCaseId } });
+            await db.eformsign_doc.updateMany({
+                where: {
+                    branchId, employeeScheduleId: { in: scheduleIds }, serviceRecordCaseId: null,
+                    documentKind: "service_record_snapshot", revisionId: null,
+                },
+                data: { serviceRecordCaseId },
+            });
+            await this.linkLegacyDays(serviceRecordCaseId, schedules, db, branchId);
         }
-
-        const scheduleIds = client.employeeSchedules.map((schedule) => schedule.id);
-        if (scheduleIds.length > 0) {
-            await Promise.all([
-                db.service_record.updateMany({
-                    where: { scheduleId: { in: scheduleIds }, branchId },
-                    data: { serviceRecordCaseId: record.id },
-                }),
-                db.service_record_token.updateMany({
-                    where: { scheduleId: { in: scheduleIds }, branchId },
-                    data: { serviceRecordCaseId: record.id },
-                }),
-                db.eformsign_doc.updateMany({
+        if (scheduleIds.length > 0 && babyId !== null && params.canCreateBabyArtifacts) {
+            const headers = await db.service_record.findMany({ where: caseScope, select: { scheduleId: true } });
+            const missing = ownedSchedules.flatMap(({ schedule, employee }) =>
+                !headers.some(({ scheduleId }) => scheduleId === schedule.id) && (!schedule.replaced || employee)
+                    ? [schedule.id] : []);
+            if (missing.length) {
+                await db.service_record.createMany({ data: missing.map((scheduleId) => ({ ...caseScope, scheduleId })) });
+            }
+        }
+        if (client.endDate && !params.latched) {
+            const tokenExpiresAt = getServiceRecordTokenExpiresAt(client.endDate);
+            const { firstAllocationAt } = params;
+            const expiryCandidates: Prisma.service_record_tokenWhereInput[] | undefined = firstAllocationAt ? [
+                { createdAt: { gte: firstAllocationAt } },
+                { linkTokenHash: { startsWith: GROUP_RECORD_LINK_PREFIX } },
+            ] : undefined;
+            // The retained scalar link keeps its original expiry until the bound case end date moves later.
+            if (expiryCandidates && firstAllocationAt && babyId && existing?.endDate
+                && client.endDate > existing.endDate && !terminated && !existing.finalizedAt) {
+                const currentSchedule = schedules.filter(({ replaced, terminatedAt }) => !replaced && !terminatedAt)
+                    .sort((left, right) => right.id - left.id)[0];
+                const owner = currentSchedule && await db.service_record_baby_assignment.findFirst({
                     where: {
-                        branchId,
-                        employeeScheduleId: { in: scheduleIds },
-                        documentKind: "service_record_snapshot",
+                        branchId, clientId, babyId, scheduleId: currentSchedule.id,
+                        activeOwner: true, endedAt: null, teamSlot: { active: true },
+                        employee: { branchId, deletedAt: null },
                     },
-                    data: { serviceRecordCaseId: record.id },
-                }),
-            ]);
-            await this.linkLegacyDays(record.id, client.employeeSchedules, db, branchId);
-        }
-
-        if (tokenExpiresAt) {
-            // Raise expiresAt to the new grace-adjusted value, but never lower it —
-            // a later-reissued token (see resolveExpiry in service-record-link.service.ts)
-            // may already carry a further-out expiresAt and must not be clawed back.
+                    select: { employeeId: true, employee: { select: { phone: true } } },
+                });
+                const phone = recordLinkPhone(owner?.employee.phone);
+                if (currentSchedule && owner && phone) {
+                    expiryCandidates.push({
+                        scheduleId: currentSchedule.id, employeeId: owner.employeeId, expectedPhoneHash: recordLinkHash(phone),
+                        createdAt: { lt: firstAllocationAt }, expiresAt: { gt: new Date() },
+                    });
+                }
+            }
             await db.service_record_token.updateMany({
                 where: {
-                    serviceRecordCaseId: record.id,
-                    branchId,
-                    active: true,
-                    revokedAt: null,
-                    expiresAt: { lt: tokenExpiresAt },
+                    ...caseScope, active: true, revokedAt: null, expiresAt: { lt: tokenExpiresAt },
+                    ...(expiryCandidates ? { OR: expiryCandidates } : {}),
                 },
                 data: { expiresAt: tokenExpiresAt },
             });
+            await setRecordBundleMemberExpiry(db, {
+                branchId, clientId, caseId: serviceRecordCaseId, expiresAt: { lt: tokenExpiresAt },
+            }, tokenExpiresAt);
         }
+        const calendar = sessionCount === null ? await resolveCalendar() : undefined;
+        return this.recompute(serviceRecordCaseId, tx, calendar, {
+            preserveVersion: !!existing && !caseChanged && !assignmentChanged,
+            onFirstCompletion: params.onFirstCompletion,
+        });
+    }
 
-        return this.recompute(record.id, tx, calendar);
+    async linkLegacyCaseToBaby(
+        params: { branchId: string; clientId: number; caseId: string; babyId: string },
+        tx?: Prisma.TransactionClient,
+        calendar?: KrBusinessDayCalendar,
+    ): Promise<{ caseId: string; babyId: string }> {
+        if (tx) return this.adoptLegacyCase(tx, params, calendar);
+        const { branchId, clientId, caseId } = params;
+        const target = await resolveServiceRecordCaseTarget(this.prisma, { branchId, clientId, caseId });
+        if (target.kind !== "resolved") throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        const resolvedCalendar = calendar ?? await this.holidayCalendar.forBranch(branchId, { fresh: true });
+        return this.prisma.$transaction((transaction) => this.adoptLegacyCase(transaction, params, resolvedCalendar));
+    }
+
+    private async adoptLegacyCase(
+        tx: Prisma.TransactionClient,
+        params: { branchId: string; clientId: number; caseId: string; babyId: string },
+        calendar?: KrBusinessDayCalendar,
+    ) {
+        const { branchId, clientId, caseId } = params;
+        const scope = { branchId, clientId };
+        const found = await resolveServiceRecordCaseTarget(tx, { ...scope, caseId });
+        if (found.kind !== "resolved") throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        await lockServiceRecordWriteSet(tx, scope);
+        const target = await resolveServiceRecordCaseTarget(tx, { ...scope, caseId });
+        if (target.kind !== "resolved") throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+        const [baby] = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            SELECT id FROM client_baby
+            WHERE branch_id = ${branchId}::uuid AND client_id = ${clientId} AND id::text = ${params.babyId.toLowerCase()} AND active
+            FOR UPDATE
+        `);
+        if (!baby || target.babyCount === null) {
+            throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        }
+        const result = { caseId: target.caseId, babyId: baby.id };
+        if (target.babyId === baby.id) return result;
+        if (target.babyId !== null || await tx.service_record_case.count({ where: { ...scope, babyId: baby.id } })) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+        }
+        const changed = await tx.service_record_case.updateMany({
+            where: { ...scope, id: target.caseId, babyId: null },
+            data: { babyId: baby.id },
+        });
+        if (changed.count !== 1) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+        await this.ensureAllForClient(clientId, tx, calendar);
+        return result;
     }
 
     async validatePeriodChange(params: {
         clientId: number;
+        branchId?: string;
         startDate?: Date | null;
         endDate?: Date | null;
         duration?: number | null;
@@ -680,44 +807,75 @@ export class ServiceRecordLifecycleService {
         startDateChangeMode?: StartDateChangeMode;
     }, tx?: Prisma.TransactionClient): Promise<StartDateChangeDecision | null> {
         const db = tx ?? this.prisma;
-        const record = await db.service_record_case.findUnique({
-            where: { clientId: params.clientId },
-            include: {
-                days: { select: { serviceDate: true, locked: true, caseSessionIndex: true, sessionIndex: true } },
-            },
+        const records = await db.service_record_case.findMany({
+            where: { clientId: params.clientId, branchId: params.branchId },
+            include: { days: { select: { serviceDate: true, locked: true, caseSessionIndex: true, sessionIndex: true } } },
+            orderBy: { id: "asc" },
         });
-        if (!record) return null;
-        const now = params.now ?? new Date();
+        // One start-date mode covers the household, so a finalized sibling makes MOVE the only choice.
+        const householdFinalized = records.some((record) => DATE_EDITABLE_FINALIZED_STATUSES.has(record.status));
+        const today = todayKst(params.now ?? new Date());
+        const startDateLock = {
+            serviceStarted: records.some((record) => record.startDate != null && today >= isoDate(record.startDate)!),
+            recordedSessionCount: records.reduce((total, record) => total + record.days.length, 0),
+        };
+        const decisions = records.flatMap((record) => {
+            // Finalized sessions constrain the period even when a legacy row lacks its lock bit.
+            const periodRecord = DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)
+                ? { ...record, days: record.days.map((day) => ({ ...day, locked: true })) }
+                : record;
+            const decision = this.validateCasePeriodChange(periodRecord, { ...params, today, householdFinalized, startDateLock });
+            return decision ? [{ caseId: record.id, ...decision }] : [];
+        });
+        const first = decisions[0];
+        if (!first) return null;
+        return {
+            mode: first.mode,
+            previousStartDate: first.previousStartDate,
+            recordedSessionCount: decisions.reduce((total, decision) => total + decision.recordedSessionCount, 0),
+            ...(records.length > 1 ? { cases: decisions } : {}),
+        };
+    }
 
-        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)) {
-            const dateChanged = (
-                params.startDate !== undefined && isoDate(params.startDate) !== isoDate(record.startDate)
-            ) || (
-                params.endDate !== undefined && isoDate(params.endDate) !== isoDate(record.endDate)
-            ) || (
-                params.duration !== undefined && params.duration !== record.requiredSessionCount
-            );
-            if (dateChanged) {
-                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_FINALIZED"));
-            }
+    private validateCasePeriodChange(
+        record: Pick<ServiceRecordCaseRecord, "status" | "startDate" | "endDate" | "requiredSessionCount"> & {
+            days: Array<{ serviceDate: Date; locked: boolean; caseSessionIndex: number | null; sessionIndex: number }>;
+        },
+        params: {
+            startDate?: Date | null; endDate?: Date | null; duration?: number | null;
+            today: string; startDateChangeMode?: StartDateChangeMode; householdFinalized: boolean;
+            startDateLock: { serviceStarted: boolean; recordedSessionCount: number };
+        },
+    ): StartDateChangeDecision | null {
+        const startChanged = params.startDate !== undefined && isoDate(params.startDate) !== isoDate(record.startDate);
+        const endChanged = params.endDate !== undefined && isoDate(params.endDate) !== isoDate(record.endDate);
+        const durationChanged = params.duration !== undefined && params.duration !== record.requiredSessionCount;
+
+        // Documents being generated wait for their few seconds. A finalized case keeps its N,
+        // since the session count stays the same when only the dates move.
+        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status) && (durationChanged
+            || ((startChanged || endChanged) && record.status === SERVICE_RECORD_CASE_STATUS.FINALIZING))) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_FINALIZED"));
         }
 
         let decision: StartDateChangeDecision | null = null;
-        const serviceStarted = record.startDate != null && todayKst(now) >= isoDate(record.startDate)!;
+        const serviceStarted = record.startDate != null && params.today >= isoDate(record.startDate)!;
         const recordedSessionCount = record.days.length;
-        if (
-            params.startDate !== undefined
-            && isoDate(params.startDate) !== isoDate(record.startDate)
-            && (recordedSessionCount > 0 || serviceStarted)
-        ) {
+        if (startChanged && (recordedSessionCount > 0 || serviceStarted)) {
             const mode = params.startDateChangeMode;
-            if (!mode || (recordedSessionCount > 0 && mode !== "RESTART" && mode !== "MOVE")) {
+            // A finalized household moves its submitted and signed sessions with the new start.
+            // Starting over would delete them, so MOVE is the only way through.
+            const finalized = params.householdFinalized;
+            const allowed = finalized
+                ? mode === "MOVE"
+                : !!mode && (recordedSessionCount === 0 || mode === "RESTART" || mode === "MOVE");
+            if (!allowed) {
                 throw new ConflictException({
                     ...codeOnlyProblemBody("SERVICE_RECORD_START_DATE_LOCKED"),
-                    startDateLock: { serviceStarted, recordedSessionCount },
+                    startDateLock: { ...params.startDateLock, ...(finalized ? { finalized: true } : {}) },
                 });
             }
-            decision = { mode, previousStartDate: record.startDate, recordedSessionCount };
+            decision = { mode: mode!, previousStartDate: record.startDate, recordedSessionCount };
         }
 
         if (params.endDate === null && record.days.length > 0) {
@@ -752,309 +910,6 @@ export class ServiceRecordLifecycleService {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_DURATION_CANNOT_DECREASE"));
         }
         return decision;
-    }
-
-    async syncEndDateFromContract(params: {
-        branchId: string;
-        clientId: number;
-        endDate: Date;
-    }): Promise<void> {
-        // Saved computation: resolve the branch calendar before the transaction opens.
-        const calendar = await this.holidayCalendar.forBranch(params.branchId, { fresh: true });
-        await this.prisma.$transaction(async (tx) => {
-            await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-        });
-    }
-
-    /**
-     * Synchronize a contract-derived end date only while the completed
-     * document remains the current contract for the locked client/revision.
-     * A delayed legacy callback may still update its own document row, but it
-     * must not roll back a client whose service-record revision is pending or
-     * current.
-     */
-    async syncEndDateFromCurrentContract(params: {
-        branchId: string;
-        clientId: number;
-        endDate: Date;
-        documentId: string;
-    }): Promise<boolean> {
-        const calendar = await this.holidayCalendar.forBranch(params.branchId, { fresh: true });
-        return this.prisma.$transaction(async (tx) => {
-            // Legacy unit-test doubles do not model the complete lock surface.
-            // Production Prisma transactions always do; retain their historical
-            // direct seam while routing real writes through the fence below.
-            if (!this.hasCompleteServiceRecordWriteLockSurface(tx)) {
-                await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-                return true;
-            }
-
-            const discoveredDocument = typeof tx.eformsign_doc?.findFirst === "function"
-                ? await tx.eformsign_doc.findFirst({
-                    where: {
-                        documentId: params.documentId,
-                        branchId: params.branchId,
-                    },
-                    select: {
-                        id: true,
-                    },
-                })
-                : null;
-            const lockedWriteSet = await this.lockClientOwnedWriteSet(tx, {
-                branchId: params.branchId,
-                clientId: params.clientId,
-                documentRowId: discoveredDocument?.id,
-            });
-            if (!lockedWriteSet) return false;
-
-            const currentDocuments = await tx.$queryRaw<Array<{
-                id: number;
-                clientId: number | null;
-                branchId: string | null;
-                serviceRecordCaseId: string | null;
-                revisionId: string | null;
-            }>>(Prisma.sql`
-                SELECT id,
-                       client_id AS "clientId",
-                       branch_id AS "branchId",
-                       service_record_case_id AS "serviceRecordCaseId",
-                       revision_id AS "revisionId"
-                FROM eformsign_doc
-                WHERE document_id = ${params.documentId}
-                  AND branch_id = ${params.branchId}::uuid
-                  AND permanent_purge_requested_at IS NULL
-                  AND voided_at IS NULL
-                  AND status_type NOT IN ('047', '049', '099')
-                FOR UPDATE
-            `);
-            const currentDocument = currentDocuments[0];
-            if (
-                !currentDocument
-                || currentDocument.clientId !== params.clientId
-                || currentDocument.branchId !== params.branchId
-                || (
-                    currentDocument.serviceRecordCaseId !== null
-                    && currentDocument.serviceRecordCaseId !== lockedWriteSet.caseId
-                )
-            ) {
-                return false;
-            }
-
-            if (!await this.isCurrentContractWriteTarget(tx, {
-                branchId: params.branchId,
-                clientId: params.clientId,
-                documentId: params.documentId,
-                currentDocument,
-                caseId: lockedWriteSet.caseId,
-            })) return false;
-
-            await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-            return true;
-        });
-    }
-
-    async syncEndDateFromMirroredContract(params: {
-        branchId: string;
-        clientId: number;
-        endDate: Date;
-        documentId: string;
-        detailSourceUpdatedDate: Date;
-        detailSyncedAt: Date;
-    }): Promise<boolean> {
-        const calendar = await this.holidayCalendar.forBranch(params.branchId, { fresh: true });
-        return await this.prisma.$transaction(async (tx) => {
-            const completeLockSurface = this.hasCompleteServiceRecordWriteLockSurface(tx);
-            const discoveredDocument = completeLockSurface
-                && typeof tx.eformsign_doc?.findFirst === "function"
-                ? await tx.eformsign_doc.findFirst({
-                    where: {
-                        documentId: params.documentId,
-                        branchId: params.branchId,
-                    },
-                    select: {
-                        id: true,
-                        clientId: true,
-                        branchId: true,
-                        serviceRecordCaseId: true,
-                    },
-                })
-                : null;
-            const lockedWriteSet = completeLockSurface
-                ? await this.lockClientOwnedWriteSet(tx, {
-                    branchId: params.branchId,
-                    clientId: params.clientId,
-                    documentRowId: discoveredDocument?.id,
-                })
-                : null;
-            if (completeLockSurface && !lockedWriteSet) return false;
-            const current = await tx.$queryRaw<Array<{
-                id: number;
-                clientId?: number | null;
-                branchId?: string | null;
-                serviceRecordCaseId?: string | null;
-                revisionId?: string | null;
-            }>>(Prisma.sql`
-                SELECT id,
-                       client_id AS "clientId",
-                       branch_id AS "branchId",
-                       service_record_case_id AS "serviceRecordCaseId",
-                       revision_id AS "revisionId"
-                FROM eformsign_doc
-                WHERE document_id = ${params.documentId}
-                  AND branch_id = ${params.branchId}::uuid
-                  AND detail_source_updated_date = ${params.detailSourceUpdatedDate}
-                  AND detail_synced_at = ${params.detailSyncedAt}
-                  AND sync_status = 'ready'
-                  AND permanent_purge_requested_at IS NULL
-                  AND voided_at IS NULL
-                  AND EXISTS (
-                      SELECT 1
-                      FROM eformsign_doc_file AS document_file
-                      WHERE document_file.eformsign_doc_id = eformsign_doc.id
-                        AND document_file.file_type = 'document'
-                        AND document_file.source_updated_date
-                          = eformsign_doc.detail_source_updated_date
-                  )
-                  AND EXISTS (
-                      SELECT 1
-                      FROM eformsign_doc_file AS audit_trail_file
-                      WHERE audit_trail_file.eformsign_doc_id = eformsign_doc.id
-                        AND audit_trail_file.file_type = 'audit_trail'
-                        AND audit_trail_file.source_updated_date
-                          = eformsign_doc.detail_source_updated_date
-                  )
-                FOR UPDATE
-            `);
-            const currentDocument = current[0];
-            if (current.length !== 1 || !currentDocument) {
-                return false;
-            }
-            if (
-                completeLockSurface
-                && (
-                    currentDocument.clientId !== params.clientId
-                    || currentDocument.branchId !== params.branchId
-                    || (
-                        (currentDocument.serviceRecordCaseId ?? null) !== null
-                        && (currentDocument.serviceRecordCaseId ?? null) !== lockedWriteSet?.caseId
-                    )
-                )
-            ) {
-                return false;
-            }
-
-            if (
-                completeLockSurface
-                && !await this.isCurrentContractWriteTarget(tx, {
-                    branchId: params.branchId,
-                    clientId: params.clientId,
-                    documentId: params.documentId,
-                    currentDocument: {
-                        id: currentDocument.id,
-                        clientId: currentDocument.clientId ?? null,
-                        branchId: currentDocument.branchId ?? null,
-                        serviceRecordCaseId: currentDocument.serviceRecordCaseId ?? null,
-                        revisionId: currentDocument.revisionId ?? null,
-                    },
-                    caseId: lockedWriteSet?.caseId ?? null,
-                })
-            ) return false;
-
-            await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-            return true;
-        });
-    }
-
-    /**
-     * Validate the mirrored contract's live pointer and revision identity after
-     * the common client/case/document lock set has been acquired. A mirror may
-     * still be fully ready while it is an older document, so mirror generation
-     * freshness alone is not sufficient to authorize a client or period write.
-     */
-    private async isCurrentContractWriteTarget(
-        tx: Prisma.TransactionClient,
-        params: {
-            branchId: string;
-            clientId: number;
-            documentId: string;
-            currentDocument: {
-                id: number;
-                clientId: number | null;
-                branchId: string | null;
-                serviceRecordCaseId: string | null;
-                revisionId: string | null;
-            };
-            caseId: string | null;
-        },
-    ): Promise<boolean> {
-        const clients = await tx.$queryRaw<Array<{
-            id: number;
-            eDocId: string | null;
-            branchId: string | null;
-        }>>(Prisma.sql`
-            SELECT id,
-                   e_doc_id AS "eDocId",
-                   branch_id AS "branchId"
-            FROM client
-            WHERE id = ${params.clientId}
-              AND branch_id = ${params.branchId}::uuid
-            FOR UPDATE
-        `);
-        if (
-            clients.length !== 1
-            || clients[0]?.id !== params.clientId
-            || clients[0].branchId !== params.branchId
-            || clients[0].eDocId !== params.documentId
-        ) return false;
-
-        const revisionCases = await tx.$queryRaw<Array<{
-            id: string;
-            branchId: string;
-            clientId: number | null;
-            currentRevisionId: string | null;
-            currentUsableRevisionId: string | null;
-            currentUsableDocumentVersion: number | null;
-        }>>(Prisma.sql`
-            SELECT id,
-                   branch_id AS "branchId",
-                   client_id AS "clientId",
-                   current_revision_id AS "currentRevisionId",
-                   current_usable_revision_id AS "currentUsableRevisionId",
-                   current_usable_document_version AS "currentUsableDocumentVersion"
-            FROM service_record_case
-            WHERE branch_id = ${params.branchId}::uuid
-              AND client_id = ${params.clientId}
-              ${params.currentDocument.serviceRecordCaseId
-                ? Prisma.sql`AND id = ${params.currentDocument.serviceRecordCaseId}::uuid`
-                : Prisma.empty}
-            FOR UPDATE
-        `);
-        if (revisionCases.length > 1) return false;
-        const ownerCase = revisionCases[0];
-        if (ownerCase) {
-            if (
-                ownerCase.branchId !== params.branchId
-                || ownerCase.clientId !== params.clientId
-                || (
-                    params.currentDocument.serviceRecordCaseId !== null
-                    && ownerCase.id !== params.currentDocument.serviceRecordCaseId
-                )
-                || (
-                    params.caseId !== null
-                    && ownerCase.id !== params.caseId
-                )
-            ) return false;
-            if (params.currentDocument.revisionId === null) {
-                return ownerCase.currentRevisionId === null
-                    && ownerCase.currentUsableRevisionId === null
-                    && ownerCase.currentUsableDocumentVersion === null;
-            }
-            return ownerCase.id === params.currentDocument.serviceRecordCaseId
-                && ownerCase.currentRevisionId === params.currentDocument.revisionId;
-        }
-        return params.currentDocument.revisionId === null
-            && params.currentDocument.serviceRecordCaseId === null
-            && params.caseId === null;
     }
 
     async findSnapshotChunkBranchForDocument(documentId: string): Promise<string | null> {
@@ -1550,97 +1405,6 @@ export class ServiceRecordLifecycleService {
         return completed.count === 1;
     }
 
-    private async syncEndDateFromContractInTransaction(
-        params: {
-            branchId: string;
-            clientId: number;
-            endDate: Date;
-        },
-        tx: Prisma.TransactionClient,
-        calendar: KrBusinessDayCalendar,
-    ): Promise<void> {
-        if (this.hasCompleteServiceRecordWriteLockSurface(tx)) {
-            const locked = await this.lockClientOwnedWriteSet(tx, {
-                branchId: params.branchId,
-                clientId: params.clientId,
-            });
-            if (!locked) {
-                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
-            }
-        }
-        await this.validatePeriodChange({
-            clientId: params.clientId,
-            endDate: params.endDate,
-        }, tx);
-
-        // A few legacy unit-test transaction doubles
-        // do not expose findUnique; those retain the historical
-        // end-date-only update shape.
-        let duration: number | null | undefined;
-        // The calendar handed on to `ensureForClient` carries the locked
-        // client's service-day policy (it re-applies the policy itself).
-        let clientCalendar = calendar;
-        if (typeof tx.client.findUnique === "function") {
-            const currentClient = await tx.client.findUnique({
-                where: { id: params.clientId },
-                select: {
-                    startDate: true,
-                    duration: true,
-                    allowSaturdayService: true,
-                    allowSundayService: true,
-                    allowHolidayService: true,
-                },
-            });
-            const existingCase = typeof tx.service_record_case?.findUnique === "function"
-                ? await tx.service_record_case.findUnique({
-                    where: { clientId: params.clientId },
-                    select: { id: true, requiredSessionCount: true },
-                })
-                : undefined;
-            clientCalendar = withClientServiceDays(calendar, currentClient);
-            // A null client duration on a case that already has persisted
-            // service-record state is legacy evidence, not permission to
-            // backfill the nominal voucher from a later period edit. Keep it
-            // visible for preview/repair instead of changing billing facts.
-            // The no-case path retains the historical initialization needed
-            // when a contract completes a client period for the first time.
-            if (currentClient && currentClient.duration === null && (existingCase === null || existingCase === undefined)) {
-                if (!currentClient.startDate) {
-                    duration = null;
-                } else {
-                    const derived = deriveInitialSessionCount({
-                        startDate: currentClient.startDate,
-                        endDate: params.endDate,
-                        calendar: clientCalendar,
-                    });
-                    if (derived === null) {
-                        throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
-                    }
-                    duration = derived;
-                }
-            }
-        }
-
-        const updated = await tx.client.updateMany({
-            where: {
-                id: params.clientId,
-                OR: [
-                    { branchId: params.branchId },
-                    { branchId: null },
-                ],
-            },
-            data: {
-                endDate: params.endDate,
-                ...(duration === undefined ? {} : { duration }),
-            },
-        });
-        if (updated.count !== 1) {
-            throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-        }
-
-        await this.ensureForClient(params.clientId, tx, clientCalendar);
-    }
-
     private hasCompleteServiceRecordWriteLockSurface(
         tx: Prisma.TransactionClient,
     ): boolean {
@@ -1661,7 +1425,7 @@ export class ServiceRecordLifecycleService {
     ): Promise<{
         scheduleIds: number[];
         employeeIds: number[];
-        caseId: string | null;
+        caseIds: string[];
     } | null> {
         const client = await tx.client.findUnique({
             where: { id: params.clientId },
@@ -1679,17 +1443,9 @@ export class ServiceRecordLifecycleService {
             },
             orderBy: { id: "asc" },
         });
-        const existing = await tx.service_record_case.findUnique({
-            where: { clientId: params.clientId },
-            select: { id: true, branchId: true, clientId: true },
-        });
-        const caseId = existing?.branchId === params.branchId && existing.clientId === params.clientId
-            ? existing.id
-            : undefined;
         const result = await lockServiceRecordWriteSet(tx, {
             branchId: params.branchId,
             clientId: params.clientId,
-            caseId,
             expectedScheduleIds: schedules.map((schedule) => schedule.id),
             scheduleIds: schedules.map((schedule) => schedule.id),
             employeeIds: schedules.flatMap((schedule) => [
@@ -1705,27 +1461,18 @@ export class ServiceRecordLifecycleService {
         if (!rereadClient || (rereadClient.branchId !== null && rereadClient.branchId !== params.branchId)) {
             throw new ConflictException({ code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" });
         }
-        const rereadCase = await tx.service_record_case.findUnique({
-            where: { clientId: params.clientId },
-            select: { id: true, branchId: true, clientId: true },
+        const cases = await tx.service_record_case.findMany({
+            where: { branchId: params.branchId, clientId: params.clientId },
+            select: { id: true },
         });
-        if (
-            rereadCase
-            && (rereadCase.branchId !== params.branchId || rereadCase.clientId !== params.clientId)
-        ) {
-            throw new ConflictException({ code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" });
-        }
-        return {
-            ...result,
-            caseId: rereadCase?.id ?? null,
-        };
+        return { ...result, caseIds: cases.map(({ id }) => id) };
     }
 
     async recompute(
         serviceRecordCaseId: string,
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
-        options?: { preserveVersion: boolean },
+        options?: RecomputeOptions,
     ) {
         // A root recompute is itself a business write. Discover only the
         // owning identifiers before opening the transaction, then acquire the
@@ -1782,14 +1529,21 @@ export class ServiceRecordLifecycleService {
                 return this.recomputeInTransaction(serviceRecordCaseId, this.prisma, rootCalendar, options);
             }
 
-            return this.prisma.$transaction(async (transaction) => {
+            let clientLatched = false;
+            const updated = await this.prisma.$transaction(async (transaction) => {
+                await lockMessageAutomationBranch(transaction, discovered.branchId);
                 await lockServiceRecordWriteSet(transaction, {
                     branchId: discovered.branchId,
                     clientId: discoveredClientId,
-                    caseId: serviceRecordCaseId,
                 });
-                return this.recomputeInTransaction(serviceRecordCaseId, transaction, rootCalendar, options);
+                return this.recomputeInTransaction(serviceRecordCaseId, transaction, rootCalendar, {
+                    preserveVersion: options?.preserveVersion ?? false,
+                    onFirstCompletion: options?.onFirstCompletion,
+                    onClientLatched: () => { clientLatched = true; },
+                });
             });
+            if (clientLatched) await this.dispatchCompletionMessages(discovered.branchId, discoveredClientId);
+            return updated;
         }
 
         return this.recomputeInTransaction(serviceRecordCaseId, tx ?? this.prisma, calendar, options);
@@ -1804,7 +1558,7 @@ export class ServiceRecordLifecycleService {
         serviceRecordCaseId: string,
         db: DbClient,
         calendar?: KrBusinessDayCalendar,
-        options?: { preserveVersion: boolean },
+        options?: RecomputeOptions,
     ) {
         const loaded = await db.service_record_case.findUnique({
             where: { id: serviceRecordCaseId },
@@ -1859,16 +1613,18 @@ export class ServiceRecordLifecycleService {
                 ),
             );
         const usableRequired = required ?? 0;
-        const inPeriodDays = record.days.filter((day) => (
-            isWithinCaregiverDateWindow(day.serviceDate, record.startDate, record.endDate)
-            && (day.caseSessionIndex === null || day.caseSessionIndex <= usableRequired)
-        ));
+        const inPeriodDays = record.days.filter((day) => isCountedServiceRecordDay(day, record, usableRequired));
         const submitted = inPeriodDays.filter((day) => day.locked && day.momApproval === "approved").length;
         const complete = usableRequired > 0
             && inPeriodDays.length === usableRequired
             && submitted === usableRequired
             && hasCompleteHeader(record);
         const now = new Date();
+        const clientScope = typeof record.clientId === "number" && typeof record.branchId === "string"
+            ? { branchId: record.branchId, clientId: record.clientId }
+            : null;
+        const latched = clientScope && await readClientRecordCompletionLatch(db, clientScope);
+        const completedAt = complete ? (record.completedAt ?? now) : (latched ? record.completedAt : null);
         // Derive the deadline from the freshly reread end date before choosing
         // a status. A date move can leave the persisted deadline stale; using
         // that old value for the branch below would mark a future incomplete
@@ -1876,7 +1632,8 @@ export class ServiceRecordLifecycleService {
         const effectiveFinalizationDueAt = record.endDate
             ? getServiceRecordFinalizationDueAt(record.endDate)
             : null;
-        const hasActiveAssignment = record.assignments.some((assignment) => assignment.schedule && !assignment.schedule.replaced);
+        const hasActiveAssignment = record.assignments.some((assignment) =>
+            assignment.schedule && !assignment.schedule.replaced && assignment.employeeId !== null);
         let status: ServiceRecordCaseStatus;
 
         if (!record.startDate || !record.endDate || usableRequired <= 0) {
@@ -1893,11 +1650,11 @@ export class ServiceRecordLifecycleService {
             status = SERVICE_RECORD_CASE_STATUS.IN_PROGRESS;
         }
 
-        return db.service_record_case.update({
+        const updated = await db.service_record_case.update({
             where: { id: record.id, branchId: record.branchId },
             data: {
                 status,
-                completedAt: complete ? (record.completedAt ?? now) : null,
+                completedAt,
                 // Date edits can move a case's outer period without passing
                 // through ensureForClient. Recompute the existing policy's
                 // due instant from the freshly locked case date so a stale
@@ -1908,17 +1665,196 @@ export class ServiceRecordLifecycleService {
                 ...(!options?.preserveVersion ? { version: { increment: 1 } } : {}),
             },
         });
+        if (clientScope && (record.completedAt ?? null) !== completedAt && this.canReconcileClientServiceStatus(db)) {
+            if (completedAt && !latched) {
+                if (options?.onFirstCompletion) options.onFirstCompletion();
+                else if (await this.applyCompletionInTransaction(db, clientScope, now, options?.beforeClientCompletion)) {
+                    options?.onClientLatched?.(clientScope.clientId);
+                    return { ...updated, ...(await db.service_record_case.findUnique({ where: { id: record.id } })) };
+                }
+            }
+            await reconcileClientServiceStatus(db, clientScope, now);
+        }
+        return updated;
     }
 
-    async markTerminated(clientId: number, tx?: Prisma.TransactionClient): Promise<void> {
+    async applyCompletionInTransaction(
+        tx: Prisma.TransactionClient,
+        scope: { branchId: string; clientId: number },
+        now = new Date(),
+        beforeWrite?: () => void,
+    ): Promise<boolean> {
+        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { beforeWrite });
+    }
+
+    async dispatchCompletionMessages(branchId: string, clientId: number): Promise<void> {
+        try {
+            await this.messageTriggers?.reconcileServiceRecordDateRules(branchId, clientId, {
+                startDate: false, endDate: true, scheduleIds: [], recordCompletion: true,
+            });
+        } catch (error) {
+            // The committed date intent remains available for the normal retry path.
+            this.logger.warn({
+                event: "service_record_completion_message_deferred",
+                clientId, errorName: error instanceof Error ? error.name : "unknown",
+            });
+        }
+    }
+
+    /** Runs before due-case processing in the leased finalization scheduler. */
+    async backfillCompletedClients(now = new Date(), limit = 100): Promise<number> {
+        const ruleStart = SERVICE_RECORD_COMPLETION_RULE_START_DATE;
+        const eligibleCase = Prisma.sql`record.status NOT IN (${Prisma.join(REVIEW_SERVICE_RECORD_CASE_STATUSES)})
+            AND (record.baby_id IS NULL OR EXISTS (
+                SELECT 1 FROM client_baby AS baby
+                WHERE baby.id = record.baby_id AND baby.branch_id = record.branch_id
+                  AND baby.client_id = record.client_id AND baby.active
+            ))`;
+        let applied = 0;
+        let afterId: number | undefined;
+        while (applied < limit) {
+            const clients = await this.prisma.$queryRaw<Array<{ branchId: string; clientId: number }>>(Prisma.sql`
+                SELECT client.branch_id AS "branchId", client.id AS "clientId"
+                FROM client
+                WHERE client.branch_id IS NOT NULL AND client.deleted_at IS NULL
+                  AND client.booking_confirmed_at IS NOT NULL AND client.start_date IS NOT NULL
+                  AND client.end_date IS NOT NULL
+                  ${afterId === undefined ? Prisma.empty : Prisma.sql`AND client.id > ${afterId}`}
+                  ${ruleStart ? Prisma.sql`AND client.end_date >= ${ruleStart}::date` : Prisma.empty}
+                  AND (client.service_status IS NULL OR client.service_status NOT IN ('terminated', 'replacement_requested'))
+                  AND EXISTS (
+                      SELECT 1 FROM service_record_case AS record
+                      WHERE record.branch_id = client.branch_id AND record.client_id = client.id
+                        AND ${eligibleCase}
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM service_record_case AS record
+                      WHERE record.branch_id = client.branch_id AND record.client_id = client.id AND ${eligibleCase}
+                        AND (record.completed_at IS NULL OR record.finalized_at IS NOT NULL
+                             OR record.status IN (${Prisma.join(FINALIZED_SERVICE_RECORD_CASE_STATUSES)}))
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM admin_audit_event AS event
+                      WHERE event.branch_id = client.branch_id AND event.action = ${CLIENT_RECORD_COMPLETION_ACTION}
+                        AND event.target_type = 'client' AND event.target_id = client.id::text
+                  )
+                ORDER BY client.id LIMIT ${limit}
+            `);
+            for (const scope of clients) {
+                let completed: boolean;
+                try {
+                    completed = await this.prisma.$transaction(async (tx) => {
+                        await lockMessageAutomationBranch(tx, scope.branchId);
+                        await lockServiceRecordWriteSet(tx, scope);
+                        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { backfill: true });
+                    });
+                } catch (error) {
+                    if (isTransientPrismaConnectivityError(error)) throw error;
+                    this.logger.error({
+                        event: "service_record_completion_backfill_failed",
+                        branchId: scope.branchId,
+                        clientId: scope.clientId,
+                        errorName: error instanceof Error ? error.name : "unknown",
+                    });
+                    captureServiceRecordError(error, {
+                        operation: "auto-finalize",
+                        handled: true,
+                        clientId: scope.clientId,
+                        ...(error instanceof ConflictException ? { statusCode: error.getStatus() } : {}),
+                    });
+                    continue;
+                }
+                if (!completed) continue;
+                applied++;
+                await this.dispatchCompletionMessages(scope.branchId, scope.clientId);
+                if (applied === limit) return applied;
+            }
+            if (clients.length < limit) break;
+            // Advance past skipped candidates. Unlatched clients remain eligible on the next tick.
+            afterId = clients.at(-1)!.clientId;
+        }
+        return applied;
+    }
+
+    private canReconcileClientServiceStatus(db: DbClient): boolean {
+        // Narrow unit-test doubles may not implement the reconciliation delegates.
+        return typeof db.client?.findFirst === "function"
+            && typeof db.client?.updateMany === "function"
+            && typeof db.service_record_case.findMany === "function";
+    }
+
+    async markTerminated(clientId: number, tx?: Prisma.TransactionClient, branchId?: string): Promise<void> {
         const db = tx ?? this.prisma;
         await db.service_record_case.updateMany({
-            where: { clientId, status: { notIn: [...IMMUTABLE_FINALIZATION_STATUSES] } },
+            where: {
+                branchId,
+                clientId,
+                OR: [{ babyId: null }, { baby: { is: { active: true } } }],
+                status: { notIn: [...IMMUTABLE_FINALIZATION_STATUSES] },
+            },
             data: {
                 status: SERVICE_RECORD_CASE_STATUS.TERMINATED_REVIEW_REQUIRED,
                 version: { increment: 1 },
             },
         });
+    }
+
+    /**
+     * Moves the client's finalized cases to the period the client now has. Lifecycle sync leaves
+     * finalized cases alone, so a client date edit calls this after it. The status, the session
+     * count and the documents stay as they are; assignments follow their schedules and record
+     * links stay open until the new end date.
+     */
+    async syncFinalizedPeriods(clientId: number, tx: Prisma.TransactionClient, branchId: string): Promise<void> {
+        const client = await tx.client.findFirst({
+            where: { id: clientId, branchId },
+            select: { startDate: true, endDate: true },
+        });
+        if (!client?.startDate || !client.endDate) return;
+        const latched = await readClientRecordCompletionLatch(tx, { branchId, clientId });
+        const records = await tx.service_record_case.findMany({
+            where: { branchId, clientId, status: { in: [...DATE_EDITABLE_FINALIZED_STATUSES] } },
+            include: { assignments: { include: { schedule: { select: { startDate: true, endDate: true } } } } },
+            orderBy: { id: "asc" },
+        });
+        for (const record of records) {
+            const caseScope = { branchId, serviceRecordCaseId: record.id };
+            let assignmentChanged = false;
+            for (const assignment of record.assignments) {
+                const schedule = assignment.schedule;
+                if (!schedule || (isoDate(assignment.startDate) === isoDate(schedule.startDate)
+                    && isoDate(assignment.endDate) === isoDate(schedule.endDate))) continue;
+                await tx.service_record_assignment.update({
+                    where: { id: assignment.id, ...caseScope },
+                    data: { startDate: schedule.startDate, endDate: schedule.endDate },
+                });
+                assignmentChanged = true;
+            }
+            const periodChanged = isoDate(record.startDate) !== isoDate(client.startDate)
+                || isoDate(record.endDate) !== isoDate(client.endDate);
+            if (periodChanged || assignmentChanged) {
+                await tx.service_record_case.update({
+                    where: { id: record.id, branchId },
+                    data: {
+                        ...(periodChanged ? {
+                            startDate: client.startDate,
+                            endDate: client.endDate,
+                            finalizationDueAt: getServiceRecordFinalizationDueAt(client.endDate),
+                        } : {}),
+                        version: { increment: 1 },
+                    },
+                });
+            }
+            if (latched) continue;
+            const tokenExpiresAt = getServiceRecordTokenExpiresAt(client.endDate);
+            await tx.service_record_token.updateMany({
+                where: { ...caseScope, active: true, revokedAt: null, expiresAt: { lt: tokenExpiresAt } },
+                data: { expiresAt: tokenExpiresAt },
+            });
+            await setRecordBundleMemberExpiry(tx, {
+                branchId, clientId, caseId: record.id, expiresAt: { lt: tokenExpiresAt },
+            }, tokenExpiresAt);
+        }
     }
 
     private deriveBaseStatus(params: {
@@ -1953,7 +1889,9 @@ export class ServiceRecordLifecycleService {
         const scheduleIds = schedules.map((schedule) => schedule.id);
         const rows = await db.service_record_day.findMany({
             where: {
+                branchId,
                 scheduleId: { in: scheduleIds },
+                AND: [{ OR: [{ serviceRecordCaseId }, { serviceRecordCaseId: null }] }],
                 OR: [
                     { serviceRecordCaseId: null },
                     { caseSessionIndex: null },

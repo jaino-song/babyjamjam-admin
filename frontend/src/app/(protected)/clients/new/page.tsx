@@ -2,7 +2,6 @@
 import { formatBirthdayInput, isValidBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
 import {
-  isRealIsoDate,
   resolveFieldMessage,
   type FieldKind,
 } from "@babyjamjam/shared/utils/field-validation-message";
@@ -16,11 +15,14 @@ import {
 } from "@babyjamjam/shared";
 import { useCreateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { api } from "@/lib/api/client";
 import type { CreateClientDto, ServiceStatus } from "@/lib/client/types";
 import { SERVICE_STATUS_OPTIONS } from "@/lib/client/types";
 import { formatVoucherDurationLabel } from "@/lib/client/voucher-duration-label";
+import { getMissingManualCreateServiceDate } from "@/lib/clients/manual-create-service-dates";
 import { EmployeeAutocomplete } from "@/components/app/clients/EmployeeAutocomplete";
+import { ClientVoucherYearSelect } from "@/components/app/clients/ClientVoucherYearSelect";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { FormField } from "@/components/auth/form-field";
 import type { Employee } from "@/hooks/useEmployees";
@@ -102,6 +104,10 @@ const formatPrice = (price: number | string): string => {
   return num.toLocaleString("ko-KR");
 };
 
+type PriceField = "fullPrice" | "grant" | "actualPrice";
+type PriceValues = Record<PriceField, string>;
+const PRICE_FIELDS: readonly PriceField[] = ["fullPrice", "grant", "actualPrice"];
+
 const parsePrice = (value: string | null | undefined): string => {
   if (!value) return "";
   return value.replace(/,/g, "");
@@ -121,10 +127,15 @@ export default function NewClientPage() {
   const clearPrefillName = useClientDialogStore((s) => s.clearPrefillName);
 
   const store = useClientWizardStore();
-  const { currentStep, pricesManuallyEdited, voucherYear, setField, setCurrentStep, setPricesManuallyEdited, setVoucherYear, reset } = store;
+  const { currentStep, pricesManuallyEdited, voucherYear, setField, setCurrentStep, setPricesManuallyEdited, setManualPriceFields, setVoucherYear, reset } = store;
 
   const [error, setError] = useState<string | null>(null);
+  // Amounts staff typed themselves, kept in the store so a remount (and a cleared draft) recovers the same set.
+  const manualPriceFieldList = store.manualPriceFields;
+  const manualPriceFields: ReadonlySet<PriceField> = useMemo(() => new Set(manualPriceFieldList), [manualPriceFieldList]);
   const fields = useFieldInputStates<ClientInputField>();
+  // Next validates its own step without revealing the create-only date error.
+  const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isEmployeeDialogOpen, setIsEmployeeDialogOpen] = useState(false);
   const [employeeDialogTarget, setEmployeeDialogTarget] = useState<"primary" | "secondary" | null>(null);
   const [isCheckingPhoneDuplicate, setIsCheckingPhoneDuplicate] = useState(false);
@@ -152,26 +163,27 @@ export default function NewClientPage() {
     }
   }, [prefillName, clearPrefillName, setField]);
 
-  // Voucher year selection - defaults to the year the service belongs to (the
-  // form's service end date), then the current year when no end date is set.
-  // Either case falls back to the latest server-provided year when the year
-  // isn't in the list.
-  const { data: voucherYears = [] } = useVoucherYears();
+  // Keep the explicit year once staff choose it.
+  // Default lookups use the service start date, with the end date used when
+  // there is no valid start date. The available years determine which price
+  // table can be used. Before the list loads, the service year can already
+  // be used for the lookup.
+  const {
+    data: voucherYearsData,
+    isError: isVoucherYearsError,
+    isFetching: isVoucherYearsFetching,
+    refetch: refetchVoucherYears,
+  } = useVoucherYears();
+  const voucherYears = useMemo(() => voucherYearsData ?? [], [voucherYearsData]);
   const resolvedVoucherYear = useMemo(() => {
     if (voucherYear !== null) return voucherYear;
-    const endDateYear = isRealIsoDate(store.endDate) ? Number.parseInt(store.endDate.slice(0, 4), 10) : NaN;
-    if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
-      return endDateYear;
-    }
-    const currentYear = new Date().getFullYear();
-    if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
-    return Math.max(...voucherYears);
-  }, [voucherYear, voucherYears, store.endDate]);
 
-  const voucherYearOptions = useMemo(
-    () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
-    [voucherYears]
-  );
+    return resolveVoucherLookupYear({
+      startDate: store.startDate,
+      endDate: store.endDate,
+      availableYears: voucherYears,
+    });
+  }, [voucherYear, store.startDate, store.endDate, voucherYears]);
 
   const voucherPriceQuery = useVoucherPriceInfos(store.type || "", resolvedVoucherYear);
   const {
@@ -187,9 +199,9 @@ export default function NewClientPage() {
     isPaused: isOutOfPocketPriceQueryPaused,
     isError: isOutOfPocketPriceQueryError,
   } = outOfPocketPriceQuery;
-  // A price that is still loading or paused (offline) is unknown, exactly like
-  // a failed one: the inputs stay locked instead of reading as "no price".
-  // A disabled voucher query (no type selected) is neither, and stays as it was.
+  // A price that is still loading or paused (offline) without cached rows is unknown.
+  // The inputs stay locked instead of reading as "no price". A disabled voucher
+  // query (no type selected) is neither, and stays as it was.
   const isPriceLoading = isVoucherPriceQueryLoading
     || (isVoucherPriceQueryPaused && voucherPriceInfos === undefined);
   const isOutOfPocketPriceLoading = isOutOfPocketPriceQueryLoading
@@ -201,20 +213,46 @@ export default function NewClientPage() {
   // A failed refetch behind data that did load: keep the data, say it may be out of date.
   const isActivePriceStale = activePriceQuery.isError && activePriceQuery.data !== undefined;
 
+  // The service step says a failed lookup left the amounts empty; "등록" is pressed on the last step,
+  // so the start date field there says it too.
+  const showsPriceLoadFailure = Boolean(store.voucherClient && store.type && !pricesManuallyEdited
+    && isVoucherPriceQueryError && !voucherPriceInfos?.length);
+
   const availableDurations = useMemo(() => {
     if (!voucherPriceInfos) return [];
     const durations = [...new Set(voucherPriceInfos.map((i) => Number(i.duration)))];
     return durations.sort((a, b) => a - b);
   }, [voucherPriceInfos]);
 
-  const selectedPriceInfo = useMemo(() => {
-    if (!store.voucherClient) {
-      return findOutOfPocketPriceInfo(outOfPocketPriceInfos, store.duration);
+  const voucherPriceRow = voucherPriceInfos?.find((info) => Number(info.duration) === store.duration);
+  const outOfPocketPriceRow = store.voucherClient ? null : findOutOfPocketPriceInfo(outOfPocketPriceInfos, store.duration);
+  const isVoucherPricing = Boolean(store.voucherClient && store.type && store.duration);
+  const isVoucherAutoFillActive = isVoucherPricing && !pricesManuallyEdited;
+  // A year derived from the dates is provisional until the years list has loaded:
+  // while it is pending or failed, the automatic price may belong to the wrong year.
+  const isVoucherYearUnconfirmed = voucherYear === null && voucherYearsData === undefined;
+  const isVoucherPriceBlockingSave = isVoucherAutoFillActive && (isPriceLoading || isVoucherYearUnconfirmed);
+  // Amounts the current year's price row still fills: every amount until staff type one,
+  // afterwards only the amounts they did not type.
+  const isAutoPriceField = (field: PriceField) => isVoucherPricing && !manualPriceFields.has(field);
+  const isAutoPricePending = (field: PriceField) => isAutoPriceField(field) && (isPriceLoading || isVoucherYearUnconfirmed);
+  // Registration waits for the year to be known and for any amount that is still
+  // automatic to arrive, so a partly edited form never submits the wrong year's amounts.
+  const isRegistrationBlocked = Boolean(store.voucherClient && isVoucherYearUnconfirmed)
+    || (isPriceLoading && PRICE_FIELDS.some(isAutoPriceField));
+  const voucherRowPrices = useMemo(() => isVoucherPricing && !isPriceLoading ? {
+    fullPrice: parsePrice(voucherPriceRow?.fullPrice),
+    grant: parsePrice(voucherPriceRow?.grant),
+    actualPrice: parsePrice(voucherPriceRow?.actualPrice),
+  } : null, [isPriceLoading, isVoucherPricing, voucherPriceRow]);
+  const automaticVoucherPrices = isVoucherAutoFillActive ? voucherRowPrices : null;
+  const prices: PriceValues = store.voucherClient && pricesManuallyEdited
+    ? {
+      fullPrice: manualPriceFields.has("fullPrice") ? store.fullPrice : voucherRowPrices?.fullPrice ?? "",
+      grant: manualPriceFields.has("grant") ? store.grant : voucherRowPrices?.grant ?? "",
+      actualPrice: manualPriceFields.has("actualPrice") ? store.actualPrice : voucherRowPrices?.actualPrice ?? "",
     }
-    if (!voucherPriceInfos || !store.duration) return null;
-    return voucherPriceInfos.find((i) => Number(i.duration) === store.duration);
-  }, [outOfPocketPriceInfos, store.duration, store.voucherClient, voucherPriceInfos]);
-
+    : automaticVoucherPrices ?? store;
   const durationOptions = useMemo(() => {
     if (!store.voucherClient) {
       return (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
@@ -232,19 +270,24 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? !store.type || !store.duration || isPriceLoading || isVoucherPriceError
     : !store.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  const isActivePriceLoading = store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading;
+  // Locked or not, the full price shows what a save will send, except while that is still unknown.
+  const isFullPriceMasked = isActivePriceLoading || (pricesManuallyEdited && isAutoPricePending("fullPrice"));
+  const isGrantMasked = isVoucherPriceBlockingSave || (pricesManuallyEdited && isAutoPricePending("grant"));
+  const isActualPriceMasked = isVoucherPriceBlockingSave || (pricesManuallyEdited && isAutoPricePending("actualPrice"));
 
   useEffect(() => {
-    if (selectedPriceInfo && !pricesManuallyEdited) {
-      setField("fullPrice", parsePrice(selectedPriceInfo.fullPrice));
-      if (store.voucherClient && "grant" in selectedPriceInfo && "actualPrice" in selectedPriceInfo) {
-        setField("grant", parsePrice(selectedPriceInfo.grant));
-        setField("actualPrice", parsePrice(selectedPriceInfo.actualPrice));
-      } else {
-        setField("grant", "0");
-        setField("actualPrice", parsePrice(selectedPriceInfo.fullPrice));
-      }
+    if (automaticVoucherPrices) {
+      setField("fullPrice", automaticVoucherPrices.fullPrice);
+      setField("grant", automaticVoucherPrices.grant);
+      setField("actualPrice", automaticVoucherPrices.actualPrice);
+    } else if (outOfPocketPriceRow && !pricesManuallyEdited) {
+      const fullPrice = parsePrice(outOfPocketPriceRow.fullPrice);
+      setField("fullPrice", fullPrice);
+      setField("grant", "0");
+      setField("actualPrice", fullPrice);
     }
-  }, [selectedPriceInfo, pricesManuallyEdited, setField, store.voucherClient]);
+  }, [automaticVoucherPrices, outOfPocketPriceRow, pricesManuallyEdited, setField]);
 
   useEffect(() => {
     if (phoneDigits.length !== 11) {
@@ -346,7 +389,25 @@ export default function NewClientPage() {
     }
   };
 
-  const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+  const handleDurationChange = (value: string) => {
+    setField("duration", value ? Number(value) : null);
+    setPricesManuallyEdited(false);
+    setManualPriceFields([]);
+    // Emptying the duration leaves no table row, so no amount is left behind.
+    if (!value) {
+      setField("fullPrice", "");
+      setField("grant", "");
+      setField("actualPrice", "");
+    }
+  };
+
+  const handlePriceChange = (field: PriceField, value: string) => {
+    if (!pricesManuallyEdited && store.voucherClient) {
+      // The other amounts were only provisional prices of the current year: they must
+      // not become manual drafts, and they refresh from the confirmed year instead.
+      PRICE_FIELDS.filter((other) => other !== field).forEach((other) => setField(other, ""));
+    }
+    setManualPriceFields(Array.from(new Set([...store.manualPriceFields, field])));
     setPricesManuallyEdited(true);
     setField(field, value);
     setError(null);
@@ -354,6 +415,7 @@ export default function NewClientPage() {
 
   const handleVoucherClientChange = (voucherClient: boolean) => {
     setPricesManuallyEdited(false);
+    setManualPriceFields([]);
     setField("voucherClient", voucherClient);
     setField("type", "");
     setField("duration", null);
@@ -363,6 +425,7 @@ export default function NewClientPage() {
   };
 
   const inputValueOf = (field: ClientInputField): string => store[field];
+  const missingServiceDate = getMissingManualCreateServiceDate(store);
 
   const handleInputChange = (field: ClientInputField, value: string) => {
     fields.onChange(field, inputValueOf(field), value);
@@ -395,6 +458,10 @@ export default function NewClientPage() {
     );
     if (formatMessage) return formatMessage;
 
+    if ((settled || hasAttemptedSubmit) && field === missingServiceDate) {
+      return { tone: "error", text: t(locale, "clients.form.error-service-dates-required") };
+    }
+
     if (field === "birthday" && value.length === 10 && !isValidBirthdayIsoDate(value)) {
       return { tone: "error", text: t(locale, "form.validation.birthday-future") };
     }
@@ -408,6 +475,10 @@ export default function NewClientPage() {
     message: resolveInputMessage(field),
     ...fields.focusProps(field, inputValueOf(field)),
   });
+
+  // Shown only while the date has no message of its own, and apart from the input's validation.
+  const priceLoadNoticeId = `${clientInputElementId("startDate")}-price-notice`;
+  const showsPriceLoadNotice = showsPriceLoadFailure && !resolveInputMessage("startDate");
 
   const validateStep = (step: number): boolean => {
     fields.setSubmitted(true);
@@ -450,6 +521,8 @@ export default function NewClientPage() {
   };
 
   const handleComplete = async () => {
+    if (isRegistrationBlocked) return;
+    setHasAttemptedSubmit(true);
     if (!validateStep(currentStep)) return;
     setError(null);
 
@@ -465,9 +538,9 @@ export default function NewClientPage() {
         secondaryEmployeeId: store.secondaryEmployeeId,
         type: store.voucherClient ? store.type || null : null,
         duration: store.duration || null,
-        fullPrice: store.fullPrice || null,
-        grant: store.voucherClient ? store.grant || null : "0",
-        actualPrice: store.voucherClient ? store.actualPrice || null : store.fullPrice || null,
+        fullPrice: prices.fullPrice || null,
+        grant: store.voucherClient ? prices.grant || null : "0",
+        actualPrice: store.voucherClient ? prices.actualPrice || null : prices.fullPrice || null,
         startDate: store.startDate || null,
         endDate: store.endDate || null,
         careCenter: store.careCenter,
@@ -480,6 +553,7 @@ export default function NewClientPage() {
         applyMessageAutomation: store.applyMessageAutomation, smsAutomationEnabled: store.applyMessageAutomation,
       };
       const newClient = await createClient.mutateAsync(dto);
+      setHasAttemptedSubmit(false);
       reset();
       beginNavigation();
       router.push(`/clients?id=${newClient.id}`);
@@ -600,12 +674,17 @@ export default function NewClientPage() {
               htmlFor="clients-new-voucher-year"
               label={t(locale, "clients.form.voucher-year")}
             >
-              <FormNativeSelect
+              <ClientVoucherYearSelect
                 id="clients-new-voucher-year"
+                data-component="desktop_clients-new_service_step_grid_year-field_select-field"
                 className={SELECT_CLS}
-                value={resolvedVoucherYear.toString()}
+                years={voucherYearsData}
+                isError={isVoucherYearsError}
+                isRetrying={isVoucherYearsFetching}
+                onRetry={() => void refetchVoucherYears()}
+                resolvedYear={resolvedVoucherYear}
+                confirmedYear={voucherYear}
                 onValueChange={handleVoucherYearChange}
-                options={voucherYearOptions}
               />
             </AppFormField>}
             {store.voucherClient && <AppFormField
@@ -648,10 +727,7 @@ export default function NewClientPage() {
                   id="clients-new-duration"
                   className={cn(SELECT_CLS, isDurationSelectLocked && "opacity-50")}
                   value={store.duration?.toString() || ""}
-                  onValueChange={(value) => {
-                    setField("duration", value ? Number(value) : null);
-                    setPricesManuallyEdited(false);
-                  }}
+                  onValueChange={handleDurationChange}
                   disabled={isDurationSelectLocked}
                   aria-describedby={isActivePriceFailed ? "clients-new-duration-message" : undefined}
                   options={[
@@ -659,7 +735,7 @@ export default function NewClientPage() {
                     ...durationOptions,
                   ]}
                 />
-                {(store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
+                {isActivePriceLoading && (
                   <div data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading" className="absolute right-10 top-1/2 -translate-y-1/2">
                     <LoadingState inline size="sm" label="요금 정보를 불러오는 중" data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading_duration-spinner" />
                   </div>
@@ -712,7 +788,7 @@ export default function NewClientPage() {
           <div data-component="desktop_clients-new_service_step_pricing-section">
             <div data-component="desktop_clients-new_service_step_pricing-section_pricing-header" className="flex items-center gap-2 mb-3">
               <span className={LABEL_CLS}>{t(locale, "clients.form.section-pricing")}</span>
-              {selectedPriceInfo && !pricesManuallyEdited && (
+              {(store.voucherClient ? voucherPriceRow : outOfPocketPriceRow) && !pricesManuallyEdited && (
                 <span className="text-[0.65rem] font-bold text-v3-primary bg-v3-primary-light px-2 py-0.5 rounded-full">
                   자동입력
                 </span>
@@ -727,7 +803,7 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_full-price-field_full-price-input-wrap"
                   id="clients-new-full-price"
-                  value={arePriceInputsLocked ? "" : formatPrice(store.fullPrice)}
+                  value={isFullPriceMasked ? "" : formatPrice(prices.fullPrice)}
                   onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                   disabled={arePriceInputsLocked}
                   className={INPUT_CLS}
@@ -743,8 +819,9 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_grant-field_grant-input-wrap"
                   id="clients-new-grant"
-                  value={formatPrice(store.grant)}
+                  value={isGrantMasked ? "" : formatPrice(prices.grant)}
                   onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
+                  disabled={isGrantMasked}
                   className={INPUT_CLS}
                   placeholder="0"
                   suffix="원"
@@ -758,8 +835,9 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_actual-price-field_actual-price-input-wrap"
                   id="clients-new-actual-price"
-                  value={formatPrice(store.actualPrice)}
+                  value={isActualPriceMasked ? "" : formatPrice(prices.actualPrice)}
                   onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
+                  disabled={isActualPriceMasked}
                   className={INPUT_CLS}
                   placeholder="0"
                   suffix="원"
@@ -827,10 +905,10 @@ export default function NewClientPage() {
               {store.duration}일
             </span>
           )}
-          {store.actualPrice && (
+          {prices.actualPrice && (
             <span className={COMPLETED_PILL}>
               <Check className="w-4 h-4 text-v3-green" strokeWidth={2} />
-              {formatPrice(store.actualPrice)}원
+              {formatPrice(prices.actualPrice)}원
             </span>
           )}
         </div>
@@ -851,7 +929,7 @@ export default function NewClientPage() {
                 className={SELECT_CLS}
                 value={store.serviceStatus}
                 onValueChange={(value) => setField("serviceStatus", value as ServiceStatus)}
-                options={SERVICE_STATUS_OPTIONS}
+                options={SERVICE_STATUS_OPTIONS.filter(({ value }) => value !== "terminated")}
               />
             </AppFormField>
             <div data-component="desktop_clients-new_contract_step_grid_spacer" />
@@ -864,6 +942,16 @@ export default function NewClientPage() {
                 inputMode="numeric"
                 placeholder="2026-12-01"
                 maxLength={10}
+                labelTrailing={showsPriceLoadNotice ? (
+                  <FieldMessageText
+                    id={priceLoadNoticeId}
+                    tone="error"
+                    data-component="desktop_clients-new_contract_step_grid_start-date-field_message"
+                  >
+                    {t(locale, "price-info-msg.load-failed")}
+                  </FieldMessageText>
+                ) : undefined}
+                aria-describedby={showsPriceLoadNotice ? priceLoadNoticeId : undefined}
                 {...getInputFieldProps("startDate")}
               />
             </div>
@@ -916,13 +1004,15 @@ export default function NewClientPage() {
               completeLabel="등록"
               isSubmitting={isSubmitting}
               isNextDisabled={
-                currentStep === 0 &&
-                phoneDigits.length === 11 &&
-                (
-                  isCheckingPhoneDuplicate ||
-                  hasPhoneDuplicateCheckFailed ||
-                  isPhoneDuplicate ||
-                  lastCheckedPhoneDigits !== phoneDigits
+                (currentStep === steps.length - 1 && isRegistrationBlocked) || (
+                  currentStep === 0 &&
+                  phoneDigits.length === 11 &&
+                  (
+                    isCheckingPhoneDuplicate ||
+                    hasPhoneDuplicateCheckFailed ||
+                    isPhoneDuplicate ||
+                    lastCheckedPhoneDigits !== phoneDigits
+                  )
                 )
               }
             />

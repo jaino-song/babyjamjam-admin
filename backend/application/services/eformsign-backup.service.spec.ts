@@ -6,7 +6,7 @@ import { EformsignBackupService } from "./eformsign-backup.service";
 const date = new Date("2026-11-07T00:00:00.000Z");
 const file = { id: "file", fileType: "document", sha256: "a".repeat(64), byteSize: 3, sourceUpdatedDate: date };
 const document = (patch: Partial<BackupDocumentRow> = {}): BackupDocumentRow => ({
-    id: 7, documentId: "doc", documentKind: null, documentName: null, statusType: "003", detailPayload: null, customerName: null, createdDate: date,
+    id: 7, documentId: "doc", documentKind: null, documentName: null, statusType: "003", stepType: "01", detailPayload: null, customerName: null, createdDate: date,
     syncStatus: "ready", detailSourceUpdatedDate: date,
     serviceRecordCase: null, employeeSchedule: null, client: null,
     serviceRecordSnapshotChunk: null, files: [file], ...patch,
@@ -113,7 +113,18 @@ describe("EformsignBackupService", () => {
         expect(repository.createRun.mock.calls[0]?.[0]).toMatchObject({ startedAt: date, finishedAt: date, failures: failures.slice(0, 200) });
     });
     const storedFile = (): BackupFileRow => ({ content: Buffer.from([0, 1, 255]), sha256: file.sha256, sourceUpdatedDate: date,
-        eformsignDoc: { statusType: "003", permanentPurgeRequestedAt: null, syncStatus: "ready", detailSourceUpdatedDate: date } });
+        eformsignDoc: { statusType: "003", stepType: "01", permanentPurgeRequestedAt: null, syncStatus: "ready", detailSourceUpdatedDate: date } });
+    it("treats a temp save at the reviewer step (001/06) as the review stage", async () => {
+        repository.listDocuments.mockResolvedValue([
+            document({ id: 1, statusType: "001", stepType: "06", syncStatus: "partial" }),
+            document({ id: 2, statusType: "001", stepType: "00", syncStatus: "partial" }),
+        ]);
+        const { items } = await service.listDocuments(undefined, 10);
+        expect(items.map((item) => item.files.length)).toEqual([1, 0]);
+        const stored = storedFile();
+        repository.findFile.mockResolvedValue({ ...stored, eformsignDoc: { ...stored.eformsignDoc, statusType: "001", stepType: "06" } });
+        await expect(service.getFile("file")).resolves.toMatchObject({ sha256: file.sha256 });
+    });
     it("returns exact file bytes", async () => {
         repository.findFile.mockResolvedValue(storedFile());
         expect(await service.getFile("file")).toEqual({ buffer: Buffer.from([0, 1, 255]), sha256: file.sha256 });

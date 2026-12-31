@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 
+import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 
 import ContractsPage from "./page";
@@ -21,7 +22,7 @@ jest.mock("@/hooks/useInfiniteContracts", () => ({
 jest.mock("@/hooks/useEformsignAuth", () => ({
   useEformsignAuth: () => ({ isAuthenticated: true, isLoading: false }),
 }));
-jest.mock("@/hooks/useEformsignDocumentEvents", () => ({ useEformsignDocumentEvents: () => undefined }));
+jest.mock("@/hooks/useEformsignDocumentEvents", () => ({ useEformsignDocumentEvents: jest.fn() }));
 jest.mock("@/hooks/useEformsignDocuments", () => ({
   eformsignQueryKeys: { documents: () => ["eformsign-documents"] },
   useDeleteEformsignDocument: () => ({ isPending: false, mutateAsync: jest.fn() }),
@@ -43,6 +44,7 @@ jest.mock("@/hooks/useListInfiniteScroll", () => ({
 jest.mock("@/hooks/useBusinessDayCalendar", () => ({
   useBusinessDayCalendar: () => ({ calendar: jest.requireActual("@/lib/date/business-days").KR_BUILTIN_CALENDAR }),
 }));
+jest.mock("@/hooks/useGetAuthUser", () => ({ useGetAuthUser: () => ({ data: null }) }));
 jest.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: jest.fn() }) }));
 jest.mock("@/hooks/useVoucherData", () => ({ useAllVoucherPriceInfos: () => ({ data: [] }) }));
 jest.mock("@/hooks/useContractClientRegistration", () => ({
@@ -174,6 +176,71 @@ async function flushQueryNotifications() {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
+
+it("replaces an in-flight first status count read when the document stream catches up", async () => {
+  let resolveFirstRead: ((value: { documents: typeof SIGNALS }) => void) | undefined;
+  mockUseInfiniteContracts.mockReturnValue(listState(SUCCESS_ROWS()));
+  mockStatusCounts.mockImplementationOnce(() => new Promise((resolve) => { resolveFirstRead = resolve; }));
+  mountPage();
+  await flushQueryNotifications();
+  expect(mockStatusCounts).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    jest.mocked(useEformsignDocumentEvents).mock.lastCall?.[0].onDocsChanged({});
+  });
+  expect(mockStatusCounts).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveFirstRead?.({ documents: [] });
+  });
+  expect(queryClient.getQueryData(COUNTS_KEY)).toEqual({ documents: SIGNALS });
+});
+
+it("keeps cached data invalidated when an older inactive document read resolves", async () => {
+  const queryKey = ["eformsign-documents", "all"];
+  const cached = { documents: ROWS };
+  let resolveOldRead: (value: typeof cached) => void = () => undefined;
+  const oldRead = new Promise<typeof cached>((resolve) => { resolveOldRead = resolve; });
+  queryClient.setQueryData(queryKey, cached);
+  const queryFn = jest.fn(() => oldRead);
+  const pending = queryClient.fetchQuery({ queryKey, queryFn }).catch(() => undefined);
+  expect(queryFn).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+
+  mockUseInfiniteContracts.mockReturnValue(listState(SUCCESS_ROWS()));
+  mountPage();
+
+  await act(async () => {
+    jest.mocked(useEformsignDocumentEvents).mock.lastCall?.[0].onDocsChanged({});
+    resolveOldRead({ documents: [] });
+    await pending;
+  });
+
+  expect(queryClient.getQueryData(queryKey)).toEqual(cached);
+  expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  expect(queryFn).toHaveBeenCalledTimes(1);
+});
+
+it("refreshes an active document detail once for a matching stream event", async () => {
+  const queryKey = ["eformsign-document-detail", ROWS[0].id];
+  const queryFn = jest.fn().mockResolvedValue(ROWS[0]);
+  queryClient.setQueryData(queryKey, ROWS[0]);
+  const observer = new QueryObserver(queryClient, { queryKey, queryFn, staleTime: Infinity });
+  const unsubscribe = observer.subscribe(() => undefined);
+
+  try {
+    mockUseInfiniteContracts.mockReturnValue(listState(SUCCESS_ROWS()));
+    mountPage();
+
+    await act(async () => {
+      jest.mocked(useEformsignDocumentEvents).mock.lastCall?.[0].onDocsChanged({ documentId: ROWS[0].id });
+    });
+
+    expect(queryFn).toHaveBeenCalledTimes(1);
+  } finally {
+    unsubscribe();
+  }
+});
 
 async function mountWithCounts(
   list: Record<string, unknown>,

@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { render } from "@/test-utils/render-client-form";
 
 import { api } from "@/lib/api/client";
 
@@ -51,6 +52,7 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 jest.mock("@/lib/api/client", () => ({
   api: {
     get: jest.fn(),
+    post: jest.fn(),
   },
 }));
 
@@ -90,7 +92,7 @@ describe("client duration confirmation", () => {
   it("cancels without saving and confirms the original 15 sessions and 14-weekday dates", async () => {
     const onClose = await openCreate();
     const modal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
-    expect(within(modal).getByText("평일 기준으로 서비스 기간이 맞지 않습니다. 그래도 저장할까요?", { selector: "p:not(.sr-only)" })).toBeVisible();
+    expect(within(modal).getByText("서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?", { selector: "p:not(.sr-only)" })).toBeVisible();
     expect(mockCreateClient).not.toHaveBeenCalled();
     fireEvent.click(within(modal).getByRole("button", { name: "취소" }));
     expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
@@ -134,6 +136,7 @@ describe("client duration confirmation", () => {
   });
 
   it("requires confirmation in the edit panel too and prevents duplicate confirmed submissions", async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { kind: "NONE" } });
     let finish!: (value: { id: number }) => void;
     mockUpdateClient.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const client: Client = {

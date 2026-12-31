@@ -142,12 +142,11 @@ describe("eformsign contract authority primitives (SQL mock, no concurrency proo
             humanIntentId: null, claimUserId: U, claimExpiresAt: expires, claimEpoch: 43n });
         expect(h.trace[0]!.values).toEqual(expect.arrayContaining([id, J, null, U, expires, 43n])); expect(h.trace[0]!.text).not.toContain(id);
     });
-    it.each(["branchId", "clientId", "generation", "creationJobId", "fingerprint", "priorDocumentId", "unknownKey"])("T13 rejects runtime patch key %s before queries", async key => {
+    const rejectedPatchKeys = ["branchId", "clientId", "generation", "creationJobId", "fingerprint", "priorDocumentId", "unknownKey"] as const;
+    type RejectedPatchKey = Exclude<(typeof rejectedPatchKeys)[number], keyof AuthorityPatch>;
+
+    it.each(rejectedPatchKeys satisfies readonly RejectedPatchKey[])("T13 rejects runtime patch key %s before queries", async key => {
         const h = harness(); await expect(compareAndSetAuthority(h.tx, expected, { [key]: B } as AuthorityPatch)).rejects.toThrow(); expect(h.trace).toHaveLength(0);
-    });
-    it("T13 excludes scope and immutable keys from the patch type", () => {
-        type Forbidden = Extract<keyof AuthorityPatch, "branchId" | "clientId" | "generation" | "creationJobId" | "fingerprint" | "priorDocumentId" | "unknownKey">;
-        const noForbiddenKeys: [Forbidden] extends [never] ? true : false = true; expect(noForbiddenKeys).toBe(true);
     });
     it("T14 inserts reserved authority after validating durable job and preserves the prior pointer", async () => {
         const h = harness([client], [], [job], [authority()]);

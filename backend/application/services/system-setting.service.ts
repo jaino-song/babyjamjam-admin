@@ -28,7 +28,11 @@ import {
 } from "domain/constants/message-settings-policy";
 
 import { validateMessageAutomationPolicy, evaluateMessageQuietHours, evaluateHeldMessageQuietHours, parseMessageQuietHold } from "domain/message-policy-evaluator";
-import { MESSAGE_TRIGGER_TEMPLATE_CATALOG } from "domain/constants/message-trigger-catalog";
+import { isCaregiverTriggerTemplate, MESSAGE_TRIGGER_TEMPLATE_CATALOG, MessageTriggerRecipientType } from "domain/constants/message-trigger-catalog";
+import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
+import { isReservedAutomationJob } from "domain/constants/agent-automation-storage";
+import { RECEIPT_RECOVERY_PREFIX } from "domain/constants/receipt-job-recovery";
+import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
 import { isRuleActiveForBranch } from "domain/utils/message-trigger-rule-activation";
 import { IMessageTriggerRuleRepository, MESSAGE_TRIGGER_RULE_REPOSITORY } from "domain/repositories/message-trigger-rule.repository.interface";
 import { IMessageTriggerJobRepository, MESSAGE_TRIGGER_JOB_REPOSITORY } from "domain/repositories/message-trigger-job.repository.interface";
@@ -301,13 +305,31 @@ export class SystemSettingService {
         try {
             const population = await this.policyJobs.findPolicyPreviewCandidates(branchId, transaction);
             const held = population.length ? await this.policyJobs.findQuietHeldJobs(branchId, transaction) : [];
-            const candidates = await this.policyLogs.resolvePolicyRecipientGroups(branchId,
-                held.map(({ job, hold }) => ({ dueAt: hold.releaseAt, recipientGroups: [], recipientPhone: job.recipientPhone, quietHold: hold })), transaction);
+            // Match the dispatcher's ordinary client-recipient refresh scope. Only
+            // policy classification uses the fresh number, not the held job or draft.
+            const clientIds = held.map(({ job }) => job.branchId === branchId
+                && job.recipientType === MessageTriggerRecipientType.CLIENT && job.employeeScheduleId === null
+                && !isCaregiverTriggerTemplate(job.templateKey) && !isManualMessageTriggerJob(job)
+                && !isReservedAutomationJob(job) && !job.payload.agentAutomationSeal
+                && job.ruleId !== SERVICE_RECORD_LINK_RULE_ID && !job.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX)
+                ? job.clientId : null);
+            const distinctClientIds = [...new Set(clientIds.filter((id) => id !== null))];
+            const clients = distinctClientIds.length ? await transaction.client.findMany({
+                where: { id: { in: distinctClientIds }, branchId, deletedAt: null },
+                select: { id: true, phone: true },
+            }) : [];
+            const clientsById = new Map(clients.map((client) => [client.id, client]));
+            const inputs = held.map(({ job, hold }, index) => {
+                const clientId = clientIds[index];
+                const client = clientId == null ? undefined : clientsById.get(clientId);
+                return { dueAt: hold.releaseAt, recipientGroups: [], recipientPhone: client ? client.phone : job.recipientPhone, quietHold: hold };
+            });
+            const candidates = await this.policyLogs.resolvePolicyRecipientGroups(branchId, inputs, transaction);
             const now = new Date(Date.now());
             for (let index = 0; index < held.length; index++) {
                 const item = held[index]!;
                 const candidate = candidates[index];
-                if (!candidate || candidate.recipientPhone !== item.job.recipientPhone) throw new ServiceUnavailableException("Held recipient state is unavailable");
+                if (!candidate || candidate.recipientPhone !== inputs[index]!.recipientPhone) throw new ServiceUnavailableException("Held recipient state is unavailable");
                 const decision = evaluateHeldMessageQuietHours(effective.configuration.quietHours, candidate.recipientGroups, now, item.hold.releaseAt);
                 if (decision.action !== "ALLOW") await this.policyJobs.transitionQuietHold(item.job, item.logId,
                     item.acceptanceKey, item.fingerprint, decision, this.policyVersion(entity.value), transaction);

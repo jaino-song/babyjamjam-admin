@@ -1,7 +1,15 @@
 "use client";
 
-
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ServiceRecordHouseholdResetResult } from "@babyjamjam/shared/utils";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type MouseEvent,
+} from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebounce } from "use-debounce";
@@ -38,14 +46,14 @@ import {
 } from "@/features/clients/hooks/use-clients";
 import { useSendClientReceipt } from "@/features/clients/hooks/use-send-client-receipt";
 import { SendClientReceiptDialog } from "@/components/app/clients/SendClientReceiptDialog";
-import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { useResetServiceRecordHousehold } from "@/features/service-records/hooks/use-service-records";
 import { useToast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import { canEditServiceRecordSchedule, type ClientListTab } from "@/features/clients/types";
 import {
     getClientBadgeAvatarClassName,
+    getClientAvatarBadge,
     getClientBadges,
-    getPrimaryClientBadge,
     prioritizeClientBadges,
 } from "@/lib/client/badges";
 import {
@@ -59,18 +67,18 @@ import { ServiceRecordMissingStatMini } from "@/components/app/clients/ServiceRe
 import { ClientDetailPanel, type ClientDetailTabKey } from "@/components/app/clients/ClientDetailPanel";
 import { getClientDisplayLabel } from "@/components/app/clients/client-display";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
 import { NotificationOneButtonModal } from "@/components/app/ui/NotificationOneButtonModal";
 import { ClientDetailModal } from "@/components/app/clients/ClientDetailModal";
-import { ServiceRecordLinkResetResultModal } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
+import { ServiceRecordLinkResetResultModal, ServiceRecordLinkResetScope } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
 import { ServiceRecordScheduleDialog } from "@/components/app/service-record/ServiceRecordScheduleDialog";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
 import { t } from "@/lib/i18n/translations";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -80,7 +88,7 @@ import {
     ListPanel,
     DetailPanel,
     InfoCard,
-    StatusBadge,
+    ClientListStatus,
     AnimatedSlotList,
     AnimatedSlotListItemContent,
     HeaderActionButton,
@@ -99,6 +107,7 @@ const FILTER_CHIPS: Array<{ label: string; value: ClientListTab }> = [
     { label: "대기", value: "waiting" },
     { label: "교체 요청", value: "replacement_requested" },
     { label: "진행중", value: "active" },
+    { label: "기록 미완료", value: "record_incomplete" },
     { label: "완료", value: "completed" },
     { label: "중단", value: "terminated" },
 ];
@@ -109,6 +118,11 @@ const CLIENT_SECTIONS = [
 ] as const;
 
 type ClientSectionId = (typeof CLIENT_SECTIONS)[number]["id"];
+
+interface ClientCreateEntry {
+    action: HTMLButtonElement;
+    scrollPositions: Array<{ element: HTMLElement; top: number; left: number }>;
+}
 
 type PendingCreateDiscardAction =
     | { type: "filter"; filter: ClientListTab }
@@ -273,11 +287,14 @@ export default function ClientsPage() {
     const [urlSelectionSuppressed, setUrlSelectionSuppressed] = useState(false);
     const [formDialogOpen, setFormDialogOpen] = useState(false);
     const [editingClient, setEditingClient] = useState<Client | null>(null);
+    const pendingEditReadRef = useRef<object | null>(null);
     const [maternityContractClient, setMaternityContractClient] = useState<Client | null>(null);
     const [deleteTargetClientId, setDeleteTargetClientId] = useState<number | null>(null);
     const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(null);
-    const [resetLinkTargetClientId, setResetLinkTargetClientId] = useState<number | null>(null);
-    const [resetServiceRecordUrl, setResetServiceRecordUrl] = useState<string | null>(null);
+    const [resetLinkTarget, setResetLinkTarget] = useState<{ clientId: number; branchId: string | null } | null>(null);
+    const [resetLinkResult, setResetLinkResult] = useState<(ServiceRecordHouseholdResetResult & { branchId: string | null }) | null>(null);
+    const resetLinkInFlight = useRef(false);
+    const { reset: resetHousehold, review, discard } = useResetServiceRecordHousehold(resetLinkTarget?.branchId === activeBranchId ? resetLinkTarget.clientId : null);
     const [isResettingLink, setIsResettingLink] = useState(false);
     const [serviceRecordScheduleClient, setServiceRecordScheduleClient] = useState<Client | null>(null);
     const { toast } = useToast();
@@ -286,7 +303,7 @@ export default function ClientsPage() {
     const [activeFilter, setActiveFilter] = useState<ClientListTab>("all");
     const [activeSection, setActiveSection] = useState<ClientSectionId>("list");
     const [clientFormActiveStep, setClientFormActiveStep] = useState(0);
-    const [tabRequest, setTabRequest] = useState<{ clientId: number; tab: ClientDetailTabKey; nonce: number } | null>(null);
+    const [tabRequest, setTabRequest] = useState<{ clientId: number; tab: ClientDetailTabKey; nonce: number; caseId?: string } | null>(null);
     const tabRequestNonce = useRef(0);
     const [detailModalOpen, setDetailModalOpen] = useState(false);
     const [previousClientIdParam, setPreviousClientIdParam] = useState(clientIdParam);
@@ -313,6 +330,10 @@ export default function ClientsPage() {
     const deleteClient = useDeleteClient();
     const previousBranchIdRef = useRef<string | null | undefined>(undefined);
     const createdClientSelectionRef = useRef<Client | null>(null);
+    const clientDetailRef = useRef<HTMLDivElement>(null);
+    const createEntryRef = useRef<ClientCreateEntry | null>(null);
+    const restoreCreateEntryRef = useRef<ClientCreateEntry | null>(null);
+    const discardCloseFocusRef = useRef<HTMLButtonElement | null>(null);
 
     const effectiveClientIdParam = urlSelectionSuppressed ? null : clientIdParam;
     const effectiveOpenClientForm = urlSelectionSuppressed ? false : shouldOpenClientFormFromUrl;
@@ -367,8 +388,20 @@ export default function ClientsPage() {
         && isClientFromParamError
         && clientFromParam === undefined
         && activeSelectedClient === null;
-    const panelFormClient = null;
-    const shouldShowClientFormPanel = isCreatingClient || effectiveOpenClientForm;
+    const panelFormClient = formDialogOpen ? null : editingClient;
+    const shouldShowClientFormPanel = isCreatingClient || effectiveOpenClientForm || panelFormClient !== null;
+    useLayoutEffect(() => {
+        const entry = restoreCreateEntryRef.current;
+        if (shouldShowClientFormPanel || !entry) return;
+
+        restoreCreateEntryRef.current = null;
+        for (const { element, top, left } of entry.scrollPositions) {
+            element.scrollTop = top;
+            element.scrollLeft = left;
+        }
+        entry.action.focus({ preventScroll: true });
+    }, [shouldShowClientFormPanel]);
+
     const receiptClientId = activeSection === "list" && !shouldShowClientFormPanel
         ? activeSelectedClient?.id ?? null
         : null;
@@ -388,8 +421,13 @@ export default function ClientsPage() {
         endingSoonCount: summary?.serviceEnd.count ?? "—",
     };
     const clearClientSelectionSources = useCallback(() => {
+        pendingEditReadRef.current = null;
+        setEditingClient(null);
+        setFormDialogOpen(false);
         setTabRequest(null);
         createdClientSelectionRef.current = null;
+        createEntryRef.current = null;
+        restoreCreateEntryRef.current = null;
         setSelectedClient(null);
         setIsCreatingClient(false);
         setClientFormActiveStep(0);
@@ -436,21 +474,33 @@ export default function ClientsPage() {
         applySectionChange(nextSection);
     };
 
-    const handleAddNew = () => {
+    const handleAddNew = (event?: MouseEvent<HTMLButtonElement>) => {
         if (formDialogOpen || pendingCreateDiscard !== null) return;
         if (shouldShowClientFormPanel) return;
 
-        setActiveSection("list");
-        clearClientSelectionSources();
-        setEditingClient(null);
-        setIsCreateFormDirty(false);
-        setPendingCreateDiscard(null);
+        const action = event?.currentTarget;
+        if (action) {
+            const listScroll = action
+                .closest('[data-slot="list-panel"]')
+                ?.querySelector<HTMLElement>('[data-slot="list-panel-content"]');
+            const detailScroll = clientDetailRef.current
+                ?.querySelector<HTMLElement>('[data-slot="detail-panel-scroll-content"]');
+            const scrollPositions = [listScroll, detailScroll].flatMap(element =>
+                element ? [{ element, top: element.scrollTop, left: element.scrollLeft }] : [],
+            );
+            createEntryRef.current = { action, scrollPositions };
+        }
+        pendingEditReadRef.current = null;
+        setClientFormActiveStep(0);
         setIsCreatingClient(true);
     };
 
-    const handleSelectServiceRecordMissingClient = (clientId: number): boolean => {
+    const handleSelectServiceRecordMissingClient = (clientId: number, caseId?: string): boolean => {
         if (formDialogOpen || pendingCreateDiscard !== null) return false;
         if (shouldShowClientFormPanel && isCreateFormDirty) return false;
+        createEntryRef.current = null;
+        pendingEditReadRef.current = null;
+        setEditingClient(null);
         setActiveSection("list");
         setIsCreatingClient(false);
         setClientFormActiveStep(0);
@@ -458,7 +508,7 @@ export default function ClientsPage() {
         setUrlSelectionSuppressed(false);
         // The URL owns selection, including when it already names this client.
         setSelectedClient(null);
-        setTabRequest({ clientId, tab: "service-records", nonce: ++tabRequestNonce.current });
+        setTabRequest({ clientId, tab: "service-records", nonce: ++tabRequestNonce.current, caseId });
         router.replace(`/clients?id=${clientId}`);
         return true;
     };
@@ -483,9 +533,19 @@ export default function ClientsPage() {
         applyClientSelection(client);
     };
 
-    const handleEdit = (client: Client) => {
-        setEditingClient(client);
+    const handleEdit = async (client: Client) => {
+        const read = {};
+        pendingEditReadRef.current = read;
+        const result = await refetchClientFromParam();
+        if (pendingEditReadRef.current !== read) return;
+        pendingEditReadRef.current = null;
+        if (!result.isSuccess || result.data.id !== client.id) {
+            toast({ variant: "destructive", description: "고객 정보를 불러오지 못했어요. 다시 시도해 주세요." });
+            return;
+        }
+        setEditingClient(result.data);
         setFormDialogOpen(true);
+        setClientFormActiveStep(0);
     };
 
     const handleDeleteRequest = (id: number) => {
@@ -493,32 +553,30 @@ export default function ClientsPage() {
     };
 
     const handleResetServiceRecordLinkConfirm = async () => {
-        if (resetLinkTargetClientId === null) return;
+        if (!resetLinkTarget || resetLinkTarget.branchId !== activeBranchId || !review.scope || resetLinkInFlight.current) return;
 
+        resetLinkInFlight.current = true;
         setIsResettingLink(true);
         try {
-            const overview = await serviceRecordsApi.getClientOverview(resetLinkTargetClientId);
-            const assignments = overview.data.assignments ?? [];
-            const activeAssignment = assignments.find((assignment) => !assignment.replaced)
-                ?? assignments[0]
-                ?? null;
-            if (!activeAssignment) {
-                toast({
-                    description: "관리사 배정이 없어 링크를 재설정할 수 없어요",
-                    variant: "destructive",
+            const result = await resetHousehold(resetLinkTarget.clientId, review.scope);
+            discard();
+            if (!result) {
+                setResetLinkTarget(null);
+                toast({ variant: "destructive",
+                    description: "배정이 변경되었어요. 재설정할 제공기록지를 다시 확인해 주세요",
                 });
                 return;
             }
 
-            const reset = await serviceRecordsApi.resetLink(activeAssignment.scheduleId);
-            setResetLinkTargetClientId(null);
-            setResetServiceRecordUrl(reset.data.serviceRecordUrl);
+            setResetLinkTarget(null);
+            setResetLinkResult({ ...result, branchId: activeBranchId });
         } catch {
             toast({
                 description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
                 variant: "destructive",
             });
         } finally {
+            resetLinkInFlight.current = false;
             setIsResettingLink(false);
         }
     };
@@ -601,8 +659,10 @@ export default function ClientsPage() {
                 return;
             }
 
-            handleClientFormPanelClose();
-            return;
+            if (!isCreatingClient) {
+                handleClientFormPanelClose();
+                return;
+            }
         }
 
         clearClientSelectionSources();
@@ -648,6 +708,7 @@ export default function ClientsPage() {
         const createdClient = createdClientSelectionRef.current;
         createdClientSelectionRef.current = null;
         setIsCreatingClient(false);
+        setEditingClient(null);
         setClientFormActiveStep(0);
         setIsCreateFormDirty(false);
         setPendingCreateDiscard(null);
@@ -661,11 +722,19 @@ export default function ClientsPage() {
             return;
         }
 
+        if (panelFormClient) return;
+        if (isCreatingClient) {
+            restoreCreateEntryRef.current = createEntryRef.current;
+            createEntryRef.current = null;
+            return;
+        }
         clearClientSelectionSources();
     };
 
     const handleClientFormPanelSuccess = (client: Client) => {
         createdClientSelectionRef.current = client;
+        createEntryRef.current = null;
+        setTabRequest(null);
         setIsCreatingClient(false);
         setSelectedClient(client);
         setClientFormActiveStep(0);
@@ -689,6 +758,11 @@ export default function ClientsPage() {
             return;
         }
 
+        if (action.type === "close") {
+            discardCloseFocusRef.current = createEntryRef.current?.action ?? null;
+            handleClientFormPanelClose();
+            return;
+        }
         setIsCreatingClient(false);
         setClientFormActiveStep(0);
         if (action.type === "select") {
@@ -708,13 +782,16 @@ export default function ClientsPage() {
         }
     };
 
-    const isDirectoryUnavailable = !directory.isBranchContextReady;
+    const isDirectoryUnavailable = directory.isBranchContextUnavailable;
     const isDirectoryInitialError = isSearchSettled && directory.isInitialError;
     const isDirectoryRefreshError = isSearchSettled && directory.hasStaleData;
     // The matched count only: "89명" for the whole branch, "검색 결과 8명" while a search is applied.
-    const listScopeSubtitle = matchedTotal !== null && !isDirectoryInitialError
+    const knownListCount = matchedTotal !== null && !isDirectoryInitialError
         ? debouncedSearchQuery ? `검색 결과 ${matchedTotal}명` : `${matchedTotal}명`
         : undefined;
+    const isListCountLoading = knownListCount === undefined && isDirectoryInitialLoading
+        && !isDirectoryUnavailable && !isDirectoryInitialError;
+    const listScopeSubtitle = knownListCount ?? (isListCountLoading ? undefined : "—");
     const listSubHeader = isDirectoryRefreshError ? (
         <StaleDataNotice
             dataComponent="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_cached-data-error"
@@ -743,7 +820,7 @@ export default function ClientsPage() {
                 </Alert>
             ) : null}
             <StatsBar
-                name="desktop_clients_page" density="responsive-square" showDocumentJobs="whenActive"
+                name="desktop_clients_page" density="responsive-square" showDocumentJobs="always"
                 isLoading={isSummaryInitialLoading}
                 trailing={<ServiceRecordMissingStatMini name="desktop_clients_page" density="responsive-square" onSelectClient={handleSelectServiceRecordMissingClient} />}
                 items={[
@@ -774,7 +851,7 @@ export default function ClientsPage() {
                     {activeSection === "list" ? (
                         <section
                             data-component="desktop_clients_page_sections_section-content_list-section"
-                            className="flex min-h-0 flex-1 flex-col"
+                            className="flex min-h-0 flex-1 flex-col [&_[data-slot=split-layout-panel]]:animate-none"
                         >
                             <SplitLayout data-component="desktop_clients_page_sections_section-content_list-section_split-layout"
                                 hasSelection={shouldShowClientFormPanel || !!activeSelectedClient || isDeepLinkedClientLoadFailed}
@@ -783,6 +860,7 @@ export default function ClientsPage() {
                 <ListPanel data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel"
                     title="고객 목록"
                     subtitle={listScopeSubtitle}
+                    isSubtitleLoading={isListCountLoading}
                     tabs={FILTER_CHIPS}
                     activeTab={activeFilter}
                     onTabChange={handleFilterChange}
@@ -797,7 +875,7 @@ export default function ClientsPage() {
                             label={t(locale, "clients.add")}
                             onClick={handleAddNew}
                             data-testid="add-client-button"
-                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_header_add"
+                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_top-area_header_actions_add"
                             className={
                                 shouldShowClientFormPanel
                                     ? "max-w-full shrink-0 whitespace-nowrap bg-v3-primary text-white hover:bg-v3-primary"
@@ -847,6 +925,7 @@ export default function ClientsPage() {
 	                                    fetchingMoreCount={3}
 	                                    className="space-y-2"
 	                                    itemVariant="card"
+	                                    slotClassName="animate-none!"
 	                                    getSlotState={({ item, isLoading }) => ({
 	                                        isActive: !isLoading && item?.id === activeSelectedClient?.id,
 	                                        isInteractive: !isLoading && Boolean(item),
@@ -855,34 +934,17 @@ export default function ClientsPage() {
 	                                    hasMore={Boolean(directory.hasNextPage && !directory.isNextPageError)}
 	                                    onLoadMore={() => void directory.fetchNextPage()}
 	                                    isFetchingMore={directory.isFetchingNextPage}
-	                                    render={({ item, isLoading }) => {
-	                                        const client = item;
-	                                        if (isLoading) {
-	                                            return (
-	                                                <>
-	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_avatar-skeleton" className="flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[14px] bg-v3-dim-white shadow-md">
-	                                                        <Skeleton className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))] rounded-md bg-white/70" />
-	                                                    </div>
-	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_info-skeleton" className="flex-1 min-w-0">
-	                                                        <Skeleton className="h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
-	                                                        <Skeleton className="mt-[calc(6px*var(--glint-ui-scale,1))] h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(192px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
-	                                                    </div>
-	                                                    <Skeleton className="h-[calc(24px*var(--glint-ui-scale,1))] w-[calc(56px*var(--glint-ui-scale,1))] rounded-full bg-v3-dim-white" />
-	                                                </>
-	                                            );
-	                                        }
-
+	                                    render={({ item: client }) => {
 	                                        if (!client) return null;
 	                                        const clientBadges = getClientBadges(client);
 	                                        const sortedClientBadges = prioritizeClientBadges(clientBadges);
-	                                        const primaryClientBadge = getPrimaryClientBadge(clientBadges);
-                                            const [firstClientBadge, ...remainingClientBadges] = sortedClientBadges;
+	                                        const avatarClientBadge = getClientAvatarBadge(clientBadges);
 
 	                                        return (
 	                                            <AnimatedSlotListItemContent
 	                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item"
 	                                                icon={Users}
-	                                                iconContainerClassName={getClientBadgeAvatarClassName(primaryClientBadge)}
+	                                                iconContainerClassName={getClientBadgeAvatarClassName(avatarClientBadge)}
 	                                                title={client.name}
 	                                                subtitle={
 	                                                    <>
@@ -894,25 +956,14 @@ export default function ClientsPage() {
 	                                                        ) : null}
 	                                                    </>
 	                                                }
-                                                    status={firstClientBadge ? (
-                                                        <div className="flex items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
-                                                            <StatusBadge
-                                                                status={firstClientBadge.status}
-                                                                label={
-                                                                    firstClientBadge.label
-                                                                        ? getClientDisplayLabel(firstClientBadge.label)
-                                                                        : undefined
-                                                                }
-                                                            />
-                                                            {remainingClientBadges.length > 0 ? (
-                                                                <span
-                                                                    data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status-more"
-                                                                    className="shrink-0 text-[calc(10.4px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
-                                                                >
-                                                                    +{remainingClientBadges.length}
-                                                                </span>
-                                                            ) : null}
-                                                        </div>
+                                                    status={client.servicePeriodMismatch === true ? (
+                                                        <PeriodMismatchIndicator data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_period-mismatch-warning" />
+                                                    ) : sortedClientBadges.length > 0 ? (
+                                                        <ClientListStatus
+                                                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_badges"
+                                                            badges={sortedClientBadges}
+                                                            formatLabel={getClientDisplayLabel}
+                                                        />
                                                     ) : undefined}
 			                                            />
 	                                        );
@@ -941,6 +992,7 @@ export default function ClientsPage() {
 	                        </div>
 	                </ListPanel>
 
+                <>
                 {shouldShowClientFormPanel ? (
                     <ClientFormPanel
                         data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel_form-panel"
@@ -972,11 +1024,15 @@ export default function ClientsPage() {
                             </DetailPanel>
                         )}
                     />
-                ) : activeSelectedClient ? (
+                ) : null}
+                {/* Preserve the detail tab and its selected record case during in-place creation. */}
+                {activeSelectedClient && (!shouldShowClientFormPanel || isCreatingClient) ? (
                     <div
-                        key={`clients-detail-${activeSelectedClient.id}`}
+                        key={activeSelectedClient.id}
+                        ref={clientDetailRef}
                         data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection"
-                        className="h-full min-h-0 animate-v3-slide-up"
+                        className="h-full min-h-0"
+                        hidden={shouldShowClientFormPanel}
                     >
                         <ClientDetailPanel
                             client={activeSelectedClient}
@@ -1005,7 +1061,7 @@ export default function ClientsPage() {
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="min-w-[140px]">
-                                        <DropdownMenuItem onClick={() => handleEdit(activeSelectedClient)} className="gap-2">
+                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient)} className="gap-2">
                                             <Pencil className="w-4 h-4" />
                                             {t(locale, "common.edit")}
                                         </DropdownMenuItem>
@@ -1056,7 +1112,7 @@ export default function ClientsPage() {
                                         {canManageBranchFeatures && (
                                             <DropdownMenuItem
                                                 data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_reset-service-record-link"
-                                                onClick={() => setResetLinkTargetClientId(activeSelectedClient.id)}
+                                                onClick={() => setResetLinkTarget({ clientId: activeSelectedClient.id, branchId: activeBranchId })}
                                                 className="gap-2"
                                             >
                                                 <RotateCcw className="w-4 h-4" />
@@ -1077,7 +1133,7 @@ export default function ClientsPage() {
                             }
                         />
                     </div>
-                ) : isDeepLinkedClientLoadFailed ? (
+                ) : !shouldShowClientFormPanel && isDeepLinkedClientLoadFailed ? (
                     <QueryErrorState
                         dataComponent="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_load-error"
                         size="panel"
@@ -1085,12 +1141,13 @@ export default function ClientsPage() {
                         onRetry={() => void refetchClientFromParam()}
                         isRetrying={isClientFromParamFetching}
                     />
-                ) : (
+                ) : !shouldShowClientFormPanel ? (
                     <EmptyState
                         icon={Users}
                         message="고객을 선택하면 상세 정보가 표시됩니다"
                     />
-                )}
+                ) : null}
+                </>
                             </SplitLayout>
                         </section>
                     ) : (
@@ -1103,7 +1160,7 @@ export default function ClientsPage() {
                     open={detailModalOpen}
                     onClose={handleDetailModalClose}
                     client={activeSelectedClient}
-                    onEdit={handleEdit}
+                    onEdit={(client) => void handleEdit(client)}
                     onDelete={handleDeleteRequest}
                 />
 
@@ -1135,24 +1192,35 @@ export default function ClientsPage() {
             ) : null}
 
             <TwoButtonModal
-                open={resetLinkTargetClientId !== null}
+                open={resetLinkTarget !== null && resetLinkTarget.branchId === activeBranchId}
                 onOpenChange={(open) => {
-                    if (!open && !isResettingLink) setResetLinkTargetClientId(null);
+                    if (!open && !isResettingLink) {
+                        discard();
+                        setResetLinkTarget(null);
+                    }
                 }}
                 data-component="desktop_clients_page_modals_reset-service-record-link-approval"
                 title="제공기록지 링크를 재설정하시겠습니까?"
-                description="기존 링크가 만료 되었어요. 메시지는 발송되지 않아요."
+                description="아기마다 재설정할 수 있는 제공기록지 링크를 모두 재설정해요. 메시지는 발송되지 않아요."
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="링크 재설정"
                 pendingLabel="재설정 중"
                 isPending={isResettingLink}
+                approvalDisabled={!review.scope?.plan.requests.length}
                 onApprove={() => void handleResetServiceRecordLinkConfirm()}
-            />
+            >
+                <ServiceRecordLinkResetScope
+                    data-component="desktop_clients_page_modals_reset-service-record-link-approval_body_scope"
+                    loading={review.loading}
+                    scope={review.scope}
+                />
+            </TwoButtonModal>
 
             <ServiceRecordLinkResetResultModal
-                open={resetServiceRecordUrl !== null}
-                serviceRecordUrl={resetServiceRecordUrl ?? ""}
-                onClose={() => setResetServiceRecordUrl(null)}
+                data-component="desktop_clients_page_modals_reset-service-record-link-result"
+                open={resetLinkResult !== null && resetLinkResult.branchId === activeBranchId}
+                household={resetLinkResult?.branchId === activeBranchId ? resetLinkResult : null}
+                onClose={() => setResetLinkResult(null)}
                 onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
             />
 
@@ -1193,6 +1261,13 @@ export default function ClientsPage() {
                 title="작성 중인 고객 정보를 버리시겠습니까?"
                 description="입력한 내용은 저장되지 않습니다."
                 approvalLabel="버리기"
+                onCloseAutoFocus={(event) => {
+                    const action = discardCloseFocusRef.current;
+                    discardCloseFocusRef.current = null;
+                    if (!action?.isConnected) return;
+                    event.preventDefault();
+                    action.focus({ preventScroll: true });
+                }}
                 onApprove={handleDiscardCreateDraft}
             />
 

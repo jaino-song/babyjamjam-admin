@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 
 import { EntityChangeEventBus, type EntityChangedEvent } from "application/services/entity-change-event-bus.service";
 import { tenantContextStore } from "../tenant/tenant-context.store";
+import { deferEntityChangeHints } from "./entity-change-deferral";
 import { withoutEntityChangeHints } from "./entity-change-suppression";
 import { entityChangeExtension, handleEntityModelOperation } from "./entity-change.extension";
 import { PrismaService } from "./prisma.service";
@@ -104,6 +105,41 @@ describe("entity-change extension: commit-scoped emission", () => {
 
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    it("holds committed transaction hints until deferral ends", async () => {
+        const { client, bus, events, flush } = setup();
+        const emit = jest.spyOn(bus, "emit");
+
+        await deferEntityChangeHints(async () => {
+            await client.$transaction(async (db: typeof client) => {
+                await db.client.update({ where: { id: 1 }, data: {} });
+                expect(emit).not.toHaveBeenCalled();
+            });
+            expect(emit).not.toHaveBeenCalled();
+        });
+
+        expect(emit.mock.calls).toEqual([[{ branchId: "b1", kind: "client" }]]);
+        flush();
+        expect(events).toEqual([{ branchId: "b1", entities: ["client"] }]);
+    });
+
+    it("never collects rolled-back transaction hints inside deferral", async () => {
+        const { client, bus, events, flush } = setup();
+        const emit = jest.spyOn(bus, "emit");
+        const failure = new Error("rollback me");
+
+        await deferEntityChangeHints(async () => {
+            await expect(client.$transaction(async (db: typeof client) => {
+                await db.client.update({ where: { id: 1 }, data: {} });
+                throw failure;
+            })).rejects.toBe(failure);
+            expect(emit).not.toHaveBeenCalled();
+        });
+
+        expect(emit).not.toHaveBeenCalled();
+        flush();
+        expect(events).toEqual([]);
     });
 
     it("interactive transaction: nothing before the callback resolves, one hint after the commit", async () => {

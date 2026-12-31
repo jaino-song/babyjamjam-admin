@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+import { installDashboardDueFixture } from "./helpers/dashboard-due-fixture";
+
 const LIST_SHELL =
   "mobile_messages_history_detail-sheet_screen_content_sliding-card_stage_list-pane_history-list_content_list-card_body";
 const UPCOMING_ZONE_HEADER = `${LIST_SHELL}_zone-upcoming_header`;
@@ -44,21 +46,9 @@ async function mockShellApiFallback(page: Page) {
       body: "{}",
     });
   });
+  await installDashboardDueFixture(page);
   await page.route("**/api/clients*", async (route: Route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
-  });
-  await page.route("**/api/clients/analytics*", async (route: Route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        activeClients: 0,
-        contractsNotSent: 0,
-        contractsPendingSignature: 0,
-        upcomingThisMonth: 0,
-        upcomingNextMonth: 0,
-      }),
-    });
   });
   await page.route("**/api/out-of-pocket-price-infos*", async (route: Route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
@@ -132,7 +122,7 @@ test.describe("mobile messages navigation", () => {
     // 발송 예정 no longer has its own destination — upcoming sends are a zone
     // inside the merged 발송 기록 screen.
     const expectedDestinations = [
-      ["메세지 제작", "/messages/compose"],
+      ["메시지 제작", "/messages/compose"],
       ["전송하기", "/messages/new"],
       ["발송 기록", "/messages/history"],
       ["템플릿", "/messages/templates"],

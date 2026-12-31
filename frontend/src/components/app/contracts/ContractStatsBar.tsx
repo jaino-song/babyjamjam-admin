@@ -101,7 +101,6 @@ export function ContractStatsBar({
           label={item.label}
           counter={item.counter}
           colorIndex={item.colorIndex ?? idx}
-          animationDelay={`${idx * 0.08}s`}
           isLoading={isLoading}
           density={density}
         />

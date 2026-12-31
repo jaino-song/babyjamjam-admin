@@ -408,12 +408,23 @@ describe("ServiceRecordScheduleDialog", () => {
             expect(new Set(calls).size).toBe(6);
 
             expect(api.discardDraft).toHaveBeenCalledWith("old-draft", 3);
+            expect(api.startDraft).toHaveBeenCalledWith("42", undefined, undefined, 1);
             expect(api.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, {
                 serviceDays: OFF,
                 dates: EDITED_DATES,
             });
             expect(api.previewDraft).toHaveBeenCalledWith("draft-1", 2);
             expect(api.confirmDraft).toHaveBeenCalledWith("draft-1", 2, "preview-1", expect.any(String));
+        });
+
+        it("does not declare household display support", async () => {
+            await renderReady();
+
+            await saveEdited();
+            await waitFor(() => expect(api.confirmDraft).toHaveBeenCalledTimes(1));
+
+            expect(api.previewDraft.mock.calls[0]).toHaveLength(2);
+            expect(api.confirmDraft.mock.calls[0]).toHaveLength(4);
         });
 
         it("sends the switches the admin chose", async () => {

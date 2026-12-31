@@ -25,6 +25,50 @@ describe("SbEformsignDocumentMirrorRepository", () => {
         });
     }
 
+    it.each([
+        { scenario: "an assigned document", row: { documentId: "doc-1", branchId: "branch-1" } },
+        { scenario: "an unassigned document", row: { documentId: "doc-1", branchId: null } },
+        { scenario: "a missing document", row: null },
+    ])("selects only scope columns for $scenario", async ({ row }) => {
+        const findUnique = jest.fn().mockResolvedValue(row);
+        const repository = new SbEformsignDocumentMirrorRepository({
+            eformsign_doc: { findUnique },
+        } as never);
+
+        await expect(repository.findDocumentScope("doc-1")).resolves.toEqual(row);
+        expect(findUnique).toHaveBeenCalledTimes(1);
+        expect(findUnique).toHaveBeenCalledWith({
+            where: { documentId: "doc-1" },
+            select: { documentId: true, branchId: true },
+        });
+    });
+
+    it("selects only the fields needed for stored detail", async () => {
+        const row = {
+            documentId: "doc-1",
+            branchId: "branch-1",
+            detailPayload: { id: "doc-1" },
+            permanentPurgeRequestedAt: syncedAt,
+        };
+        const findUnique = jest.fn().mockResolvedValue(row);
+        const repository = new SbEformsignDocumentMirrorRepository({
+            eformsign_doc: { findUnique },
+        } as never);
+
+        await expect(repository.findStoredDetailState("doc-1")).resolves.toEqual(row);
+
+        expect(findUnique).toHaveBeenCalledTimes(1);
+        expect(findUnique).toHaveBeenCalledWith({
+            where: { documentId: "doc-1" },
+            select: {
+                documentId: true,
+                branchId: true,
+                detailPayload: true,
+                permanentPurgeRequestedAt: true,
+            },
+        });
+    });
+
     it("finds unready completed rows and hides every completed row before sync_status exists", async () => {
         const missingSyncStatus = Object.assign(
             new Error("The column `eformsign_doc.sync_status` does not exist"),
@@ -503,6 +547,8 @@ describe("SbEformsignDocumentMirrorRepository", () => {
                     none: { id: { notIn: [11] } },
                 },
                 employeeSchedules: { none: {} },
+                babies: { none: {} },
+                recordTeamSlots: { none: {} },
                 callRecords: { none: {} },
                 clientDrafts: { none: {} },
                 scheduleChangeRequests: { none: {} },
@@ -532,13 +578,15 @@ describe("SbEformsignDocumentMirrorRepository", () => {
                     none: { id: { notIn: [11] } },
                 },
                 employeeSchedules: { none: {} },
+                babies: { none: {} },
+                recordTeamSlots: { none: {} },
                 callRecords: { none: {} },
                 clientDrafts: { none: {} },
                 scheduleChangeRequests: { none: {} },
                 messageLogs: { none: {} },
                 eformsignDocumentJobs: { none: {} },
                 messageTriggerJobs: { none: {} },
-                serviceRecordCase: { is: null },
+                serviceRecordCases: { none: {} },
             },
         });
         expect(prisma.eformsign_doc_file.deleteMany).toHaveBeenCalledWith({

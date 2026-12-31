@@ -181,6 +181,8 @@ BEGIN
     WHERE n.nspname = 'public'
       AND t.relname IN ('message_log', 'message_trigger_rule', 'message_trigger_job')
       AND c.conname LIKE '%alimtalk%'
+      -- PostgreSQL 18 stores generated NOT NULL names that do not follow table renames.
+      AND c.contype <> 'n'
   ) THEN
     RAISE EXCEPTION 'alimtalk constraint name remains on renamed message tables';
   END IF;

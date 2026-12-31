@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { Injectable } from "@nestjs/common";
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
+import type { StandaloneReceiptRequest } from "domain/entities/standalone-receipt-request";
 
 /**
  * Fills job.payload.templateVariables right before an SMS trigger job is sent.
@@ -30,15 +31,24 @@ import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.ent
 export interface SmsTriggerPayloadEnricher {
     enrich(job: MessageTriggerJobEntity): Promise<void>;
     receiptSnapshotProof?(job: MessageTriggerJobEntity): { documentId: number; sourceUpdatedDate: string; sha256: string } | undefined;
-    checkRecovery?(branchId: string, clientId: number, documentId: number | null,
-        transaction: Prisma.TransactionClient, preparedJob?: MessageTriggerJobEntity): Promise<ReceiptReadiness>;
+    checkRecovery?(branchId: string, clientId: number, check: ReceiptDeliveryCheck,
+        transaction: Prisma.TransactionClient): Promise<ReceiptReadiness>;
     resolveStandaloneReceiptUrl?(job: MessageTriggerJobEntity): Promise<string>;
+    deriveStandaloneReceiptHistoryUrl?(request: StandaloneReceiptRequest, issuedTokenHash: string): string | undefined;
     validateStandaloneHandoff?(job: MessageTriggerJobEntity, url: string, tx: Prisma.TransactionClient): Promise<void>;
     /** Validate an already-approved staged payload without mutating its contents. */
-    validateStagedSnapshot?(job: MessageTriggerJobEntity): Promise<void>;
+    validateStagedSnapshot?(job: MessageTriggerJobEntity, tx?: Prisma.TransactionClient): Promise<void>;
 }
 
-export type ReceiptReadiness = { kind: "ready"; documentId: number } | { kind: "waiting" | "terminal" };
+export type ReceiptContractCheck =
+    | { kind: "waiting_original"; observedDocumentId: number | null }
+    | { kind: "pinned"; documentId: number };
+
+export type ReceiptDeliveryCheck = ReceiptContractCheck
+    | { kind: "prepared"; job: MessageTriggerJobEntity; admittedDocumentId?: number };
+
+export type ReceiptReadiness = { kind: "ready"; documentId: number }
+    | { kind: "waiting"; preparedDocumentId?: number } | { kind: "terminal" };
 
 export class SmsTriggerDeliverySkipError extends Error {
     constructor(

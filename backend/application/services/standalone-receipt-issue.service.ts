@@ -3,19 +3,18 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { Prisma } from "@prisma/client";
 import { randomBytes, randomUUID } from "node:crypto";
 import { isUUID } from "class-validator";
+import { buildClientReceiptSnapshot, receiptAmount, receiptServiceDate } from "application/utils/client-receipt-snapshot";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MANUAL_DEDUPE_MARKER, SERVICE_END_NOTICE_RULE_ID } from "domain/constants/service-end-notice-message";
 import type { MessageTriggerJobPayload } from "domain/entities/message-trigger-job.entity";
 import type { StandaloneReceiptRequest, StandaloneReceiptSnapshot } from "domain/entities/standalone-receipt-request";
 import { IMessageTriggerRuleRepository, MESSAGE_TRIGGER_RULE_REPOSITORY } from "domain/repositories/message-trigger-rule.repository.interface";
-import { isoDateInKorea } from "domain/utils/business-days";
 import { normalizePhone } from "domain/utils/normalize-phone";
 import { PhoneNumber } from "domain/value-objects/phone-number.vo";
-import { normalizeKoreanWon } from "domain/value-objects/money.vo";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import {
-    isStandaloneReceiptDate, STANDALONE_RECEIPT_MAX_KRW, validateStandaloneReceiptSnapshot,
+    isStandaloneReceiptCustomerName, isStandaloneReceiptDate,
 } from "infrastructure/pdf/standalone-receipt-renderer";
 import {
     StandaloneReceiptTemplateLoader, StandaloneReceiptTemplateUnavailableError,
@@ -38,33 +37,38 @@ const clientFields = {
 } satisfies Prisma.clientSelect;
 type ReceiptClient = Prisma.clientGetPayload<{ select: typeof clientFields }>;
 
-function missingFields() {
-    return new BadRequestException({ code: "MISSING_RECEIPT_FIELDS" });
+function missingFields(detail?: string) {
+    return new BadRequestException({ code: "MISSING_RECEIPT_FIELDS", ...(detail === undefined ? {} : { detail }) });
 }
 
-function amount(value: string | null): number {
-    const normalized = normalizeKoreanWon(value);
-    if (normalized === null || BigInt(normalized) > BigInt(STANDALONE_RECEIPT_MAX_KRW)) throw missingFields();
-    return Number(normalized);
-}
+function missingClientFields(client: ReceiptClient, birthday: string | null, phone: string | null) {
+    const labels: string[] = [];
+    if (!isStandaloneReceiptCustomerName(client.name)) labels.push("이름");
+    if (!birthday) labels.push("생년월일");
+    if (!phone) labels.push("연락처");
 
-function snapshot(client: ReceiptClient, receivedDate: string, at: Date): StandaloneReceiptSnapshot {
-    try {
-        const receipt = {
-            customerName: client.name,
-            serviceStartDate: client.startDate?.toISOString().slice(0, 10) ?? "",
-            endDate: client.endDate?.toISOString().slice(0, 10) ?? "",
-            receivedDate,
-            issueDate: isoDateInKorea(at),
-            fullPrice: amount(client.fullPrice),
-            grant: amount(client.grant),
-            actualPrice: amount(client.actualPrice),
-        };
-        validateStandaloneReceiptSnapshot(receipt);
-        return receipt;
-    } catch {
-        throw missingFields();
+    const start = receiptServiceDate(client.startDate);
+    const end = receiptServiceDate(client.endDate);
+    const validStart = isStandaloneReceiptDate(start);
+    const validEnd = isStandaloneReceiptDate(end);
+    if (!validStart) labels.push("시작일");
+    if (!validEnd) labels.push("종료일");
+    if (validStart && validEnd && start > end) labels.push("서비스 기간");
+
+    for (const [label, value] of [
+        ["총 서비스 금액", client.fullPrice],
+        ["정부지원금", client.grant],
+        ["본인부담금", client.actualPrice],
+    ] as const) {
+        try {
+            receiptAmount(value);
+        } catch {
+            labels.push(label);
+        }
     }
+    return missingFields(labels.length > 0
+        ? `영수증에 필요한 고객 정보가 비어 있거나 올바르지 않아요. 확인할 항목: ${labels.join(", ")}`
+        : undefined);
 }
 
 function receiptBirthday(value: string | null, at: Date): string | null {
@@ -97,7 +101,10 @@ export class StandaloneReceiptIssueService {
 
     async issue(input: StandaloneReceiptInput): Promise<{ jobId: string; queued: true }> {
         if (!isStandaloneReceiptDate(input.copaymentReceivedDate)) {
-            throw new BadRequestException({ code: "INVALID_RECEIVED_DATE" });
+            throw new BadRequestException({
+                code: "INVALID_RECEIVED_DATE",
+                detail: "본인부담금 납부일이 올바른 날짜인지 확인해 주세요.",
+            });
         }
         if (!Number.isSafeInteger(input.clientId) || input.clientId < 1 || input.clientId > 2_147_483_647
             || typeof input.requestId !== "string" || !isUUID(input.requestId)) throw missingFields();
@@ -111,7 +118,12 @@ export class StandaloneReceiptIssueService {
 
         const branch = await this.prisma.branch.findFirst({ where: { id: branchId, isActive: true }, select: { id: true } });
         if (!branch) throw denied();
-        await this.senderApproval.ensureApproved(branchId);
+        try {
+            await this.senderApproval.ensureApproved(branchId);
+        } catch (error) {
+            if (!(error instanceof ForbiddenException)) throw error;
+            throw new ForbiddenException(codeOnlyProblemBody("MESSAGE_SENDER_NOT_APPROVED"));
+        }
         if (!await this.prisma.client.findFirst({ where: clientWhere, select: { id: true } })) throw notFound();
 
         let existing = await this.prisma.message_trigger_job.findFirst({ where: bindingWhere, select: bindingSelect });
@@ -121,7 +133,7 @@ export class StandaloneReceiptIssueService {
             } catch (error) {
                 if (!(error instanceof StandaloneReceiptTemplateUnavailableError)) throw error;
                 existing = await this.prisma.message_trigger_job.findFirst({ where: bindingWhere, select: bindingSelect });
-                if (!existing) throw denied();
+                if (!existing) throw new ForbiddenException(codeOnlyProblemBody("RECEIPT_TEMPLATE_UNAVAILABLE"));
             }
         }
 
@@ -153,14 +165,26 @@ export class StandaloneReceiptIssueService {
 
             const client = await tx.client.findFirst({ where: clientWhere, select: clientFields });
             if (!client) throw notFound();
-            const at = new Date();
-            const birthday = receiptBirthday(client.birthday, at);
-            const phone = normalizePhone(client.phone);
-            if (!birthday || !phone || !PhoneNumber.create(phone) || !issuer.name.trim() || client.serviceStatus === "terminated") {
-                throw missingFields();
+            if (client.serviceStatus === "terminated") {
+                throw missingFields("서비스가 중단된 고객에게는 영수증을 보낼 수 없어요.");
+            }
+            if (!issuer.name.trim()) {
+                throw missingFields("지점 이름이 비어 있어 영수증을 만들 수 없어요. 지점 정보를 확인해 주세요.");
             }
 
-            const receipt = snapshot(client, copaymentReceivedDate, at);
+            const at = new Date();
+            const birthday = receiptBirthday(client.birthday, at);
+            const normalizedPhone = normalizePhone(client.phone);
+            const phone = normalizedPhone && PhoneNumber.create(normalizedPhone) ? normalizedPhone : null;
+            if (!birthday || !phone) throw missingClientFields(client, birthday, phone);
+
+            let receipt: StandaloneReceiptSnapshot;
+            try {
+                receipt = buildClientReceiptSnapshot(client, copaymentReceivedDate, at);
+            } catch {
+                throw missingClientFields(client, birthday, phone);
+            }
+
             const jobId = randomUUID();
             const request: StandaloneReceiptRequest = {
                 version: 1, requestId, jobId, branchId, clientId, receipt, recipientPhone: phone,

@@ -18,12 +18,13 @@ const NAV_ITEMS: Array<{
 }> = [
   { href: "/dashboard", label: "홈", icon: Home, kind: "normal", slot: "mobile-bottom-nav-dashboard" },
   { href: "/clients", label: "고객", icon: User, kind: "normal", slot: "mobile-bottom-nav-clients" },
-  { href: "/messages", label: "메세지", icon: MessageSquareText, kind: "normal", slot: "mobile-bottom-nav-messages" },
+  { href: "/messages", label: "메시지", icon: MessageSquareText, kind: "normal", slot: "mobile-bottom-nav-messages" },
   { href: "/contracts", label: "계약", icon: FileText, kind: "normal", slot: "mobile-bottom-nav-contracts" },
   { href: "/all", label: "전체", icon: Menu, kind: "normal", slot: "mobile-bottom-nav-all" },
 ];
 const ALL_NAV_INDEX = NAV_ITEMS.findIndex((item) => item.href === "/all");
 const NAV_BASE = "mobile_shell_bottom-nav";
+const STANDARD_NAV_ROUTES = new Set(["/agent", "/admin/feedback", "/prices"]);
 interface PressedNavItem {
   href: string;
   pathname: string;
@@ -94,7 +95,7 @@ export function MobileBottomNav() {
     <nav
       data-component={NAV_BASE}
       data-slot="mobile-bottom-nav"
-      data-variant={safePathname === "/agent" || safePathname === "/admin/feedback" ? "standard" : undefined}
+      data-variant={STANDARD_NAV_ROUTES.has(pathname) ? "standard" : undefined}
       className={cn(
         isChatRoute
           ? "z-[var(--mobile-z-nav,30)]"

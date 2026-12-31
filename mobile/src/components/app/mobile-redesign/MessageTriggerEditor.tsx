@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS,
   DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE,
   DEFAULT_MESSAGE_TRIGGER_TARGET_CLIENT_STATUS,
   MESSAGE_TRIGGER_TARGET_CLIENT_STATUSES,
@@ -172,7 +173,9 @@ export function MessageTriggerEditor({
     eventType: form.eventType,
   });
   const templates = useMemo(
-    () => (templatesQuery.data ?? []).filter((template) => template.providers.sms && template.allowedEventTypes.includes(form.eventType)),
+    // Only templates the generic rule engine can fill are a choice: the caregiver link and the two
+    // missed-record reminders are scheduled by their own services and are never created here.
+    () => (templatesQuery.data ?? []).filter((template) => template.providers.sms && CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS.includes(template.key) && template.allowedEventTypes.includes(form.eventType)),
     [form.eventType, templatesQuery.data],
   );
   const isPending = groupPending || updateMutation.isPending || deleteMutation.isPending;
@@ -496,7 +499,7 @@ export function MessageTriggerEditor({
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title="자동 전송 규칙을 삭제할까요?"
-        description="삭제한 규칙은 복구할 수 없어요."
+        description="삭제한 규칙은 복구할 수 없어요. 자동 전송 규칙을 삭제할까요?"
         isDescriptionVisuallyHidden={false}
         approvalLabel="삭제 확인"
         pendingLabel="삭제 중"

@@ -6,7 +6,7 @@ import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import { clientKeys } from "@/features/clients/hooks/keys";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { clientQueryKeys } from "@/hooks/useClients";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { employeeQueryKeys } from "@/hooks/useEmployees";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
@@ -44,7 +44,11 @@ describe("ENTITY_QUERY_ROOTS", () => {
   });
 
   it("maps each kind to the roots the app's key factories actually use", () => {
-    expect(ENTITY_QUERY_ROOTS.client).toEqual([clientQueryKeys.all, dashboardQueryKeys.analytics().slice(0, 1)]);
+    expect(ENTITY_QUERY_ROOTS.client).toEqual([
+      clientQueryKeys.all,
+      dashboardQueryKeys.dueAll().slice(0, 1),
+      ["eformsign-doc-client-names"],
+    ]);
     expect(ENTITY_QUERY_ROOTS.employee).toEqual([employeeQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.document).toEqual([
       clientQueryKeys.all,
@@ -53,7 +57,7 @@ describe("ENTITY_QUERY_ROOTS", () => {
       ["eformsign-doc-client-names"],
       ["eformsign-document-detail"],
       ["eformsign-document-details"],
-      dashboardQueryKeys.analytics().slice(0, 1),
+      dashboardQueryKeys.dueAll().slice(0, 1),
     ]);
     expect(ENTITY_QUERY_ROOTS.message).toEqual([
       messageTriggerKeys.all,
@@ -63,12 +67,14 @@ describe("ENTITY_QUERY_ROOTS", () => {
     expect(templateQueryKeys.all).toEqual(messageTemplateKeys.all);
     expect(ENTITY_QUERY_ROOTS["service-record"]).toEqual([
       serviceRecordQueryKeys.all, employeeQueryKeys.all, clientKeys.serviceRecordMissing(),
+      ["eformsign-doc-client-names"],
     ]);
     expect(ENTITY_QUERY_ROOTS.inquiry).toEqual([consultationInquiryQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.call).toEqual([callInboxKeys.all]);
     expect(ENTITY_QUERY_ROOTS.file).toEqual([documentQueryKeys.all, documentCategoryQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.holiday).toEqual([
       holidayYearQueryKey("b", 1).slice(0, 1),
+      dashboardQueryKeys.dueAll(),
       holidaySettingsQueryKey("b").slice(0, 1),
       holidayReviewKeys.events("b").slice(0, 1),
       holidayReviewKeys.itemsAll("b").slice(0, 1),
@@ -136,6 +142,17 @@ describe("kinds reach the keys the screens really use", () => {
     expect(kindReaches("notification", documentQueryKeys.all)).toBe(false);
     expect(kindReaches("file", templateQueryKeys.all)).toBe(false);
   });
+
+  it.each(["client", "service-record"] as const)(
+    "%s reaches the contracts page's inline document-to-client summary key",
+    (kind) => {
+      // Inline literal in the page, not a factory: pin the page's actual shape.
+      const page = readFileSync(join(process.cwd(), "src/app/(shell)/contracts/page.tsx"), "utf8");
+      expect(/queryKey:\s*\["eformsign-doc-client-names"\]/.test(page)).toBe(true);
+
+      expect(kindReaches(kind, ["eformsign-doc-client-names"])).toBe(true);
+    },
+  );
 
   it("document reaches the contracts page's inline missing-customer-name key", () => {
     // The key is an inline literal in the page, not a factory, so pin the page's

@@ -202,8 +202,8 @@ export default function ConsultationsPage() {
     return (
         <PageSection name="desktop_consultations_page"><div data-slot="page-scroll-region" className="contents max-md:flex max-md:min-h-0 max-md:flex-1 max-md:flex-col max-md:gap-[calc(24px*var(--glint-ui-scale,1))] max-md:overflow-y-auto">
             <StatsBar
-                name="desktop_consultations_page" showDocumentJobs="whenActive"
-                isLoading={isListLoading || isStatsLoading}
+                name="desktop_consultations_page" showDocumentJobs="always"
+                isLoading={isStatsLoading}
                 items={[
                     { icon: Headset, value: statsUnavailable ? "—" : stats.currentMonthTotal, label: "이번달 전체 상담", counter: "건" },
                     { icon: CalendarClock, value: statsUnavailable ? "—" : stats.unreadCount, label: "읽지 않음", counter: "건", colorIndex: 1 },
@@ -213,6 +213,7 @@ export default function ConsultationsPage() {
             />
             <div data-slot="split-area" className="flex min-h-0 flex-1 flex-col max-md:min-h-[calc(100vh-calc(160px*var(--glint-ui-scale,1)))]">
             <SplitLayout data-component="desktop_consultations_page_split-layout"
+                compactBelowBreakpointCss
                 hasSelection={!!activeInquiry}
                 onBack={() => {
                     setSelectedInquiry(null);

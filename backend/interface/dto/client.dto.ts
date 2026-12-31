@@ -1,6 +1,8 @@
+import type { FetalType, ProviderSlot } from "@babyjamjam/shared/client/baby-record-allocation";
+import { CLIENT_END_DATE_CHANGE_DECISION_KINDS, type ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 import { START_DATE_CHANGE_MODES, type StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
-import { ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsOptional, IsString, Matches, ValidateIf } from "class-validator";
-import { Transform } from "class-transformer";
+import { Allow, ValidateNested, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, ValidateIf } from "class-validator";
+import { Transform, Type } from "class-transformer";
 import { SERVICE_STATUS_VALUES } from "domain/value-objects/service-status.vo";
 import { KOREAN_WON_INPUT_PATTERN } from "domain/value-objects/money.vo";
 import { IsCanonicalPhone, trimNullablePhone } from "./canonical-phone.validator";
@@ -30,12 +32,57 @@ export class ClientListQueryDto {
 }
 
 const KOREAN_WON_VALIDATION_MESSAGE = "금액은 정수 원 단위(예: 1,000원)만 입력할 수 있습니다.";
+const COPAYMENT_RECEIVED_DATE_MESSAGE = "본인부담금 수령일은 YYYY-MM-DD 형식으로 입력해 주세요.";
+// Group ordinary dates by month length. February 29 needs a non-century
+// multiple of four or a century whose first two digits are a multiple of four.
+export const COPAYMENT_RECEIVED_DATE_PATTERN =
+    /^(?:[1-9]\d{3}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8]))|(?:[1-9]\d(?:0[48]|[2468][048]|[13579][26])|(?:[2468][048]|[13579][26])00)-02-29)$/;
 
 function trimKoreanWonInput({ value }: { value: unknown }): unknown {
     return typeof value === "string" ? value.trim() : value;
 }
 
-export class CreateClientDto {
+class ClientAllocationProviderDto {
+    @Allow()
+    slot!: ProviderSlot;
+
+    @Allow()
+    employeeId!: number;
+}
+
+class ClientAllocationAssignmentDto {
+    @Allow()
+    babyId?: string;
+
+    @Allow()
+    ordinal?: number;
+
+    @Allow()
+    providerSlot!: ProviderSlot | null;
+}
+
+class ClientAllocationDto {
+    @Allow()
+    fetalType?: FetalType;
+
+    @Allow()
+    babyCount?: number;
+
+    @ValidateIf((_, value) => Array.isArray(value))
+    @ValidateNested({ each: true })
+    @Type(() => ClientAllocationProviderDto)
+    providers?: ClientAllocationProviderDto[];
+
+    @ValidateIf((_, value) => Array.isArray(value))
+    @ValidateNested({ each: true })
+    @Type(() => ClientAllocationAssignmentDto)
+    babyAssignments?: ClientAllocationAssignmentDto[];
+
+    @Allow()
+    voucherIssuanceYear?: number;
+}
+
+export class CreateClientDto extends ClientAllocationDto {
     @IsString()
     name!: string;
 
@@ -94,6 +141,10 @@ export class CreateClientDto {
     @IsOptional()
     @IsDateString()
     endDate?: string | null;
+
+    @IsOptional()
+    @Matches(COPAYMENT_RECEIVED_DATE_PATTERN, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
+    copaymentReceivedDate?: string | null;
 
     @IsOptional()
     @IsBoolean()
@@ -169,7 +220,45 @@ export class CreateClientWithEmployeeActivationDto extends CreateClientDto {
     confirmedUnavailableEmployeeIds!: number[];
 }
 
-export class UpdateClientDto {
+class LegacyRecordBindingDto {
+    @IsUUID()
+    caseId!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(2_147_483_647)
+    babyOrdinal!: number;
+}
+
+export class ClientEndDateChangeDecisionDto implements ClientEndDateChangeDecision {
+    @IsIn(CLIENT_END_DATE_CHANGE_DECISION_KINDS)
+    kind!: ClientEndDateChangeDecision["kind"];
+
+    @IsString()
+    @Matches(/^[0-9a-f]{64}$/)
+    decisionKey!: string;
+}
+
+export class UpdateClientDto extends ClientAllocationDto {
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateNested()
+    @Type(() => LegacyRecordBindingDto)
+    legacyRecordBinding?: LegacyRecordBindingDto;
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateNested()
+    @Type(() => ClientEndDateChangeDecisionDto)
+    endDateChange?: ClientEndDateChangeDecisionDto;
+
+    @Allow()
+    expectedAllocationVersion?: string;
+
     @ValidateIf((_, value) => value !== undefined)
     @IsString()
     name?: string;
@@ -235,6 +324,10 @@ export class UpdateClientDto {
     endDate?: string | null;
 
     @IsOptional()
+    @Matches(COPAYMENT_RECEIVED_DATE_PATTERN, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
+    copaymentReceivedDate?: string | null;
+
+    @IsOptional()
     @IsBoolean()
     careCenter?: boolean | null;
 
@@ -294,10 +387,25 @@ export class UpdateClientDto {
     expectedEndDate?: string | null;
 }
 
+export class ClientEndDateChangePreviewDto {
+    @IsString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "endDate must be formatted as YYYY-MM-DD" })
+    endDate!: string;
+
+    @IsOptional()
+    @IsDateString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "expectedEndDate must be formatted as YYYY-MM-DD" })
+    expectedEndDate?: string | null;
+}
+
 /**
  * DTO for terminating a client's service
  */
 export class TerminateServiceDto {
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
     @IsOptional()
     @IsString()
     reason?: string;

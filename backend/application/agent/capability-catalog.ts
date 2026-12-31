@@ -45,10 +45,10 @@ const reads: CapabilityCatalogEntry[] = ([
     sideEffect: false,
 }));
 
-type WriteTuple = [string, string, string, CapabilityCatalogEntry["risk"], "structured" | "strong", "action-id" | "provider-key", string[]];
+type WriteTuple = [string, string, string, CapabilityCatalogEntry["risk"], "structured" | "strong", "action-id" | "provider-key", string[], string?];
 const writes: CapabilityCatalogEntry[] = ([
     ["clients.create", "clients", "Create a client: ask only for missing facts, complete read-only lookups first, then invoke the write tool immediately once required facts are resolved. Never ask the user for conversational confirmation; the structured proposal card is the sole mandatory approval.", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
-    ["clients.update", "clients", "Update an existing client after explicit approval", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
+    ["clients.update", "clients", "Update an existing client after explicit approval", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"], "1.1.0"],
     ["service-records.edit", "service-records", "Correct a client's 제공기록지 (service record) through the admin editor after explicit approval; this covers every editor change. Use for: 제공기록지 수정, 서비스 중단 후 재개, 관리사 교체, 회차 날짜 변경, 회차 내용 수정, 제공기록지 헤더 수정. Input: clientId (the client's numeric id; resolve it via clients.search first) and operations, a list applied in order to one editor draft. Pick the operation by the change: a pause, or a pause plus a 관리사 replacement, is resumeReplan (needs resumeDate, the first service day after the pause, and either fromSessionIndex, the first 회차 that moves, or pauseStartDate, the first day of the pause; add outgoingLastServedDate only when told the outgoing 관리사's last working day; name a DIFFERENT 관리사 via incomingEmployeeId (the positive numeric employee id from employees.search); incomingAssignmentId is a service-record assignment UUID, not an employee id; OMIT both handover fields when the same 관리사 continues or only one successor exists); one wrong 회차 date is dateMove (sessionIndex, toDate, optional shiftFollowing); the weekday pattern is schedule (serviceDays plus one date per 회차); a 회차's content is sessionContent (sessionIndex plus answers, etcService, notes or paymentConfirmed; never a date); the header is header (momName, momBirth, babyName, babyBirth, deliveryType, babyWeight). resumeReplan cannot be combined with dateMove, schedule or another date change in the same request. Ask the user for a missing resume date or a new 관리사 instead of guessing. When the editor needs an answer (for example which 관리사 takes over), this tool replies with the question and the choices: ask the user, then call it again with the answer. Never ask the user for conversational confirmation; the structured proposal card with the editor's before/after table is the sole mandatory approval.", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
     ["employees.create", "employees", "Create an employee after explicit approval", "reversible-write", "structured", "action-id", ["owner", "admin", "manager", "user"]],
     ["employees.update", "employees", "Update an employee after explicit approval", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
@@ -57,7 +57,7 @@ const writes: CapabilityCatalogEntry[] = ([
     ["messages.updateTemplate", "messages", "Update a message template after explicit approval", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
     ["consultations.markRead", "consultations", "Mark a consultation inquiry read after approval", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
     ["drafts.update", "drafts", "Update a pending client draft through the canonical draft use case", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
-    ["drafts.confirm", "drafts", "Confirm a pending client draft through the canonical draft workflow", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"]],
+    ["drafts.confirm", "drafts", "Confirm a pending client draft through the canonical draft workflow", "reversible-write", "structured", "action-id", ["owner", "admin", "manager"], "1.1.0"],
     ["files.delete", "files", "Delete an authorized file after strong approval", "irreversible-write", "strong", "action-id", ["owner", "admin", "manager"]],
     ["admin.createBranch", "admin", "Create a branch after owner-only strong approval", "privileged-administration", "strong", "action-id", ["owner"]],
     ["website.updateSettings", "website", "Update website settings after approval", "reversible-write", "structured", "action-id", ["owner"]],
@@ -70,10 +70,10 @@ const writes: CapabilityCatalogEntry[] = ([
     ["automation.setActive", "automation", "Enable or disable a message automation rule after strong approval", "external-side-effect", "strong", "action-id", ["owner", "admin", "manager"]],
     ["automation.delete", "automation", "Delete a message automation rule and cancel pending jobs after strong approval", "irreversible-write", "strong", "action-id", ["owner", "admin", "manager"]],
     ["notifications.test", "notifications", "Persist a test notification and attempt web push after explicit approval", "external-side-effect", "strong", "action-id", ["owner", "admin"]],
-] as WriteTuple[]).map(([name, domain, description, risk, approvalPolicy, idempotencyPolicy, requiredRoles]) => ({
+] as WriteTuple[]).map(([name, domain, description, risk, approvalPolicy, idempotencyPolicy, requiredRoles, version = "1.0.0"]) => ({
     name,
     domain,
-    version: "1.0.0",
+    version,
     description,
     risk,
     requiredRoles,

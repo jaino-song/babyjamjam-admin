@@ -56,6 +56,13 @@ import { observePreBookingRecordLinkAssignment } from "infrastructure/database/r
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { isReviewerTempSave } from "domain/utils/eformsign-status-code";
+
+/** A reviewer-step temp save (001/06) registers like the review request (070). */
+function isAutoRegistrationEligible(document: { statusType: string; stepType: string | null | undefined }): boolean {
+    return AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)
+        || isReviewerTempSave(document.statusType, document.stepType);
+}
 
 /**
  * The schedule invariant policy signals a double-booking with a
@@ -206,6 +213,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                 customerPhone: true,
                 detailPayload: true,
                 statusType: true,
+                stepType: true,
                 branchId: true,
                 clientId: true,
                 createdDate: true,
@@ -318,7 +326,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
             );
         const creationBranchId = options.linkExistingOnly
             ? null
-            : AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)
+            : isAutoRegistrationEligible(document)
                 && candidate?.phone === phone
                 ? await this.resolveAutoRegistrationBranch(
                     document.branchId,
@@ -608,6 +616,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                                 customerPhone: true,
                                 detailPayload: true,
                                 statusType: true,
+                                stepType: true,
                                 branchId: true,
                                 clientId: true,
                                 createdDate: true,
@@ -713,7 +722,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                             // automatically only in an allowed status. This is the point
                             // both the lock-surface and the plain path pass through; the
                             // lock-surface path re-checks the status re-read under the lock.
-                            if (!isEformsignAutoLinkEligibleStatus(document.statusType)) {
+                            if (!isEformsignAutoLinkEligibleStatus(document.statusType, document.stepType)) {
                                 return { status: "not_completed" };
                             }
                             const matched = matches[0]!;
@@ -756,6 +765,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                                         clientId: true,
                                         createdDate: true,
                                         statusType: true,
+                                        stepType: true,
                                         voidedAt: true,
                                     },
                                 });
@@ -769,7 +779,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                                 }
                                 // The status may have moved to a non-linkable one between
                                 // the unlocked read and the document lock: nothing written.
-                                if (!isEformsignAutoLinkEligibleStatus(current.statusType)) {
+                                if (!isEformsignAutoLinkEligibleStatus(current.statusType, current.stepType)) {
                                     return { status: "not_completed" };
                                 }
                                 const currentPointerClientIds = await this.findOtherPointerClientIds(transaction, {
@@ -832,7 +842,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                         if (!creationBranchId) {
                             return { status: "no_branch" };
                         }
-                        if (!AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)) {
+                        if (!isAutoRegistrationEligible(document)) {
                             return { status: "not_completed" };
                         }
                         if (!candidate || candidate.phone !== params.phone) {
@@ -1233,18 +1243,9 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
             },
             orderBy: { id: "asc" },
         });
-        const initialCase = await transaction.service_record_case.findUnique({
-            where: { clientId: params.clientId },
-            select: { id: true, branchId: true, clientId: true },
-        });
-        const caseId = initialCase?.branchId === branchId && initialCase.clientId === params.clientId
-            ? initialCase.id
-            : null;
-
         await lockServiceRecordWriteSet(transaction, {
             branchId,
             clientId: params.clientId,
-            caseId,
             expectedScheduleIds: initialSchedules.map((schedule) => schedule.id),
             scheduleIds: initialSchedules.map((schedule) => schedule.id),
             employeeIds: initialSchedules.flatMap((schedule) => [
@@ -1261,21 +1262,14 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
         if (!rereadClient || rereadClient.branchId !== branchId) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
         }
-        const rereadCase = await transaction.service_record_case.findUnique({
-            where: { clientId: params.clientId },
-            select: { id: true, branchId: true, clientId: true },
+        const cases = await transaction.service_record_case.findMany({
+            where: { branchId, clientId: params.clientId }, select: { id: true },
         });
-        if (
-            rereadCase
-            && (rereadCase.branchId !== branchId || rereadCase.clientId !== params.clientId)
-        ) {
-            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
-        }
         return {
             branchId,
             client: rereadClient,
             schedules: initialSchedules,
-            caseId: rereadCase?.id ?? null,
+            caseId: cases.length === 1 ? cases[0]!.id : null,
         };
     }
 
@@ -1759,6 +1753,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
             eDocId: string | null;
         },
     ): Promise<boolean> {
+        if (!client.branchId) return false;
         const currentDocument = await transaction.eformsign_doc.findUnique({
             where: { documentId: document.documentId },
             select: {
@@ -1784,8 +1779,8 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
             )
         ) return false;
 
-        const ownerCase = await transaction.service_record_case.findUnique({
-            where: { clientId: client.id },
+        const cases = await transaction.service_record_case.findMany({
+            where: { branchId: client.branchId, clientId: client.id },
             select: {
                 id: true,
                 branchId: true,
@@ -1795,6 +1790,12 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                 currentUsableDocumentVersion: true,
             },
         });
+        if (cases.length > 1) {
+            return (currentDocument.serviceRecordCaseId ?? null) === null && (currentDocument.revisionId ?? null) === null
+                && cases.every((record) => record.currentRevisionId === null
+                    && record.currentUsableRevisionId === null && record.currentUsableDocumentVersion === null);
+        }
+        const [ownerCase] = cases;
         if (!ownerCase) {
             return (currentDocument.revisionId ?? null) === null
                 && (currentDocument.serviceRecordCaseId ?? null) === null;
@@ -2008,9 +2009,9 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
         if (!this.serviceRecordLifecycleService) return;
         try {
             if (transaction) {
-                await this.serviceRecordLifecycleService.ensureForClient(clientId, transaction, calendar);
+                await this.serviceRecordLifecycleService.ensureAllForClient(clientId, transaction, calendar);
             } else {
-                await this.serviceRecordLifecycleService.ensureForClient(clientId);
+                await this.serviceRecordLifecycleService.ensureAllForClient(clientId);
             }
         } catch (error) {
             const errorType = error instanceof Error ? error.name : "UnknownError";

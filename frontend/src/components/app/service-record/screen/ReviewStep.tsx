@@ -16,7 +16,7 @@ import { ReviewRow, ReviewRowGrid, ReviewSection, StickyActionBar } from "@/comp
 
 import { ADMIN_MODE, DayPageHead } from "./DayPageStep";
 import { Badge } from "@/components/ui/badge";
-import { getAdminSessionStatus } from "./sessionStatus";
+import { getAdminSessionStatus, isDatedUnsignedSession } from "./sessionStatus";
 
 const SOURCE_COMPONENT = "ReviewStep";
 
@@ -50,6 +50,7 @@ export type ReviewStepProps = Pick<
      * Replaces the submit button inside the sticky bar (SRW:1020-1023). Required: the
      * admin wizard always passes it, so SRW's fallback button (SRW:1024) is not built.
      */
+    babyLabel?: string | null;
     adminSessionAction: NonNullable<ServiceRecordWizardSlots["adminSessionAction"]>;
 };
 
@@ -96,6 +97,7 @@ function ReviewFieldRow({
 export function ReviewStep({
     "data-component": root,
     context,
+    babyLabel,
     day,
     draft,
     editing,
@@ -134,6 +136,7 @@ export function ReviewStep({
         adminEdited: Boolean(adminEditedSessionIndexes?.has(day)),
         done: Boolean(lockedDays?.has(day)),
         adminEditing: !readOnly,
+        unsubmitted: isDatedUnsignedSession(currentSession),
     });
     const displayDate = (date: string) => date
         ? `${formatShortDate(date)}(${"일월화수목금토"[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]})`
@@ -195,7 +198,7 @@ export function ReviewStep({
                             key={section.id}
                             data-component={`${reviewComponent}_section`}
                             titleId={`${reviewComponent}_section_${section.id}-title`}
-                            title={section.title}
+                            title={section.id === "baby" ? babyLabel ?? section.title : section.title}
                             tone={section.tone === "finish" ? "etc" : section.tone}
                             // SRW:418 - the edit buttons are absent (not disabled) unless editing and not read-only.
                             onEdit={editing && !readOnly ? () => onEditSection(sectionIndex) : undefined}

@@ -1,9 +1,9 @@
 import * as React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { ContractDocumentJobDetail } from "@/components/app/contracts/ContractDocumentJobDetail";
 import type { ContractDocumentJob } from "@/components/app/contracts/ContractDocumentJobsPopover";
-import { describeFailurePopup, describeJobFailureDetail } from "@/features/document-jobs/failure-popup-copy";
+import { describeFailurePopup, describeJobFailureDetail, isRecoverableJob } from "@/features/document-jobs/failure-popup-copy";
 import { makeJob } from "@/features/document-jobs/testing/jobs-test-utils";
 import { api } from '@/lib/api/client';
 
@@ -24,6 +24,57 @@ describe("describeFailurePopup", () => {
       description: "김하늘 님 · 검토완료를 자동으로 처리하지 못했어요. 계약서에서 다시 처리해 주세요.",
       actionLabel: "직접 처리하기",
     });
+  });
+
+  it("states the cause when a finalization failed because the end date is before the contract start", () => {
+    expect(describeFailurePopup(makeJob({
+      jobType: "finalize_document", recoveryKind: "manual_send", lastErrorCode: "END_DATE_BEFORE_CONTRACT_START",
+    }))).toEqual({
+      title: "검토완료 처리 실패",
+      description: "김하늘 님 · 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
+      actionLabel: "확인하기",
+    });
+  });
+});
+
+describe("end date before the contract start", () => {
+  const REFUSED: ContractDocumentJob = {
+    jobId: "refused-job", jobType: "finalize_document", status: "failed", source: "staff",
+    recoveryKind: "manual_send", documentKind: "service_contract", displayOperation: "review",
+    lastErrorCode: "END_DATE_BEFORE_CONTRACT_START",
+  };
+  const CAUSE = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
+  const START_CHANGED = "서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.";
+
+  it("gives the job detail the cause, the start-date point and a recovery action that does not say send", () => {
+    expect(describeJobFailureDetail(REFUSED)).toEqual({
+      reason: `${CAUSE} ${START_CHANGED}`,
+      nextAction: "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
+      actionKind: "manual_send",
+      actionLabel: "확인하고 처리하기",
+    });
+  });
+
+  it("gives the nightly run the cause and no action, since it has no recovery", () => {
+    const detail = describeJobFailureDetail({ ...REFUSED, source: "auto_finalize", recoveryKind: null });
+    expect(detail).toEqual({
+      reason: `${CAUSE} ${START_CHANGED}`,
+      nextAction: "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
+    });
+  });
+
+  it("stays recoverable, so the failure popup opens the recovery dialog instead of leaving it uncleared", () => {
+    expect(isRecoverableJob(REFUSED)).toBe(true);
+    expect(isRecoverableJob({ ...REFUSED, source: "auto_finalize", recoveryKind: null })).toBe(false);
+  });
+
+  it("shows the cause and the recovery button in the job detail", () => {
+    const onRecover = jest.fn();
+    render(React.createElement(ContractDocumentJobDetail, { job: REFUSED, onRecover }));
+    expect(screen.getByText(`${CAUSE} ${START_CHANGED}`)).toBeTruthy();
+    expect(screen.queryByText("수동 전송")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "확인하고 처리하기" }));
+    expect(onRecover).toHaveBeenCalledWith("refused-job", expect.anything());
   });
 });
 
@@ -205,4 +256,12 @@ it.each([["manual_send", "수동 전송"], ["verify_result", "결과 확인"]] a
   expect(describeJobFailureDetail(job)).toMatchObject({ actionKind: recoveryKind, actionLabel });
   render(React.createElement(ContractDocumentJobDetail, { job }));
   expect(screen.getByRole("link", { name: actionLabel })).toBeInTheDocument();
+});
+
+it.each([
+  ["END_DATE_BEFORE_CONTRACT_START", "종료일이 계약서에 적힌 시작일보다 빨라서 계약서에 반영하지 않았어요."],
+  ["VALIDATION_FAILED", "바뀐 종료일을 계약서에 반영하지 못했어요."],
+])("an end date sync refused with %s never reads as a failed completion", (lastErrorCode, reason) => {
+  const job = { ...FAILURE_JOB, documentKind: "service_contract" as const, displayOperation: "end_date_sync" as const, lastErrorCode };
+  expect(describeJobFailureDetail(job)).toEqual({ reason, nextAction: "고객 정보와 계약서의 날짜를 확인해 주세요." });
 });

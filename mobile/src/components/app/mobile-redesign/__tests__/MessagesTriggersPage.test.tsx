@@ -56,16 +56,19 @@ jest.mock("@/components/app/mobile-redesign/ClientRegistrationPolicySettings", (
 jest.mock("@/components/app/mobile-redesign/MessageTriggerList", () => ({
   MessageTriggerList: ({
     canManage,
+    automationSettings,
     onCreate,
     onEdit,
     onEditGroup,
   }: {
     canManage: boolean;
+    automationSettings?: ReactElement | "loading";
     onCreate?: () => void;
     onEdit?: (rule: MockRule) => void;
     onEditGroup?: (group: MessageTriggerRuleGroupView) => void;
   }) => (
     <div data-testid="message-trigger-list">
+      {automationSettings === "loading" ? <div data-testid="automation-settings-placeholder" /> : automationSettings}
       {canManage ? <button type="button" onClick={onCreate}>+ 규칙</button> : null}
       {canManage && mockGroups[0] ? <button type="button" onClick={() => onEditGroup?.(mockGroups[0])}>그룹 편집 열기</button> : null}
       {canManage && mockRules[0] ? (
@@ -76,8 +79,14 @@ jest.mock("@/components/app/mobile-redesign/MessageTriggerList", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/MessageTriggerEditor", () => ({
-  MessageTriggerEditor: ({ "data-component": dataComponent }: { "data-component": string }) => (
-    <div data-component={dataComponent}>규칙 편집 화면</div>
+  MessageTriggerEditor: ({ "data-component": dataComponent, onDirtyChange }: {
+    "data-component": string;
+    onDirtyChange: (dirty: boolean) => void;
+  }) => (
+    <>
+      <div data-component={dataComponent}>규칙 편집 화면</div>
+      <button type="button" onClick={() => onDirtyChange(true)}>규칙 수정</button>
+    </>
   ),
 }));
 
@@ -168,6 +177,16 @@ describe("MessagesTriggersPage", () => {
     expect(messageRuleGroupsApi.list).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["SERVICE_RECORD_REMINDER", "SERVICE_RECORD_MISSED_DATES"] as const)("never opens the editor for the system rule %s, even from a deep link", async (templateKey) => {
+    mockSearchParams = new URLSearchParams({ item: "rule-uuid-reminder" });
+    mockRules = [{ ...createRule("rule-uuid-reminder"), branchId: null, recipientType: "PRIMARY_EMPLOYEE", templateKey }];
+    const view = render(<MessagesTriggersPage />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/messages/automation", { scroll: false }));
+    expect(screen.queryByText("규칙 편집 화면")).not.toBeInTheDocument();
+    expectListVisible(view.container);
+  });
+
   it("uses the shared sliding card and list pane for mobile automation", () => {
     const { container } = render(<MessagesTriggersPage />);
 
@@ -208,6 +227,20 @@ describe("MessagesTriggersPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "자동 전송 목록으로 돌아가기" }));
 
     expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks in one paragraph before leaving a dirty rule", () => {
+    mockRules = [createRule()];
+    mockSearchParams = new URLSearchParams({ item: "rule-1" });
+    render(<MessagesTriggersPage />);
+    fireEvent.click(screen.getByRole("button", { name: "규칙 수정" }));
+    fireEvent.click(screen.getByRole("button", { name: "자동 전송 목록으로 돌아가기" }));
+
+    const dialog = screen.getByRole("dialog", { name: "변경 내용을 취소할까요?" });
+    expect(dialog).toHaveAccessibleDescription("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?");
+    expect(screen.getByText("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?")).toHaveClass("text-balance");
+    expect(mockBack).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it.each(["new", "rule-1"])(
@@ -258,6 +291,30 @@ describe("MessagesTriggersPage", () => {
     expectDetailVisible(container);
     expect(screen.getByText("규칙 편집 화면")).toBeInTheDocument();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("reserves settings while authority is loading and only mounts policy controls for a manager", () => {
+    const manager = { branchId: "branch-1", role: "user", branchRole: "manager" };
+    mockUseGetAuthUser.mockReturnValue({ isPending: true });
+    const { rerender } = render(<MessagesTriggersPage />);
+    expect(screen.getByTestId("automation-settings-placeholder")).toBeInTheDocument();
+    expect(screen.queryByTestId("client-registration-policy")).not.toBeInTheDocument();
+
+    mockUseGetAuthUser.mockReturnValue({ data: manager });
+    rerender(<MessagesTriggersPage />);
+    expect(screen.queryByTestId("automation-settings-placeholder")).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-registration-policy")).toBeInTheDocument();
+
+    mockUseGetAuthUser.mockReturnValue({ data: manager, isFetching: true });
+    rerender(<MessagesTriggersPage />);
+    expect(screen.getByTestId("automation-settings-placeholder")).toBeInTheDocument();
+    expect(screen.queryByTestId("client-registration-policy")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ 규칙" })).not.toBeInTheDocument();
+
+    mockUseGetAuthUser.mockReturnValue({ data: { ...manager, branchRole: "staff" } });
+    rerender(<MessagesTriggersPage />);
+    expect(screen.queryByTestId("automation-settings-placeholder")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("client-registration-policy")).not.toBeInTheDocument();
   });
 
   it("keeps an authorized detail open during refetch and closes it after demotion", () => {

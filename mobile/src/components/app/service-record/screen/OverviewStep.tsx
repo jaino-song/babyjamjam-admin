@@ -1,5 +1,6 @@
 "use client";
 
+import { CalendarPlus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatShortDate, resolvePlannedDates, type ServiceRecordWizardProps } from "@babyjamjam/service-record-ui";
 
@@ -40,7 +41,9 @@ export type OverviewStepProps = Pick<
     /** The step only renders with a loaded context (SRW:813). */
     context: NonNullable<ServiceRecordWizardProps["context"]>;
     /** Reopens the how-to guide; the 사용방법 button is hidden without it. */
+    onAddMissingSession?: () => void;
     onOpenGuide?: () => void;
+    readOnly?: boolean;
 };
 
 /**
@@ -58,7 +61,9 @@ export function OverviewStep({
     openDays,
     isRecordFinalized,
     onOpenDay,
+    onAddMissingSession,
     onOpenGuide,
+    readOnly = false,
 }: OverviewStepProps) {
     const [guideHintVisible, setGuideHintVisible] = useState(false);
     const guideHintChecked = useRef(false);
@@ -75,7 +80,7 @@ export function OverviewStep({
     const child = (suffix: string) => `${root}_${suffix}`;
     const { displayDateForSession } = resolvePlannedDates({ context, day, adminMode: false, draft, defaultDate });
     const nextSessionIndex = nextOpenDay();
-    const openIndexes = openDays?.() ?? [nextSessionIndex];
+    const openIndexes = readOnly ? [] : (openDays?.() ?? [nextSessionIndex]);
 
     return (
         <>
@@ -111,7 +116,7 @@ export function OverviewStep({
                     ) : null}
                 </div>
                 <p data-component={child("body_overview-help")} className="text-base text-v3-text-muted">
-                    {OVERVIEW_HELP_COPY}
+                    {readOnly ? "현재 이 기록지에 입력할 수 없어요." : OVERVIEW_HELP_COPY}
                 </p>
                 <DayCardGrid data-component={child("body_day-grid")}>
                     {Array.from({ length: context.totalSessions }, (_, index) => index + 1).map((sessionIndex) => {
@@ -120,7 +125,7 @@ export function OverviewStep({
                         const open = !done && openIndexes.includes(sessionIndex);
                         const serviceDate = displayDateForSession(sessionIndex, session);
                         // 저장된 회차만 날짜를 표시하고, 마지막 제출 회차 바로 다음 회차까지의 모든 미제출 회차를 입력할 수 있다.
-                        const state: DayCardState = done ? "done" : open ? "current" : "locked";
+                        const state: DayCardState = done ? "done" : session?.insertedBlank ? "inserted" : open ? "current" : "locked";
                         const disabled = (!done && !open) || isRecordFinalized;
                         return (
                             <DayCard
@@ -137,14 +142,21 @@ export function OverviewStep({
                     })}
                 </DayCardGrid>
             </div>
-            {lockedDays.size < context.totalSessions && (
+            {!readOnly && lockedDays.size < context.totalSessions && (
                 <StickyActionBar data-component={child("body_overview-actions")}>
+                    {onAddMissingSession && (
+                        <Button data-component={child("body_overview-add-date")} type="button" variant="v3-outline" size="md"
+                            className="text-base h-auto min-h-[46px] gap-1 px-1 whitespace-normal break-keep py-2 leading-tight"
+                            disabled={isRecordFinalized} onClick={onAddMissingSession}>
+                            <CalendarPlus aria-hidden="true" />누락 회차 추가
+                        </Button>
+                    )}
                     <Button
                         type="button"
                         variant="v3"
                         size="md"
                         data-component={child("body_overview-start")}
-                        className="text-base h-auto min-h-[46px] whitespace-normal break-keep py-2 leading-tight"
+                        className="text-base h-auto min-h-[46px] px-1 whitespace-normal break-keep py-2 leading-tight"
                         disabled={isRecordFinalized}
                         onClick={() => onOpenDay(nextSessionIndex)}
                     >

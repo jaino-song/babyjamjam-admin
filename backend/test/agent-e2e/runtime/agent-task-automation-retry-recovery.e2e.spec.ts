@@ -1,4 +1,5 @@
 import type { INestApplication } from "@nestjs/common";
+import { SchedulerRegistry } from "@nestjs/schedule";
 import { Test } from "@nestjs/testing";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
@@ -492,9 +493,13 @@ describeAgentE2E("task automation durable retry and recovery", () => {
             .compile();
         app = moduleRef.createNestApplication();
         await app.init();
-        // The guarded runner keeps background schedulers in standby so an AppModule
-        // integration test cannot start unrelated cron work. This spec invokes the
-        // retry cycle explicitly, so grant only that in-process call the lease gate.
+        const schedulerRegistry = app.get(SchedulerRegistry);
+        for (const name of schedulerRegistry.getIntervals()) {
+            schedulerRegistry.deleteInterval(name);
+        }
+        await Promise.all(Array.from(schedulerRegistry.getCronJobs().values(), (job) => job.stop()));
+
+        // The explicit retry call still checks the scheduler lease.
         jest.spyOn(app.get(SchedulerLeaseService), "holdsLease").mockReturnValue(true);
         sendSms = jest.spyOn(app.get(AligoService), "sendSms");
     }, 30_000);

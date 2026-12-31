@@ -14,6 +14,7 @@ import {
   type ReactElement,
 } from "react";
 import { useSearchParams } from "next/navigation";
+import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import {
   MESSAGE_EVENT_LABELS,
   MESSAGE_HISTORY_STATUS_LABELS,
@@ -59,9 +60,6 @@ import {
   type ServerSystemTemplate,
   type SystemTemplateCatalogItem,
 } from "@/features/system-templates/catalog";
-import {
-  SMS_TRIGGER_TO_SYSTEM_TEMPLATE,
-} from "@/features/message-triggers/channel";
 import type {
   TriggerEventType,
   TriggerRecipientType,
@@ -99,7 +97,8 @@ import {
   type AutoFillMsgCardVariableItem,
 } from "@/components/app/messages/templates/AutoFillMsgCard";
 import { MsgField } from "@/components/app/messages/templates/MsgField";
-import { serviceInfoMsgTemplate } from "@/components/app/messages/templates/messageTemplate/serviceInfoMsg";
+import { ScheduledMessageBody } from "@/components/app/messages/ScheduledMessageBody";
+import { useScheduledJobMessageBody } from "@/components/app/messages/useScheduledJobMessageBody";
 import {
   Select,
   SelectContent,
@@ -111,7 +110,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StatusBadge } from "@/components/app/ui/status-badge";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
-import { renderTemplate } from "@/lib/template-utils";
 import { cn } from "@/lib/utils";
 import type { TemplateVariable as EditorTemplateVariable } from "@/lib/template/types";
 import { syncMessageDraftScope } from "@/stores/message-draft-scope";
@@ -151,6 +149,7 @@ import type { TemplateMessageFormLayout } from "@/components/app/messages/forms/
 import { MessageTenantApplicationSettings } from "@/components/app/messages/MessageTenantApplicationSettings";
 import {
   MessageApprovalGate,
+  useMessageSenderApproval,
 } from "@/components/app/messages/MessageApprovalGate";
 import { TriggerRulesManager } from "@/components/app/messages/TriggerRulesManager";
 import { Button } from "@/components/ui/button";
@@ -158,7 +157,6 @@ import {
   APP_CONTENT_BODY_CARD_CLASS_NAME,
   AppContentCard,
 } from "@/components/ui/app-surface";
-
 type BuiltinTemplateType = LegacyBuiltinTemplateType;
 type TemplateFilter = "builtin" | "branch";
 
@@ -432,48 +430,6 @@ function formatScheduledDetailDate(dateString: string) {
   return formatMessageDateTimeDetail(dateString);
 }
 
-type ScheduledJobPayloadWithMessageBody = UpcomingMessageTriggerJob["payload"] & {
-  messageBody?: string | null;
-};
-
-function getScheduledJobPayloadMessageBody(job: UpcomingMessageTriggerJob | null) {
-  const payload = job?.payload as ScheduledJobPayloadWithMessageBody | undefined;
-  const messageBody = payload?.messageBody;
-
-  return typeof messageBody === "string" ? messageBody.trim() : "";
-}
-
-function getScheduledJobTemplateVariables(job: UpcomingMessageTriggerJob) {
-  return {
-    name: job.payload.recipientName,
-    clientName: job.payload.recipientName,
-    phone: job.payload.recipientPhone,
-    ...job.payload.templateVariables,
-  };
-}
-
-function getScheduledJobFallbackMessage(job: UpcomingMessageTriggerJob, variables: Record<string, string>) {
-  if (job.templateKey === "SERVICE_INFO") {
-    return serviceInfoMsgTemplate({ name: variables.name?.trim() || "{{name}}" });
-  }
-
-  return "예약 발송 메시지 본문을 불러올 수 없어요.";
-}
-
-function buildScheduledJobMessageBody(job: UpcomingMessageTriggerJob | null, systemTemplateContent?: string) {
-  if (!job) return "";
-
-  const payloadMessageBody = getScheduledJobPayloadMessageBody(job);
-  if (payloadMessageBody) return payloadMessageBody;
-
-  const variables = getScheduledJobTemplateVariables(job);
-  if (systemTemplateContent) {
-    return renderTemplate(systemTemplateContent, variables);
-  }
-
-  return getScheduledJobFallbackMessage(job, variables);
-}
-
 const FormComponents: Record<
   BuiltinTemplateType,
   React.ComponentType<{
@@ -710,13 +666,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
 
   const selectedJobPhone = selectedJob?.recipientPhone ?? selectedJob?.payload.recipientPhone ?? "-";
   const selectedJobVariables = selectedJob ? Object.entries(selectedJob.payload.templateVariables) : [];
-  const selectedJobSystemTemplateKey = selectedJob ? SMS_TRIGGER_TO_SYSTEM_TEMPLATE[selectedJob.templateKey] ?? "" : "";
-  const activeBranchId = useActiveBranchId();
-  const { data: selectedJobSystemTemplate } = useSystemTemplate(selectedJobSystemTemplateKey, {
-    scope: "branch",
-    branchId: activeBranchId,
-  });
-  const selectedJobMessageBody = buildScheduledJobMessageBody(selectedJob, selectedJobSystemTemplate?.content);
+  const selectedJobMessageBody = useScheduledJobMessageBody(selectedJob);
   const handleScheduledDetailTabChange = useCallback((key: string) => {
     if (key === "info" || key === "message") {
       setScheduledDetailTab(key);
@@ -1248,13 +1198,16 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
                     contentClassName="flex flex-1"
                   >
                     <div
-                      data-component="desktop_messages_sections_upcoming-detail-message_generated-msg-detail-content-body"
+                      data-component="desktop_messages_sections_upcoming-detail-message_body_generated-msg-detail-content-body"
                       className={cn(
                         "flex min-h-[320px] flex-1",
                         APP_CONTENT_BODY_CARD_CLASS_NAME,
                       )}
                     >
-                      <MsgField label="메시지 내용" value={selectedJobMessageBody} />
+                      <ScheduledMessageBody
+                        state={selectedJobMessageBody}
+                        dataComponent="desktop_messages_sections_upcoming-detail-message_body_generated-msg-detail-content-body"
+                      />
                     </div>
                   </InfoCard>
                 ),
@@ -1317,11 +1270,18 @@ export default function MessagesPage() {
     useState<TemplateSendFormSubmitState | null>(null);
   const activeBranchId = useActiveBranchId();
   const messageSections = useMessageSections();
+  const { isLoading: isAuthUserLoading } = useGetAuthUser();
+  const { data: senderApproval } = useMessageSenderApproval();
 
   // A locked section (auth and approval load after mount) is not opened by the link.
   const requestedSection = messageSections.find((section) => section.id === requestedSectionId);
   const activeSection: MessageSectionId =
     pickedSectionId ?? (requestedSection && !requestedSection.disabled ? requestedSection.id : "send");
+  const isTriggerEntryPending =
+    pickedSectionId === null &&
+    requestedSectionId === "triggers" &&
+    isAuthUserLoading &&
+    senderApproval?.isApproved !== false;
 
   const {
     data: userTemplatesData,
@@ -1443,16 +1403,16 @@ export default function MessagesPage() {
       ? { kind: "system" as const, key: parsed.data }
       : undefined;
   }, [selectedSystemTemplateKey, selectedUserTemplate]);
-  const {
-    data: selectedSystemTemplateDetail,
-    isLoading: isLoadingSystemTemplateDetail,
-    isError: isSystemTemplateDetailError,
-    isFetching: isFetchingSystemTemplateDetail,
-    refetch: refetchSystemTemplateDetail,
-  } = useSystemTemplate(selectedSystemTemplateKey, {
+  const systemTemplateDetailQuery = useSystemTemplate(selectedSystemTemplateKey, {
     scope: "branch",
     branchId: activeBranchId,
   });
+
+  const selectedSystemTemplateDetail = systemTemplateDetailQuery.data?.templateKey === selectedSystemTemplateKey
+    ? systemTemplateDetailQuery.data : undefined;
+  const isSystemTemplateEditorLoading =
+    isBuiltin && activeSection === "templates" && !selectedSystemTemplateDetail &&
+    (systemTemplateDetailQuery.isLoading || systemTemplateDetailQuery.isPaused);
   const selectedSystemTemplatePreview =
     selectedSystemTemplateDetail ?? (isBuiltin ? selectedTemplateItem?.template ?? null : null);
   const selectedSystemTemplatePreviewVariables = useMemo<EditorTemplateVariable[]>(() => {
@@ -1574,6 +1534,7 @@ export default function MessagesPage() {
     requiresRecipientName,
     deliveryMode,
     serviceRecordLinkPreparation,
+    onServiceRecordLinkRejected,
     receiptLinkPreparation,
     templateReady = true,
   }) => {
@@ -1591,12 +1552,13 @@ export default function MessagesPage() {
           templateId={activeTemplateId ?? selectedTemplateTitle}
           templateRef={selectedSmsTemplateRef}
           templateName={selectedTemplateTitle}
-          message={templatePreviewMessage}
+          message={serviceRecordLinkPreparation?.previewContent ?? templatePreviewMessage}
           branchId={activeBranchId}
           templateReady={templateReady}
           requiresRecipientName={requiresRecipientName}
           deliveryMode={deliveryMode}
           serviceRecordLinkPreparation={serviceRecordLinkPreparation}
+          onServiceRecordLinkRejected={onServiceRecordLinkRejected}
           receiptLinkPreparation={receiptLinkPreparation}
           className="max-xl:min-w-0 xl:h-full"
           formId={TEMPLATE_SEND_FORM_ID}
@@ -1662,7 +1624,7 @@ export default function MessagesPage() {
   // content is on screen; without it, the list-item fallback that feeds the card
   // or preview is not the template's information, so the failure title applies.
   const systemTemplateDetailLoadNotice =
-    isBuiltin && isSystemTemplateDetailError ? (
+    isBuiltin && systemTemplateDetailQuery.isError ? (
       <QueryErrorState
         dataComponent="desktop_messages_sections_templates_split-layout_detail-panel_detail-load-error"
         size="inline"
@@ -1672,8 +1634,8 @@ export default function MessagesPage() {
             ? "최신 정보를 불러오지 못했습니다"
             : "선택한 템플릿 정보를 불러오지 못했습니다"
         }
-        onRetry={() => void refetchSystemTemplateDetail()}
-        isRetrying={isFetchingSystemTemplateDetail}
+        onRetry={() => void systemTemplateDetailQuery.refetch()}
+        isRetrying={systemTemplateDetailQuery.isFetching}
       />
     ) : null;
   const selectedTemplateFormContent = (
@@ -1702,13 +1664,15 @@ export default function MessagesPage() {
         />
       ) : null}
 
-      {isBuiltin && activeSection === "templates" && selectedSystemTemplateDetail ? (
+      {isBuiltin && activeSection === "templates" && (selectedSystemTemplateDetail || isSystemTemplateEditorLoading) ? (
         <SystemTemplateEditor
           ref={systemTemplateEditorRef}
-          key={`${activeBranchId ?? "unavailable"}:${selectedSystemTemplateDetail.templateKey}`}
+          // Same key while the detail loads and after it arrives, so the editor frame persists.
+          key={`${activeBranchId ?? "unavailable"}:${selectedSystemTemplateKey}`}
           // Registry keys can be added server-side before the shared package
-          // union is updated; the editor consumes the same wire shape.
-          template={selectedSystemTemplateDetail as SystemTemplate}
+          // union is updated; the editor consumes the same wire shape. Without the
+          // detail the editor is a locked frame: no default text becomes a draft.
+          template={selectedSystemTemplateDetail as SystemTemplate | undefined}
           scope="branch"
           branchId={activeBranchId}
           dataComponent="desktop_messages_sections_templates_split-layout_detail-panel_editor"
@@ -1726,7 +1690,11 @@ export default function MessagesPage() {
           description="선택한 템플릿의 내용을 확인하세요."
           contentClassName="min-h-0"
         >
-          <MsgField label="템플릿 내용" value={templatePreviewMessage} />
+          <MsgField
+            label="템플릿 내용"
+            dataComponent="desktop_messages_sections_template-detail-readonly-content_body_field"
+            value={templatePreviewMessage}
+          />
         </AppContentCard>
       ) : null}
 
@@ -1740,19 +1708,19 @@ export default function MessagesPage() {
   const systemTemplateFooter =
     isBuiltin &&
     activeSection === "templates" &&
-    selectedSystemTemplateDetail ? (
+    (selectedSystemTemplateDetail || isSystemTemplateEditorLoading) ? (
       <DetailPanelFooterActions data-component="desktop_messages_sections_templates_split-layout_detail-panel_footer_actions">
         <Button
           data-component="desktop_messages_sections_templates_split-layout_detail-panel_footer_reset-button"
           variant="outline"
-          disabled={!systemTemplateDraft?.isDirty || isSystemTemplateSaving}
+          disabled={isSystemTemplateEditorLoading || !systemTemplateDraft?.isDirty || isSystemTemplateSaving}
           onClick={() => systemTemplateEditorRef.current?.reset()}
         >
           되돌리기
         </Button>
         <Button
           data-component="desktop_messages_sections_templates_split-layout_detail-panel_footer_save-button"
-          disabled={!systemTemplateDraft?.isDirty || !systemTemplateDraft.isValid || isSystemTemplateSaving}
+          disabled={isSystemTemplateEditorLoading || !systemTemplateDraft?.isDirty || !systemTemplateDraft.isValid || isSystemTemplateSaving}
           onClick={() => void systemTemplateEditorRef.current?.save()}
           loading={isSystemTemplateSaving}
           loadingLabel="저장 중"
@@ -1768,6 +1736,7 @@ export default function MessagesPage() {
       historyState={historyListState}
       sections={messageSections}
       activeId={activeSection}
+      isTriggerEntryPending={isTriggerEntryPending}
       onSelect={(id) => {
         setPickedSectionId(id as MessageSectionId);
         // Keep the address in step with the pick so a later card link to the
@@ -1879,9 +1848,9 @@ export default function MessagesPage() {
                     <div data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list" className="space-y-2 pb-2">
                       <AnimatedSlotList<TemplateListItem>
                         data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list_slots"
-                        getItemGroup={(item) => item.source === "system" && item.group && item.groupLabel
-                          ? { id: item.group, label: item.groupLabel }
-                          : undefined}
+                        getItemGroup={templateFilter === "builtin" ? (item) => (
+                          item.group && item.groupLabel ? { id: item.group, label: item.groupLabel } : undefined
+                        ) : undefined}
                         items={visibleItems}
                         isLoading={isTemplateListLoading}
                         className="space-y-2"
@@ -1934,9 +1903,9 @@ export default function MessagesPage() {
                   ) : null}
                 </ListPanel>
 
+                {/* The list supplies the detail header while the editor loads. */}
                 <DetailPanel
                   data-component="desktop_messages_sections_templates_split-layout_detail-panel"
-                  isLoading={isBuiltin && activeSection === "templates" && isLoadingSystemTemplateDetail}
                   avatar={
                     activeTemplateId ? (
                       <div

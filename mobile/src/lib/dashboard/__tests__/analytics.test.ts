@@ -90,7 +90,7 @@ describe("deriveDashboardAnalyticsFromClients", () => {
     expect(analytics.upcomingThisMonth).toBeNull();
   });
 
-  it("derives weekly upcoming starts from the same rule the dashboard list uses", () => {
+  it("derives the seven-day analytics count from the client start dates", () => {
     const analytics = deriveDashboardAnalyticsFromClients(
       [
         client({ startDate: "2026-06-09T23:59:00+09:00" }),

@@ -197,55 +197,7 @@ describe("SbMessageRepository", () => {
                         editedAt: editedAt,
                     },
                 });
-                expect(result).toMatchObject({ id: 3, title: "Updated" });
-            });
-        });
-
-        describe("given only title is changed", () => {
-            it("should update with new title preserving text", async () => {
-                // Arrange
-                const createdAt = new Date("2024-01-01T00:00:00.000Z");
-                const editedAt = new Date("2024-01-03T00:00:00.000Z");
-                const entity = new MessageEntity(4, "New Title", "Original text", createdAt, editedAt);
-                const updatedRow = createMessageRow({
-                    id: 4,
-                    title: "New Title",
-                    text: "Original text",
-                    editedAt: editedAt,
-                });
-                messageModel.updateMany.mockResolvedValue({ count: 1 });
-                messageModel.findFirst.mockResolvedValue(updatedRow);
-
-                // Act
-                const result = await repository.update(branchId, entity);
-
-                // Assert
-                expect(result.title).toBe("New Title");
-                expect(result.text).toBe("Original text");
-            });
-        });
-
-        describe("given only text is changed", () => {
-            it("should update with new text preserving title", async () => {
-                // Arrange
-                const createdAt = new Date("2024-01-01T00:00:00.000Z");
-                const editedAt = new Date("2024-01-04T00:00:00.000Z");
-                const entity = new MessageEntity(5, "Original Title", "New text", createdAt, editedAt);
-                const updatedRow = createMessageRow({
-                    id: 5,
-                    title: "Original Title",
-                    text: "New text",
-                    editedAt: editedAt,
-                });
-                messageModel.updateMany.mockResolvedValue({ count: 1 });
-                messageModel.findFirst.mockResolvedValue(updatedRow);
-
-                // Act
-                const result = await repository.update(branchId, entity);
-
-                // Assert
-                expect(result.title).toBe("Original Title");
-                expect(result.text).toBe("New text");
+                expect(result).toMatchObject({ id: 3, title: "Updated", text: "Message updated" });
             });
         });
     });

@@ -24,10 +24,13 @@ export interface MobileClientBadge {
 
 const PRIMARY_CLIENT_BADGE_KEYS = ["contract_required", "contract_status", "service_status"] as const satisfies readonly ClientBadgeKey[];
 
+// "정보 불일치" shows as an orange warning badge right after the service status, so it never
+// takes the first slot that colours the mobile avatar. The desktop leads with it as an icon.
 const CLIENT_BADGE_ORDER: Record<ClientBadgeKey, number> = {
   contract_required: 10,
   contract_status: 15,
   service_status: 20,
+  contract_info_mismatch: 25,
   breast_pump: 30,
   care_center: 40,
 };
@@ -49,9 +52,22 @@ const CLIENT_BADGE_TONE_BY_TONE = {
   neutral: "muted",
 } as const satisfies Record<ClientBadgeTone, MobileClientBadgeTone>;
 
+const RECORD_INCOMPLETE_BADGE: ClientBadge = {
+  key: "service_status",
+  status: "recordIncomplete",
+  label: "기록 미완료",
+  tone: "warning",
+};
+
 export function getClientBadges(client: Client | null | undefined): ClientBadge[] {
   if (!client) return [];
-  return client.badges?.length ? client.badges : legacyClientBadges(client);
+  const badges = client.badges?.length ? client.badges : legacyClientBadges(client);
+  // A finished client whose record is not complete is shown as 기록 미완료, never as 완료, even when
+  // the badge list was built before the server knew the state.
+  if (client.serviceRecordOverdue !== true) return badges;
+  return badges.map((badge) =>
+    badge.key === "service_status" && badge.status === "completed" ? RECORD_INCOMPLETE_BADGE : badge,
+  );
 }
 
 export function prioritizeClientBadges(badges: ClientBadge[]): ClientBadge[] {

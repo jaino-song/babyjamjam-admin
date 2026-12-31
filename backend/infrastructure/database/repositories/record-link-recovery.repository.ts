@@ -1,3 +1,5 @@
+import { isRecordLinkGroup, recordLinkPhone, resolveRecordLinkGroup, RECORD_LINK_GROUP_CHANGED } from "application/services/service-record-link-group-source";
+import { allowsLegacyServiceRecordLink } from "application/services/service-record-legacy-link-target";
 import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import { Prisma } from "@prisma/client";
 import {
@@ -17,6 +19,7 @@ import {
 } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS, type ServiceStatusType } from "domain/value-objects/service-status.vo";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 
 export const RECORD_LINK_RECOVERY_REASON = "record_link_pre_booking";
 export const RECORD_LINK_RECOVERY_PREFIX = "record-retry:";
@@ -117,7 +120,9 @@ export async function observePreBookingRecordLinkAssignment(
     const now = new Date();
     if (!schedule || schedule.client.branchId !== branchId || schedule.client.deletedAt || schedule.replaced
         || recordLinkClientStatus(schedule.client, now) !== SERVICE_STATUS.PRE_BOOKING) return false;
-    await observeRecordLinkBlock(tx, schedule, now);
+    if (await allowsLegacyServiceRecordLink(tx, schedule)) {
+        await observeRecordLinkBlock(tx, schedule, now);
+    }
     return true;
 }
 
@@ -259,7 +264,7 @@ export function matchesRecordLinkOccurrence(
 }
 
 type RecordLinkAttempt = Pick<import("domain/entities/message-trigger-job.entity").MessageTriggerJobEntity,
-    "id" | "branchId" | "clientId" | "employeeScheduleId" | "claimToken" | "dedupeKey" | "recipientPhone">;
+    "id" | "branchId" | "clientId" | "employeeScheduleId" | "claimToken" | "dedupeKey" | "recipientPhone" | "ruleId" | "templateKey" | "payload">;
 
 export async function fenceRecordLinkAttempt(
     tx: Prisma.TransactionClient,
@@ -287,12 +292,21 @@ export async function fenceRecordLinkAttempt(
         return cancel(MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
     }
     if (senderOnly) return { kind: "allow" };
+    if (isRecordLinkGroup(row) || isRecordLinkGroup(job)) {
+        const current = await resolveRecordLinkGroup(tx, job, true);
+        return current ? { kind: "allow" } : cancel(RECORD_LINK_GROUP_CHANGED);
+    }
     if (!row.employeeScheduleId || !row.clientId) return cancel(RECORD_LINK_RECOVERY_REFUSED);
     const schedule = await readRecordLinkAssignment(tx, job.branchId, row.employeeScheduleId);
     if (!recordLinkAssignmentMatches(schedule, job.branchId, row.clientId, now)) {
         return cancel(SERVICE_RECORD_LINK_ENDED_REASON);
     }
-    const status = recordLinkClientStatus(schedule.client, now);
+    const status = await loadClientServiceStatus(tx, job.branchId, row.clientId, schedule.client, now);
+    if (!row.originalJobId && (status === SERVICE_STATUS.COMPLETED || status === SERVICE_STATUS.TERMINATED
+        || (schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now))) {
+        return cancel(SERVICE_RECORD_LINK_ENDED_REASON);
+    }
+    if (!await allowsLegacyServiceRecordLink(tx, schedule)) return cancel(RECORD_LINK_RECOVERY_REFUSED);
     if (!row.originalJobId) {
         const reason = await findRecordLinkTerminalSibling(tx, schedule, row.id);
         if (reason) return cancel(reason);
@@ -312,7 +326,7 @@ export async function fenceRecordLinkAttempt(
         if (!parent || !row.recoveryEpoch || job.dedupeKey !== RECORD_LINK_RECOVERY_PREFIX + row.originalJobId
             || !matchesRecordLinkOccurrence(parent.payload, schedule)
             || !matchesRecordLinkOccurrence(row.payload, schedule)
-            || job.recipientPhone !== schedule.primaryEmployee.phone
+            || recordLinkPhone(job.recipientPhone) !== recordLinkPhone(schedule.primaryEmployee.phone)
             || (await readRecordLinkEpoch(tx, job.branchId))?.getTime() !== row.recoveryEpoch.getTime()
             || !permitsRecordLinkRecovery(status)
             || await findRecordLinkTerminalSibling(tx, schedule, row.originalJobId)

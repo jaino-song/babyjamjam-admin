@@ -9,8 +9,9 @@ import {
 import { plainToInstance } from "class-transformer";
 import { validate as validateDto } from "class-validator";
 import { PrismaService } from "infrastructure/database/prisma.service";
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { ClientService } from "application/services/client.service";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { assertValidPhone, InvalidPhoneError, normalizePhone } from "application/utils/normalize-phone";
 import { PROPOSAL_FIELDS } from "application/services/call-extraction.prompt";
 import {
@@ -357,7 +358,7 @@ export class CallInboxService {
                 ? await this.validateNewClientFields(dto.fields)
                 : undefined;
             const clientUpdateChanges = observed.type === "CLIENT_UPDATE"
-                ? await this.prepareClientUpdateChanges(observed, dto.changes)
+                ? await this.prepareClientUpdateChanges(branchId, userId, observed, dto, transaction)
                 : undefined;
 
             await this.lockDraftForUpdate(transaction, branchId, id);
@@ -386,7 +387,9 @@ export class CallInboxService {
             }, true);
         }
         if (prepared.draft.type === "CLIENT_UPDATE") {
-            return this.confirmClientUpdate(branchId, userId, id, prepared.draft, prepared.clientUpdateChanges!, true);
+            return this.confirmClientUpdate(branchId, userId, id, prepared.draft, {
+                changes: prepared.clientUpdateChanges!,
+            }, true);
         }
         throw new BadRequestException(unknownDraftTypeBody());
     }
@@ -489,7 +492,14 @@ export class CallInboxService {
             if (!dto.changes || typeof dto.changes !== "object" || Array.isArray(dto.changes)) {
                 throw new BadRequestException(changesRequiredBody());
             }
-            return this.confirmClientUpdate(branchId, userId, id, draft, dto.changes);
+            if (draft.clientId === null && (dto.confirmTermination === true || dto.expectedClientId !== undefined)) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_target_changed" });
+            }
+            return this.confirmClientUpdate(branchId, userId, id, draft, {
+                changes: dto.changes,
+                confirmTermination: dto.confirmTermination,
+                expectedClientId: dto.expectedClientId,
+            });
         }
         throw new BadRequestException(unknownDraftTypeBody());
     }
@@ -499,15 +509,15 @@ export class CallInboxService {
         userId: string,
         id: string,
         draft: { clientId: number | null; callRecordId: string },
-        rawChanges: Record<string, unknown>,
+        dto: Pick<ConfirmDraftDto, "confirmTermination" | "expectedClientId"> & { changes: Record<string, unknown> },
         alreadyLocked = false,
     ) {
         // Approved-target callers pass the prepared payload from the locked
         // transaction. Re-validating here would introduce deterministic throws
         // after PENDING→CONFIRMING and could strand the claim outside rollback.
         const filteredChanges = alreadyLocked
-            ? rawChanges
-            : await this.prepareClientUpdateChanges(draft, rawChanges);
+            ? dto.changes
+            : await this.prepareClientUpdateChanges(branchId, userId, draft, dto);
         // `prepareClientUpdateChanges` validates this for the ordinary path;
         // the approved path supplies the same invariant from its locked
         // transaction. Do not rethrow after the claim has been committed.
@@ -518,11 +528,23 @@ export class CallInboxService {
         // not the draft's createdAt, so an in-flight confirm cannot be reverted by the
         // sweep just because the draft has been sitting around for a while.
         if (!alreadyLocked) {
+            const { expectedClientId } = dto;
+            if ((dto.confirmTermination === true || expectedClientId !== undefined) && expectedClientId !== clientId) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_target_changed" });
+            }
             const locked = await this.prismaService.client_draft.updateMany({
-                where: { id, status: "PENDING" },
+                where: { id, status: "PENDING", ...(expectedClientId === undefined ? {} : { clientId: expectedClientId }) },
                 data: { status: "CONFIRMING", confirmingStartedAt: new Date() },
             });
             if (locked.count === 0) {
+                if (expectedClientId !== undefined) {
+                    const current = await this.prismaService.client_draft.findFirst({
+                        where: { id, branchId }, select: { status: true },
+                    });
+                    if (current?.status === "PENDING") {
+                        throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_target_changed" });
+                    }
+                }
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_NOT_PENDING"));
             }
         }
@@ -562,8 +584,11 @@ export class CallInboxService {
     }
 
     private async prepareClientUpdateChanges(
+        branchId: string,
+        userId: string,
         draft: { clientId: number | null },
-        rawChanges: unknown,
+        { changes: rawChanges, confirmTermination }: Pick<ConfirmDraftDto, "changes" | "confirmTermination">,
+        db: Pick<PrismaService, "client"> = this.prismaService,
     ): Promise<Record<string, unknown>> {
         if (draft.clientId == null) {
             throw new ConflictException(codeOnlyProblemBody("CLIENT_ASSIGNMENT_REQUIRED"));
@@ -587,6 +612,22 @@ export class CallInboxService {
                 detail: "변경할 수 있는 항목이 없어요.",
                 location: "body",
             }));
+        }
+
+        if (filteredChanges["serviceStatus"] === SERVICE_STATUS.TERMINATED) {
+            const client = await db.client.findFirst({
+                where: { id: draft.clientId, branchId, deletedAt: null },
+                select: { serviceStatus: true },
+            });
+            if (client?.serviceStatus !== SERVICE_STATUS.TERMINATED) {
+                if (confirmTermination !== true) {
+                    throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_requires_confirmation" });
+                }
+                if (Object.keys(filteredChanges).length > 1) {
+                    throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_with_other_edits" });
+                }
+                return { serviceStatus: SERVICE_STATUS.TERMINATED, confirmTermination: true, actorUserId: userId };
+            }
         }
 
         for (const field of ["name", "voucherClient", "breastPump"] as const) {

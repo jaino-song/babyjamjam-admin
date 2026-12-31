@@ -56,6 +56,23 @@ describe("service-record revision changes", () => {
         expect(revision({ plannedSessions: plans }, {}, plans).sessions).toEqual([]);
     });
 
+    it("labels a session that only left the plan as removed", () => {
+        const plannedSessions = [{ sessionIndex: 4, serviceDate: "2026-04-08" }];
+        expect(revision({ plannedSessions }).sessions).toEqual([{
+            sessionIndex: 4, kind: "removed", serviceDateBefore: "2026-04-08", serviceDateAfter: null,
+            changes: [{ path: "session.serviceDate", before: "2026-04-08", after: null }],
+        }]);
+    });
+
+    it("a plan-only date move stays changed", () => {
+        const plannedSessions = [{ sessionIndex: 4, serviceDate: "2026-04-08" }];
+        const movedPlan = [{ sessionIndex: 4, serviceDate: "2026-04-09" }];
+        expect(revision({ plannedSessions }, {}, movedPlan).sessions).toEqual([{
+            sessionIndex: 4, kind: "changed", serviceDateBefore: "2026-04-08", serviceDateAfter: "2026-04-09",
+            changes: [{ path: "session.serviceDate", before: "2026-04-08", after: "2026-04-09" }],
+        }]);
+    });
+
     it.each([
         [null, signature, "absent", "present"],
         [signature, `${signature}NEW`, "present", "replaced"],

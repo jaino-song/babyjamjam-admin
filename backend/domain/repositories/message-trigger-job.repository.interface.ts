@@ -5,7 +5,14 @@ import type { Prisma } from "@prisma/client";
 import type { MessageTriggerRecipientType } from "domain/constants/message-trigger-catalog";
 import type { ClientHistoryScope, MessageHistoryPageQuery } from "domain/repositories/message-log.repository.interface";
 
+export type MessageTriggerJobCancellationException = Pick<MessageTriggerJobEntity, "id" | "recipientPhone" | "scheduledFor"> & {
+    payload: MessageTriggerJobEntity["payload"] | Prisma.JsonValue;
+};
+
 export interface MessageTriggerJobCancellationScope {
+    exceptUnchangedJobs?: MessageTriggerJobCancellationException[];
+    /** Report the UPDATE's returned IDs instead of its affected-row count. */
+    reportCanceledJobIds?: boolean;
     preserveReceiptRecoveryChild?: boolean;
     clientId?: number;
     employeeScheduleId?: number;
@@ -132,6 +139,10 @@ export interface IMessageTriggerJobRepository {
     createManualSmsJob(job: MessageTriggerJobEntity, existingMessageLogId: number, transaction: Prisma.TransactionClient): Promise<MessageTriggerJobEntity>;
     findDueQuietQueueJobs(eligibility: MessageDispatchBranchEligibility[], now: Date, limit?: number): Promise<MessageDispatchSelectedJob[]>;
     findQuietHeldJobs(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessageQuietHeldJob[]>;
+    findQuietHeldClientJobs(branchId: string, clientId: number, ruleIds: string[]): Promise<MessageTriggerJobEntity[]>;
+    lockClaimedQuietJob(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient):
+        Promise<(Pick<MessageTriggerJobEntity, "scheduledFor" | "nextAttemptAt"> & { payload: Prisma.JsonValue }) | null>;
+    updateClaimedRecipe(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient): Promise<boolean>;
     readQuietHold(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<MessageQuietHold | null>;
     transitionQuietHold(job: MessageTriggerJobEntity, logId: number, acceptanceKey: string, fingerprint: string,
         decision: Exclude<MessageQuietHoursDecision, { action: "ALLOW" }>, revision: string,
@@ -161,7 +172,7 @@ export interface IMessageTriggerJobRepository {
     findDueDispatchBranchIds(now: Date): Promise<string[]>;
     fenceOrdinaryReceiptPending?(transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, now: Date): Promise<boolean>;
     findReceiptRecoveryCandidates?(now: Date, client?: { branchId: string; clientId: number }): Promise<Array<{ id: string; branchId: string }>>;
-    cancelDueReceiptJobsForDeniedSender?(branchId: string, now: Date, transaction: Prisma.TransactionClient, jobId?: string): Promise<void>;
+    cancelDueReceiptJobsForDeniedSender?(branchId: string, now: Date, transaction: Prisma.TransactionClient, jobId?: string): Promise<string[]>;
     findDueRecordLinkJobsForSenderCheck?(branchIds: string[], now: Date): Promise<MessageTriggerJobEntity[]>;
     fenceServiceRecordLinkAttempt?(
         transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, now: Date,
@@ -333,8 +344,15 @@ export interface IMessageTriggerJobRepository {
         reason: string,
         scope?: MessageTriggerJobCancellationScope,
         transaction?: Prisma.TransactionClient,
-    ): Promise<number | null>;
+    ): Promise<number | string[] | null>;
     upsertPending(job: MessageTriggerJobEntity): Promise<MessageTriggerJobEntity>;
+    /**
+     * Insert a pending job unless a row with the same `dedupeKey` already exists. An existing row is
+     * left exactly as it is, whatever its status (unlike `upsertPending`, which turns a system-canceled
+     * row back into a pending one). `created` tells whether this call wrote the row; `job` is the
+     * stored row either way.
+     */
+    insertPendingIfAbsent(job: MessageTriggerJobEntity): Promise<{ created: boolean; job: MessageTriggerJobEntity }>;
     /**
      * Atomically replace every `pending` job of the replacement's rule and
      * employee schedule with the replacement, unless one is already claimed.

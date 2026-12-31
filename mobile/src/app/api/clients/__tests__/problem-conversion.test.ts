@@ -2,6 +2,7 @@
  * @jest-environment node
  */
 import { NextRequest } from "next/server";
+import { createProblemDetails } from "@babyjamjam/shared/errors/problem-details";
 
 import { serverAPIClient } from "@/lib/api/server";
 
@@ -11,6 +12,7 @@ import { DELETE as deleteClient, GET as getClient, PATCH as updateClient } from 
 import { PATCH as completeReplacement } from "../[id]/complete-replacement/route";
 import { PATCH as requestReplacement } from "../[id]/request-replacement/route";
 import { PATCH as terminateClient } from "../[id]/terminate/route";
+import { POST as previewTermination } from "../[id]/terminate/preview/route";
 import { GET as analytics } from "../analytics/route";
 import { GET as checkPhone } from "../check-phone/route";
 
@@ -80,6 +82,7 @@ describe("clients BFF problem conversion (BJJ-319 6.1e)", () => {
         ["update PATCH", () => updateClient(request("/api/clients/12", { method: "PATCH", cookie: false, body: "{}" }), clientParams)],
         ["delete DELETE", () => deleteClient(request("/api/clients/12", { method: "DELETE", cookie: false }), clientParams)],
         ["terminate PATCH", () => terminateClient(request("/api/clients/12/terminate", { method: "PATCH", cookie: false, body: "{}" }), clientParams)],
+        ["terminate preview POST", () => previewTermination(request("/api/clients/12/terminate/preview", { method: "POST", cookie: false }), clientParams)],
         ["request-replacement PATCH", () => requestReplacement(request("/api/clients/12/request-replacement", { method: "PATCH", cookie: false, body: "{}" }), clientParams)],
         ["complete-replacement PATCH", () => completeReplacement(request("/api/clients/12/complete-replacement", { method: "PATCH", cookie: false, body: "{}" }), clientParams)],
         ["check-phone GET", () => checkPhone(request("/api/clients/check-phone?phone=01012345678", { cookie: false }))],
@@ -99,6 +102,7 @@ describe("clients BFF problem conversion (BJJ-319 6.1e)", () => {
         ["update PATCH", () => updateClient(request("/api/clients/0", { method: "PATCH", body: "{}" }), { params: Promise.resolve({ id: "0" }) })],
         ["delete DELETE", () => deleteClient(request("/api/clients/1.5", { method: "DELETE" }), { params: Promise.resolve({ id: "1.5" }) })],
         ["terminate PATCH", () => terminateClient(request("/api/clients/x", { method: "PATCH", body: "{}" }), { params: Promise.resolve({ id: "x" }) })],
+        ["terminate preview POST", () => previewTermination(request("/api/clients/x/terminate/preview", { method: "POST" }), { params: Promise.resolve({ id: "x" }) })],
         ["request-replacement PATCH", () => requestReplacement(request("/api/clients/x/request-replacement", { method: "PATCH", body: "{}" }), { params: Promise.resolve({ id: "x" }) })],
         ["complete-replacement PATCH", () => completeReplacement(request("/api/clients/x/complete-replacement", { method: "PATCH", body: "{}" }), { params: Promise.resolve({ id: "x" }) })],
     ])("rejects a malformed client id for %s with a VALIDATION_FAILED path problem", async (_name, act) => {
@@ -116,6 +120,7 @@ describe("clients BFF problem conversion (BJJ-319 6.1e)", () => {
         expect(mockGet).not.toHaveBeenCalled();
         expect(mockPatch).not.toHaveBeenCalled();
         expect(mockDelete).not.toHaveBeenCalled();
+        expect(mockPost).not.toHaveBeenCalled();
     });
 
     it("rejects a malformed service-records client id with a VALIDATION_FAILED path problem", async () => {
@@ -198,6 +203,20 @@ describe("clients BFF problem conversion (BJJ-319 6.1e)", () => {
         expect(body.error).toMatch(/[가-힣]/);
         expect(body.code).not.toBe("UPSTREAM_ERROR");
         expect(JSON.stringify(body)).not.toContain("SELECT * FROM Client");
+    });
+
+    it("preserves the upstream 409 problem from the termination preview", async () => {
+        const problem = createProblemDetails("REQUEST_CONFLICT", "req-termination-preview", { outcome: "NOT_APPLIED" });
+        mockPost.mockRejectedValueOnce({ response: { status: 409, data: problem } });
+
+        const response = await previewTermination(
+            request("/api/clients/12/terminate/preview", { method: "POST" }),
+            clientParams,
+        );
+
+        expect(response.status).toBe(409);
+        expect(response.headers.get("Content-Type")).toBe("application/problem+json");
+        await expect(response.json()).resolves.toMatchObject(problem);
     });
 
     it("keeps the service-records success passthrough", async () => {

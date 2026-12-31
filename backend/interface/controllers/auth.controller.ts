@@ -369,7 +369,15 @@ export class AuthController {
 
     @Get("check-email")
     @UseGuards(RateLimitGuard)
-    async checkEmail(@Query("email") email?: string) {
+    async checkEmail(@Query("email") email?: string | string[]) {
+        if (email !== undefined && (typeof email !== "string" || email.includes("\0"))) {
+            throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+                pointer: "/email",
+                code: "INVALID_FORMAT",
+                detail: "email 값은 널 문자가 없는 문자열 하나여야 해요.",
+            }));
+        }
+
         const normalizedEmail = email?.trim().toLowerCase();
 
         if (!normalizedEmail) {

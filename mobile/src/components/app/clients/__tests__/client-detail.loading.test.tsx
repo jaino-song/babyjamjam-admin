@@ -19,6 +19,7 @@ let mockReceiptDetail: Client | undefined;
 let mockClientPending = false;
 let mockEmployeePending = false;
 let mockPriceLoading = false;
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({ useRetryMessageHistory: () => ({ mutateAsync: jest.fn(), isPending: false }), useResendMessageTriggerJob: () => ({ mutateAsync: jest.fn(), isPending: false }) }));
 let mockIsPending = false;
 
@@ -42,6 +43,7 @@ jest.mock("@tanstack/react-query", () => ({
 }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/useVoucherData", () => ({
+  useVoucherYears: () => ({ data: [] }),
   useVoucherPriceInfos: () => ({ data: mockEmptyData, isLoading: mockPriceLoading }),
   useOutOfPocketPriceInfos: () => ({ data: mockEmptyData, isLoading: mockPriceLoading, isError: false }),
 }));
@@ -76,6 +78,7 @@ jest.mock("@/hooks/useClients", () => ({
   clientQueryKeys: { detail: (id: number) => ["clients", "detail", id] },
   useCreateClient: () => ({ mutateAsync: mockCreateClient, isPending: mockClientPending }),
   useUpdateClient: () => ({ mutateAsync: mockUpdateClient, isPending: mockClientPending }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/use-toast", () => ({
@@ -165,8 +168,8 @@ it("names the message history loading status without visible wait copy", () => {
   renderDetail({ activeTab: "message", isNotificationLogsLoading: true });
   const status = screen.getByRole("status", { name: "발송 내역을 불러오는 중" });
   expect(status).toHaveAttribute("data-component", "mobile_clients_detail-sheet_content_tab-panel_message_history-card_loading");
-  expect(status.querySelector('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true");
-  expect(screen.getByText("발송 내역을 불러오는 중")).toHaveClass("sr-only");
+  expect(status).toHaveClass("sr-only");
+  expect(status.parentElement?.querySelectorAll(".doc-row")).toHaveLength(3);
 });
 
 it("uses the shared icon size for client options", () => {

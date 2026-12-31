@@ -365,6 +365,7 @@ describe("EformsignDocumentJobController (Integration)", () => {
     };
 
     afterEach(async () => {
+        jest.restoreAllMocks();
         await app.close();
     });
 
@@ -615,6 +616,19 @@ describe("EformsignDocumentJobController (Integration)", () => {
         expect(Date.now() - terminalSince.getTime()).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000 - 1000);
         expect(Date.now() - terminalSince.getTime()).toBeLessThan(24 * 60 * 60 * 1000 + 1000);
     });
+    it("serializes branch history ordinals as strings and exposes only the summary projection", async () => {
+        const failureHistory = { head: "9007199254740993", liveJobOrdinals: { "job-a": "9007199254740992" } };
+        documentJobService.getSummary.mockResolvedValue({
+            activeCount: 0, requiresAttentionCount: 0, failedCount: 1, unresolvedCount: 1,
+            unresolvedJobIds: ["job-a"], failureHistory,
+        } as Awaited<ReturnType<EformsignDocumentJobService["getSummary"]>>);
+        const response = await request(app.getHttpServer()).get("/eformsign-docs/jobs/summary");
+
+        expect(response.status).toBe(200);
+        expect(response.body.failureHistory).toEqual(failureHistory);
+        expect(documentJobService.getSummary).toHaveBeenCalledWith("branch-a");
+    });
+
     describe("creation reissue (supersedeDocumentId)", () => {
         const post = (extra: Record<string, unknown> = {}) =>
             request(app.getHttpServer())
@@ -684,6 +698,7 @@ describe("EformsignDocumentJobController (Integration)", () => {
 
     describe("job response mapping", () => {
         it("maps clientName, recoveryKind and lastErrorCode, and hides the claimer behind manual_in_progress", async () => {
+            jest.spyOn(Date, "now").mockReturnValue(CLAIM_EXPIRES_MS - 1);
             documentJobService.listForBranch.mockResolvedValue({
                 active: [],
                 requiresAttention: [
@@ -733,6 +748,36 @@ describe("EformsignDocumentJobController (Integration)", () => {
             expect(raw).not.toContain("user-a");
             expect(raw).not.toContain(String(CLAIM_EXPIRES_MS));
         });
+
+        it("lists a staff finalization job with an expired claim as available for result verification", async () => {
+            jest.spyOn(Date, "now").mockReturnValue(CLAIM_EXPIRES_MS + 1);
+            documentJobService.listForBranch.mockResolvedValue({
+                active: [],
+                requiresAttention: [job({
+                    source: "staff",
+                    jobType: "finalize_document",
+                    status: "requires_attention",
+                    payload: null,
+                    progressStep: claimStep("expired-claimer"),
+                    lastErrorCode: "PROVIDER_STATE_UNFINISHED",
+                })],
+                recent: [],
+            });
+
+            const response = await request(app.getHttpServer()).get("/eformsign-docs/jobs").expect(200);
+
+            expect(response.body.requiresAttention).toEqual([expect.objectContaining({
+                source: "staff",
+                jobType: "finalize_document",
+                status: "requires_attention",
+                progressStep: null,
+                recoveryKind: "verify_result",
+                lastErrorCode: "PROVIDER_STATE_UNFINISHED",
+            })]);
+            expect(response.body.requiresAttention[0]).not.toHaveProperty("payload");
+            expect(response.text).not.toMatch(/expired-claimer|manual_in_progress:/);
+            expect(response.text).not.toContain(String(CLAIM_EXPIRES_MS));
+        });
     });
 
     describe("POST /eformsign-docs/jobs/:jobId/recovery", () => {
@@ -754,6 +799,7 @@ describe("EformsignDocumentJobController (Integration)", () => {
         });
 
         it("returns the prefill payload and claim expiry for a failed (manual_send) job", async () => {
+            jest.spyOn(Date, "now").mockReturnValue(CLAIM_EXPIRES_MS - 1);
             documentJobService.claimRecovery.mockResolvedValue({
                 kind: "claimed",
                 job: failedJob({ status: "failed", payload: originalPayload }),

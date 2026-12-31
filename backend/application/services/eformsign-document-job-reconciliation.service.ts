@@ -13,6 +13,7 @@ import {
 import {
     EFORMSIGN_COMPLETED_STATUS_CODES,
     TERMINAL_STATUS_CODES,
+    isFinalContractCompletionStatus,
 } from "domain/constants/eformsign-doc-status.constants";
 import { EformsignDocumentJobEntity } from "domain/entities/eformsign-document-job.entity";
 import {
@@ -184,12 +185,16 @@ export class EformsignDocumentJobReconciliationService {
 
         const document = await this.fetchDocumentUsecase.execute(accessToken, documentId);
         const statusCode = normalizeEformsignStatusCode(document.current_status?.status_type);
-        if (!EFORMSIGN_COMPLETED_STATUS_CODES.has(statusCode)) {
+        const isNightlyContract = job.source === "auto_finalize";
+        const completed = isNightlyContract
+            ? isFinalContractCompletionStatus(statusCode)
+            : EFORMSIGN_COMPLETED_STATUS_CODES.has(statusCode);
+        if (!completed) {
+            const terminalFailure = TERMINAL_STATUS_CODES.has(statusCode)
+                && !(isNightlyContract && statusCode === "062");
             return this.requiresAttention(
                 job,
-                TERMINAL_STATUS_CODES.has(statusCode)
-                    ? "PROVIDER_TERMINAL_FAILURE"
-                    : "PROVIDER_STATE_UNFINISHED",
+                terminalFailure ? "PROVIDER_TERMINAL_FAILURE" : "PROVIDER_STATE_UNFINISHED",
             );
         }
 

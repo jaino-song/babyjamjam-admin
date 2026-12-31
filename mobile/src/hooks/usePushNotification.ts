@@ -7,11 +7,25 @@ import { api } from "@/lib/api/client";
 import { PWA_NOTIFICATIONS_ENABLED } from "@/lib/notification-config";
 
 // Types
+/**
+ * Outcome of the initial "is this browser supported / already subscribed" probe.
+ * `pending` means support and subscription are still unknown (never render them as
+ * "unsupported" or "off"); `failed` means the probe could not finish and can be retried.
+ */
+export type PushStatusCheck = 'pending' | 'ready' | 'failed';
+
+/**
+ * Readiness of the VAPID public key that enabling push depends on. Disabling an existing
+ * subscription never needs it.
+ */
+export type PushVapidKeyStatus = 'pending' | 'ready' | 'failed';
+
 export interface PushNotificationState {
     isSupported: boolean;
     isSubscribed: boolean;
     permission: NotificationPermission;
     isLoading: boolean;
+    statusCheck: PushStatusCheck;
     error: string | null;
 }
 
@@ -209,10 +223,29 @@ export function usePushNotification() {
         isSubscribed: false,
         permission: PWA_NOTIFICATIONS_ENABLED ? 'default' : 'denied',
         isLoading: PWA_NOTIFICATIONS_ENABLED,
+        statusCheck: PWA_NOTIFICATIONS_ENABLED ? 'pending' : 'ready',
         error: null,
     }));
+    const [statusCheckAttempt, setStatusCheckAttempt] = useState(0);
 
-    const { data: vapidKey } = useVapidKey(PWA_NOTIFICATIONS_ENABLED);
+    const {
+        data: vapidKey,
+        isError: isVapidKeyError,
+        refetch: refetchVapidKey,
+    } = useVapidKey(PWA_NOTIFICATIONS_ENABLED);
+    // A key already in hand stays usable even if a later refetch fails.
+    // TanStack clears `isError` while a refetch without cached data is in flight, so an explicit
+    // retry is tracked until it settles: the failure (and its busy retry) must not flicker away.
+    const [isVapidKeyRetrying, setIsVapidKeyRetrying] = useState(false);
+    const vapidKeyStatus: PushVapidKeyStatus = !PWA_NOTIFICATIONS_ENABLED || vapidKey
+        ? 'ready'
+        : isVapidKeyError || isVapidKeyRetrying
+            ? 'failed'
+            : 'pending';
+    const retryVapidKey = useCallback(() => {
+        setIsVapidKeyRetrying(true);
+        void refetchVapidKey().finally(() => setIsVapidKeyRetrying(false));
+    }, [refetchVapidKey]);
 
     // Check if push notifications are supported
     useEffect(() => {
@@ -235,25 +268,27 @@ export function usePushNotification() {
             ...prev,
             isSupported,
             permission: isSupported ? Notification.permission : 'denied',
+            // An unsupported browser is a settled answer; a supported one still has to
+            // look up its subscription before the status is known.
+            ...(isSupported ? {} : { isLoading: false, statusCheck: 'ready' as const }),
         }));
     }, []);
 
     // Check current subscription status
     useEffect(() => {
-        if (!state.isSupported) {
-            // Behavior-preserving residual: this reset intentionally also runs
-            // before the mount probe promotes isSupported (pre-probe cascade);
-            // deriving it at init would need a hydration-unsafe window probe.
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            setState((prev) => ({ ...prev, isLoading: false }));
-            return;
-        }
+        // Before the mount probe promotes isSupported there is nothing to look up, and the
+        // status must stay pending: settling here would flash "unsupported"/"off".
+        if (!PWA_NOTIFICATIONS_ENABLED || !state.isSupported) return;
 
         let active = true;
         const checkSubscription = async () => {
             try {
-                const registration = await navigator.serviceWorker.ready;
-                const subscription = await registration.pushManager.getSubscription();
+                // getRegistration() settles even when no service worker is registered yet;
+                // navigator.serviceWorker.ready would never resolve in that case.
+                const registration = await navigator.serviceWorker.getRegistration();
+                const subscription = registration
+                    ? await registration.pushManager.getSubscription()
+                    : null;
 
                 // A browser subscription can outlive the authenticated account
                 // that created it. Reconcile the endpoint on every authenticated
@@ -268,6 +303,8 @@ export function usePushNotification() {
                     ...prev,
                     isSubscribed: !!subscription,
                     isLoading: false,
+                    statusCheck: 'ready',
+                    error: null,
                 }));
             } catch (err) {
                 console.error('[Push] Failed to check subscription:', summarizeErrorForLog(err));
@@ -275,6 +312,7 @@ export function usePushNotification() {
                 setState((prev) => ({
                     ...prev,
                     isLoading: false,
+                    statusCheck: 'failed',
                     // Locally authored outcome copy — upstream internals are never stored
                     // in user-visible state.
                     error: '알림 상태를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
@@ -287,7 +325,13 @@ export function usePushNotification() {
         return () => {
             active = false;
         };
-    }, [state.isSupported]);
+    }, [state.isSupported, statusCheckAttempt]);
+
+    // Re-run the initial status probe after it failed (the user pressed retry).
+    const retryStatusCheck = useCallback(() => {
+        setState((prev) => ({ ...prev, isLoading: true, statusCheck: 'pending', error: null }));
+        setStatusCheckAttempt((attempt) => attempt + 1);
+    }, []);
 
     // Register Service Worker
     const registerServiceWorker = useCallback(async () => {
@@ -309,8 +353,18 @@ export function usePushNotification() {
     const subscribe = useCallback(async () => {
         if (!PWA_NOTIFICATIONS_ENABLED) return false;
 
-        if (!state.isSupported || !vapidKey) {
+        if (!state.isSupported) {
             setState((prev) => ({ ...prev, error: '이 브라우저는 알림을 지원하지 않아요.' }));
+            return false;
+        }
+
+        // Supported, but the key enabling needs has not arrived (or failed): that is not
+        // an unsupported browser, and no permission prompt may open without it.
+        if (!vapidKey) {
+            setState((prev) => ({
+                ...prev,
+                error: '알림 설정 정보를 아직 불러오지 못했어요. 잠시 후 다시 시도해 주세요.',
+            }));
             return false;
         }
 
@@ -408,5 +462,9 @@ export function usePushNotification() {
         ...state,
         subscribe,
         unsubscribe,
+        retryStatusCheck,
+        vapidKeyStatus,
+        isVapidKeyRetrying,
+        retryVapidKey,
     };
 }

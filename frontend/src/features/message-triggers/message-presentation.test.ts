@@ -98,6 +98,7 @@ describe("shared message presentation contract", () => {
       failureReason: undefined,
       isResent: false,
       isRetryBlocked: false,
+      isOutdatedDraft: false,
     });
   });
 

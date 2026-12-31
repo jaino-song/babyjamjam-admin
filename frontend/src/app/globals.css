@@ -112,6 +112,7 @@
   --v3-dark: 214 40% 18%;
   --v3-text: 214 25% 28%;
   --v3-text-muted: 214 10% 55%;
+  --v3-text-secondary: 214 12% 42%;
   --v3-border: 214 20% 92%;
   --v3-selectable-border: 214 16% 82%;
 
@@ -302,6 +303,7 @@
   --color-v3-dark: hsl(var(--v3-dark));
   --color-v3-text: hsl(var(--v3-text));
   --color-v3-text-muted: hsl(var(--v3-text-muted));
+  --color-v3-text-secondary: hsl(var(--v3-text-secondary));
   --color-v3-border: hsl(var(--v3-border));
   --color-v3-selectable-border: hsl(var(--v3-selectable-border));
   --color-v3-dim-white: hsl(var(--v3-dim-white));
@@ -1096,6 +1098,11 @@ html {
   overscroll-behavior: none;
 }
 
+/* This route scrolls on the document in both the session list and editor. */
+html:has(.service-record-admin-shell) {
+  scrollbar-gutter: stable;
+}
+
 body {
   overscroll-behavior: none;
   overflow-x: hidden;
@@ -1732,7 +1739,8 @@ body {
 .sliding-detail-header { display: flex; flex-shrink: 0; padding: calc(20px*var(--glint-ui-scale,1)) calc(24px*var(--glint-ui-scale,1)) 0; }
 .sliding-detail-body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .schedule-content-enter { animation: schedule-content-enter 300ms cubic-bezier(.22,1,.36,1) both; }
-@keyframes schedule-content-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+/* Opacity only: the schedule frame must never translate. */
+@keyframes schedule-content-enter { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .sliding-detail-list, .sliding-detail-content, .sliding-detail-dim { transition-duration: .01ms; }
   .schedule-content-enter { animation: none; }

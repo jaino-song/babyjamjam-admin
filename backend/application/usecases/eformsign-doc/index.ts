@@ -19,7 +19,6 @@ export * from "./link-mirrored-eformsign-doc-by-phone.usecase";
 export * from "./reconcile-completed-mirrored-eformsign-doc.usecase";
 export * from "./list-client-names-by-branch.usecase";
 export * from "./list-review-stage-contracts.usecase";
-export * from "./sync-client-end-date.usecase";
 // NOTE: UpdateClientContractStatusUsecase deprecated - service status is now computed from dates
 
 // External API use cases (credential acquisition is intentionally kept inside
@@ -33,4 +32,5 @@ export * from "./create-and-send-contract.usecase";
 // Headless dispatch (BJJ-90)
 export * from "./dispatch-document-headless.usecase";
 export * from "./finalize-document-headless.usecase";
+export * from "./contract-review-edit.usecase";
 export * from "./void-contract-document.usecase";

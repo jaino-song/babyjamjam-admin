@@ -2,13 +2,16 @@ import {
     IsBoolean,
     IsDateString,
     IsIn,
+    IsInt,
     IsNotEmpty,
     IsNumber,
     IsObject,
     IsOptional,
     IsString,
+    IsUUID,
     Matches,
     MaxLength,
+    Min,
 } from "class-validator";
 import { ContractDataDto } from "application/dto/contract.dto";
 import type { EformsignHeadlessProgressStep } from "application/services/eformsign-headless-progress.service";
@@ -141,6 +144,17 @@ export class FinalizeHeadlessRequestDto {
     progressId?: string;
 }
 
+/** DTO for saving a review-step edit. The changed keys are checked by the field allowlist. */
+export class SaveContractReviewEditRequestDto {
+    /** The revision returned by the read; a newer vendor document refuses the save. */
+    @IsInt()
+    @Min(1)
+    revision!: number;
+
+    @IsObject()
+    changes!: Record<string, unknown>;
+}
+
 export interface ReviewNeededContractDto {
     documentId: string;
     customerName: string | null;
@@ -174,6 +188,15 @@ export type FinalizeHeadlessResponseDto = {
 export class ReconcileEformsignDispatchIntentDto {
     @IsIn(["delivered", "not_delivered"])
     outcome!: "delivered" | "not_delivered";
+
+    @IsOptional()
+    @IsUUID()
+    jobId?: string;
+
+    @IsOptional()
+    @IsInt()
+    @Min(1)
+    attemptCount?: number;
 
     @IsString()
     @IsNotEmpty()

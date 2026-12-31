@@ -232,7 +232,7 @@ export default function EmployeesPage() {
                   ? <ListCountSkeleton
                       data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_header_count-skeleton"
                     />
-                  : isError && allEmployees.length === 0 ? null : `${filteredEmployees.length}명`
+                  : isError && allEmployees.length === 0 ? "—" : `${filteredEmployees.length}명`
               }
               actionLabel="+ 추가"
               actionHref="/employees/new"
@@ -264,6 +264,7 @@ export default function EmployeesPage() {
               {isEmployeesFetching ? (
                 <ListRowsSkeleton
                   data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton"
+                  groupHeader={activeFilter !== ALL_FILTER}
                 />
               ) : isError && allEmployees.length === 0 ? (
                 <QueryErrorState
@@ -295,13 +296,12 @@ export default function EmployeesPage() {
                         {section.title}
                       </div>
                     )}
-                    {section.rows.map((e, idx) => {
+                    {section.rows.map((e) => {
                       const g = groupForEmployee(e);
                       return (
                         <ListItemRow
                           key={e.id}
                           data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_body_section_row"
-                          style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                           left={
                             <div
                               className={`list-avatar av-${g.badgeTone}`}
@@ -357,7 +357,7 @@ export default function EmployeesPage() {
         data-component="mobile_employees_detail-sheet_delete-modal"
         open={deleteTarget != null}
         title={t(locale, "employees.delete-confirm.title")}
-        description={t(locale, "employees.delete-confirm.message")}
+        description={`${t(locale, "employees.delete-confirm.message")} ${t(locale, "employees.delete-confirm.title")}`}
         cancelLabel={t(locale, "common.cancel")}
         confirmLabel={t(locale, "common.delete")}
         loading={deleteEmployee.isPending}

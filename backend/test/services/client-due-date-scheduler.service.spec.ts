@@ -1,7 +1,9 @@
 import { ClientDueDateSchedulerService } from "application/services/client-due-date-scheduler.service";
-import { MessageTriggerService } from "application/services/message-trigger.service";
+import { ClientAutomationSourceChangedError, MessageTriggerService } from "application/services/message-trigger.service";
 import { MessageAutomationIntentService } from "application/services/message-automation-intent.service";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { captureBackendError } from "infrastructure/observability/service-record-sentry";
+import { Logger } from "@nestjs/common";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 import { createLifecycleTransactionProbe } from "../utils/lifecycle-transaction-probe";
 
@@ -11,6 +13,7 @@ jest.mock("infrastructure/observability/service-record-sentry", () => ({
 
 describe("ClientDueDateSchedulerService", () => {
     const createMockPrismaService = () => ({
+        service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
         client: {
             findMany: jest.fn().mockResolvedValue([]),
             updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -38,6 +41,47 @@ describe("ClientDueDateSchedulerService", () => {
         jest.clearAllMocks();
     });
 
+    it("keeps a completed status when copying a start date for a client with submitted records", async () => {
+        const today = new Date("2026-12-09");
+        const snapshot = { serviceStatus: "completed", endDate: new Date("2026-12-20"), bookingConfirmedAt: new Date("2026-12-01") };
+        prismaService.client.findMany.mockResolvedValue([{ id: 7, branchId: "branch-1", dueDate: today, ...snapshot }]);
+        prismaService.service_record_case.findMany.mockResolvedValue([
+            { clientId: 7, completedAt: today, status: "READY_TO_FINALIZE" },
+        ]);
+
+        await expect(service.copyUpcomingDueDatesToStartDates(today)).resolves.toBe(1);
+
+        expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+            where: { id: 7, dueDate: today, startDate: null, ...snapshot },
+            data: { startDate: today, serviceStatus: "completed" },
+        });
+    });
+
+    it("D1 skips a terminated client before reading the calendar or opening a transaction", async () => {
+        const today = new Date("2026-12-01");
+        const { prisma, lifecycle, state, branchId } = createLifecycleTransactionProbe();
+        const calendar = jest.spyOn(lifecycle, "resolveCalendarBeforeTransaction");
+        prisma.client.findMany.mockResolvedValue([{
+            id: 1, branchId, dueDate: new Date("2026-12-04"), startDate: null, serviceStatus: "terminated",
+        }]);
+        const scheduler = new ClientDueDateSchedulerService(
+            prisma as unknown as PrismaService, createSchedulerLeaseMock(), undefined, lifecycle,
+        );
+
+        await expect(scheduler.copyUpcomingDueDatesToStartDates(today)).resolves.toBe(0);
+        expect(prisma.client.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: {
+                deletedAt: null, startDate: null,
+                dueDate: { gte: today, lte: new Date("2026-12-08") },
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
+            },
+        }));
+        expect(calendar).not.toHaveBeenCalled();
+        expect(state.forBranchWhileOpen).toEqual([]);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(prisma.client.updateMany).not.toHaveBeenCalled();
+    });
+
     describe.each([false, true])("status recomputation (transactional=%s)", (transactional) => {
         const today = new Date("2026-06-12T00:00:00.000Z");
         const endDate = new Date("2026-06-19T00:00:00.000Z");
@@ -45,7 +89,6 @@ describe("ClientDueDateSchedulerService", () => {
 
         it.each([
             ["waiting", confirmedAt, "active"],
-            ["terminated", confirmedAt, "terminated"],
             ["replacement_requested", confirmedAt, "replacement_requested"],
             ["pre_booking", null, "pre_booking"],
         ])("recomputes %s with confirmation=%s to %s", async (stored, bookingConfirmedAt, expected) => {
@@ -130,6 +173,7 @@ describe("ClientDueDateSchedulerService", () => {
                     lte: new Date("2026-06-19T00:00:00.000Z"),
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: { id: true, branchId: true, dueDate: true, serviceStatus: true, endDate: true, bookingConfirmedAt: true },
         });
@@ -162,6 +206,7 @@ describe("ClientDueDateSchedulerService", () => {
                     lte: new Date("2026-06-20T00:00:00.000Z"),
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: { id: true, branchId: true, dueDate: true, serviceStatus: true, endDate: true, bookingConfirmedAt: true },
         });
@@ -223,6 +268,7 @@ describe("ClientDueDateSchedulerService", () => {
                     lte: new Date("2026-06-19T00:00:00.000Z"),
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: { id: true, branchId: true, dueDate: true, serviceStatus: true, endDate: true, bookingConfirmedAt: true },
         });
@@ -366,6 +412,46 @@ describe("ClientDueDateSchedulerService", () => {
         });
     });
 
+    it.each([
+        [new ClientAutomationSourceChangedError(), false],
+        [new Error("trigger sync failed"), true],
+    ] as const)("warns for a source change and reports other fulfilment failures (%s)", async (error, report) => {
+        const dueDate = new Date("2026-06-19T00:00:00.000Z");
+        prismaService.client.findMany.mockResolvedValue([{ id: 17, branchId: "branch-1", dueDate }]);
+        const intent = { persistClientIntent: jest.fn(), fulfillClientIntent: jest.fn().mockRejectedValue(error) };
+        const prisma = {
+            ...prismaService,
+            $transaction: async (work: (tx: typeof prismaService) => Promise<unknown>) => work(prismaService),
+        };
+        const scheduler = new ClientDueDateSchedulerService(
+            prisma as unknown as PrismaService,
+            createSchedulerLeaseMock(),
+            undefined,
+            undefined,
+            intent as unknown as MessageAutomationIntentService,
+        );
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const logError = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        try {
+            await expect(scheduler.copyUpcomingDueDatesToStartDates(dueDate)).resolves.toBe(1);
+            expect(intent.fulfillClientIntent).toHaveBeenCalledTimes(1);
+            expect(captureBackendError).toHaveBeenCalledTimes(report ? 1 : 0);
+            if (report) {
+                expect(captureBackendError).toHaveBeenCalledWith(error, {
+                    handled: true, operation: "client-due-date-scheduler:sync-rules",
+                });
+                expect(logError).toHaveBeenCalledTimes(1);
+                expect(warn).not.toHaveBeenCalled();
+            } else {
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
+                expect(logError).not.toHaveBeenCalled();
+            }
+        } finally {
+            warn.mockRestore();
+            logError.mockRestore();
+        }
+    });
+
     it("skips the run when the scheduler lease is not held", async () => {
         const serviceWithoutLease = new ClientDueDateSchedulerService(
             prismaService as unknown as PrismaService,
@@ -428,9 +514,9 @@ describe("ClientDueDateSchedulerService", () => {
         expect(probe.state.forBranchWhileOpen).toEqual([false]);
         expect((probe.holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
             .toBeLessThan(probe.prisma.$transaction.mock.invocationCallOrder[0]!);
-        expect(probe.tables.service_record_case.upsert).toHaveBeenCalledWith(expect.objectContaining({
+        expect(probe.tables.service_record_case.create).toHaveBeenCalledWith(expect.objectContaining({
             // 09-07..09-18 is ten business days; the branch closing on 09-14 leaves nine.
-            create: expect.objectContaining({ requiredSessionCount: 9 }),
+            data: expect.objectContaining({ requiredSessionCount: 9 }),
         }));
     });
 });

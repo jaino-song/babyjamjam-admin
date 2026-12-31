@@ -1,13 +1,16 @@
+import { cloneElement, useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { createProblemDetails } from "@babyjamjam/shared";
 
 import { ClientServiceRecordsTab } from "../ClientServiceRecordsTab";
+import { ServiceRecordMissingStatMini } from "../ServiceRecordMissingStatMini";
 import { STATUS_SURFACE } from "@/components/app/ui/status-surface";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { createKrBusinessDayCalendar, KR_BUILTIN_HOLIDAYS } from "@/lib/date/business-days";
 import type {
     ServiceRecordAssignment,
+    ServiceRecordCase,
     ServiceRecordOverview,
     ServiceRecordPlannedSession,
     ServiceRecordSession,
@@ -17,6 +20,7 @@ const mutateAsync = jest.fn();
 const toast = jest.fn();
 const mockKeepPeriod = jest.fn();
 const mockFitPeriod = jest.fn();
+const mockUseServiceRecordMissingClients = jest.fn();
 let mockPeriodPending = false;
 const mockUseGetAuthUser = jest.fn();
 const TEST_COMPONENT = "desktop_clients-detail_panel_service-records";
@@ -28,6 +32,10 @@ jest.mock("@/features/service-records/hooks/use-service-records", () => ({
         isPending: false,
         mutateAsync,
     }),
+}));
+
+jest.mock("@/features/clients/hooks/use-clients", () => ({
+    useServiceRecordMissingClients: () => mockUseServiceRecordMissingClients(),
 }));
 
 // Records every render's modal props so a test can call a handler captured from an
@@ -104,6 +112,14 @@ function createSession(sessionIndex: number): ServiceRecordSession {
     };
 }
 
+function createCaseRecord(id: string, sessions: ServiceRecordSession[] = []): ServiceRecordCase {
+    return {
+        id, status: "IN_PROGRESS", startDate: "2026-08-10", endDate: "2026-08-20",
+        totalSessions: 6, completedAt: null, finalizationDueAt: null, finalizedAt: null,
+        documentsCompletedAt: null, lastError: null, header: null, sessions, signatureDocs: [],
+    };
+}
+
 function createPlannedSession(
     sessionIndex: number,
     serviceDate: string,
@@ -157,6 +173,318 @@ describe("ClientServiceRecordsTab", () => {
     afterEach(() => {
         jest.useRealTimers();
         jest.restoreAllMocks();
+    });
+
+    it("uses the selected record's saved name in both the picker and basic information", () => {
+        const cases = ["이아기", "이전이름"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`, babyId: `baby-${index + 1}`, rank: index + 1, babyCount: 2,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 6, submittedSessions: 0,
+        }));
+        const header = {
+            momName: null, momBirth: null, babyName: " 이애기 ", babyBirth: null,
+            deliveryType: null, babyWeight: "3.2", createdAt: "2026-08-10", updatedAt: "2026-08-10",
+        };
+        const props = {
+            "data-component": TEST_COMPONENT, clientId: 42, selectedCaseId: "case-2", isLoading: false, isError: false,
+            householdOverview: { cases, assignments: [] }, onSelectCase: jest.fn(),
+        };
+        const overview = { cases, assignments: [], record: { ...createCaseRecord("case-2"), header } };
+        const { rerender } = render(<ClientServiceRecordsTab {...props} isLoading />);
+        expect(screen.getByText("둘째(이전이름) 성명")).toBeVisible();
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={overview} />);
+        expect(screen.getByRole("button", { name: /둘째\(이애기\)/, pressed: true })).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 성명")).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 출생일자")).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 몸무게")).toBeVisible();
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={{
+            ...overview, record: { ...overview.record, header: { ...header, babyName: null } },
+        }} />);
+        expect(screen.getByRole("button", { name: /^둘째 ·/, pressed: true })).toBeVisible();
+        expect(screen.getByText("둘째 아기 성명")).toBeVisible();
+        expect(screen.queryByText(/이전이름/)).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={{
+            ...overview, record: { ...overview.record, id: "case-1", header: { ...header, babyName: "이아기" } },
+        }} />);
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+        expect(screen.queryByText("이아기", { exact: true })).not.toBeInTheDocument();
+    });
+
+    it.each([
+        { rank: 2, babyCount: 2, babyName: " 이애기 ", title: "둘째(이애기) 기록" },
+        { rank: 2, babyCount: 2, babyName: null, title: "둘째 아기 기록" },
+        { rank: 1, babyCount: 1, babyName: "이애기", title: "신생아 기록" },
+    ])("renders $title in both recorded and unwritten session details", ({ rank, babyCount, babyName, title }) => {
+        const record = {
+            ...createCaseRecord("case-2", [createSession(1)]),
+            startDate: "2026-07-01", endDate: "2026-07-02", totalSessions: 2,
+            header: {
+                momName: null, momBirth: null, babyName, babyBirth: null,
+                deliveryType: null, babyWeight: null, createdAt: "2026-07-01", updatedAt: "2026-07-01",
+            },
+        };
+        const cases = [{
+            caseId: record.id, babyId: "baby-2", rank, babyCount,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 2, submittedSessions: 0,
+        }];
+        render(<ClientServiceRecordsTab data-component={TEST_COMPONENT} clientId={42}
+            selectedCaseId={record.id} overview={{ cases, assignments: [], record }} isLoading={false} isError={false} />);
+
+        expect(screen.getByText(title)).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: /2회차/ }));
+        const sectionTitles = screen.getAllByText(title);
+        expect(sectionTitles).toHaveLength(2);
+        sectionTitles.forEach((sectionTitle) => expect(sectionTitle).toBeVisible());
+    });
+
+    describe("sibling case actions", () => {
+        const clientId = 100;
+        const secondCaseId = "case-second";
+        const assignment = createAssignment(1, "none");
+        const cases: NonNullable<ServiceRecordOverview["cases"]> = [
+            { caseId: "case-first", babyId: "baby-first", rank: 1 },
+            { caseId: secondCaseId, babyId: "baby-second", rank: 2 },
+        ].map((item, index) => ({
+            ...item,
+            babyCount: 2,
+            legacyName: null,
+            retired: false,
+            status: "IN_PROGRESS",
+            assignees: [assignment.employee],
+            linkAssignments: [{
+                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion: index + 6,
+            }],
+            totalSessions: 6,
+            submittedSessions: 0,
+        }));
+
+        function CasesTab({ sessions }: { sessions?: ServiceRecordSession[] }) {
+            const [selection, setSelection] = useState<{ clientId: number; caseId?: string }>({ clientId });
+            const selectedCase = cases.find(({ caseId }) => caseId === selection.caseId);
+
+            return <>
+                <ServiceRecordMissingStatMini name="desktop_clients_page" onSelectClient={(id, caseId) => {
+                    setSelection({ clientId: id, caseId });
+                    return true;
+                }} />
+                <ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                    clientId={selection.clientId} isLoading={false} isError={false}
+                    overview={{
+                        cases,
+                        legacyLinkAssignment: null,
+                        record: selectedCase ? createCaseRecord(selectedCase.caseId, sessions) : null,
+                        assignments: selectedCase ? [assignment] : [],
+                    }}
+                    selectedCaseId={selection.caseId}
+                    onSelectCase={(caseId) => setSelection({ clientId, caseId })}
+                />
+            </>;
+        }
+
+        const secondCaseButton = () => screen.getByRole("button", { name: /^둘째 ·/ });
+
+        beforeEach(() => {
+            mockUseServiceRecordMissingClients.mockReturnValue({
+                data: {
+                    count: 1,
+                    items: cases.map(({ caseId, rank, babyCount }) => ({
+                        clientId, caseId, rank, babyCount,
+                        clientName: "테스트 고객",
+                        primaryEmployeeName: assignment.employee.name,
+                        unwrittenThroughSessionIndex: 2,
+                    })),
+                },
+            });
+        });
+
+        afterEach(() => {
+            mockUseServiceRecordMissingClients.mockReset();
+        });
+
+        it.each([
+            { source: "case picker", select: () => fireEvent.click(secondCaseButton()) },
+            { source: "missing-record list", select: () => {
+                fireEvent.click(screen.getByRole("button", { name: "제공기록지 미작성 고객 보기" }));
+                const dialog = screen.getByRole("dialog", { name: "제공기록지 미작성" });
+                fireEvent.click(within(dialog).getByRole("button", { name: "테스트 고객 · 둘째 제공기록지 보기" }));
+            } },
+        ])("sends one combined link for both babies after selection from the $source", async ({ select }) => {
+            mutateAsync.mockResolvedValue({ ok: true, status: "sent" });
+            render(<CasesTab />);
+            fireEvent.click(screen.getByRole("button", { name: /^첫째 ·/ }));
+
+            select();
+            expect(secondCaseButton()).toHaveAttribute("aria-pressed", "true");
+            await act(async () => {
+                fireEvent.click(screen.getByRole("button", { name: "링크 수동 전송" }));
+            });
+
+            expect(mutateAsync.mock.calls).toEqual([[
+                {
+                    clientId, scheduleId: assignment.scheduleId,
+                    target: { employeeId: assignment.employee.id, members: [{ caseId: cases[0].caseId, assignmentVersion: 6 }, { caseId: secondCaseId, assignmentVersion: 7 }] },
+                },
+            ]]);
+        });
+
+        describe("combined resend confirmation", () => {
+            const sentAssignment = createAssignment(assignment.scheduleId, "sent");
+            const firstCaseId = cases[0].caseId;
+            const resendLabel = "메시지 재전송";
+
+            function resendTab(caseId: string, assignmentVersion: number, currentAssignment = sentAssignment) {
+                return <ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                    clientId={clientId} isLoading={false} isError={false}
+                    selectedCaseId={caseId}
+                    overview={{
+                        assignments: [currentAssignment],
+                        cases: cases.map((item) => ({
+                            ...item,
+                            linkAssignments: [{
+                                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion,
+                            }],
+                        })),
+                        legacyLinkAssignment: null,
+                        record: createCaseRecord(caseId),
+                    }}
+                />;
+            }
+
+            function approveResendButton() {
+                const dialog = screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" });
+                return within(dialog).getByRole("button", { name: resendLabel });
+            }
+
+            beforeEach(() => {
+                mutateAsync.mockResolvedValue({ ok: true, status: "sent" });
+            });
+
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks approval when the $changed changes after opening", ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                const approve = approveResendButton();
+                expect(approve).toBeDisabled();
+                fireEvent.click(approve);
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks an approve handler captured before the $changed changed", async ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("blocks an approve handler captured before the caregiver was replaced", async () => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(secondCaseId, 7, { ...sentAssignment, replaced: true }));
+
+                expect(approveResendButton()).toBeDisabled();
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("names every baby in the confirmation", () => {
+                render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" }))
+                    .toHaveTextContent("첫째 아기, 둘째 아기 제공기록지를 함께 작성하는 통합 링크를 다시 전송합니다.");
+            });
+
+            it.each([
+                { sibling: "another caregiver's", override: { linkAssignments: [{
+                    scheduleId: assignment.scheduleId, employeeId: assignment.employee.id + 1, assignmentVersion: 7,
+                }] } },
+                { sibling: "a closed", override: { linkAssignments: [] } },
+            ])("leaves out $sibling record", async ({ override }) => {
+                const tab = resendTab(secondCaseId, 7);
+                const overview = tab.props.overview;
+                render(cloneElement(tab, { overview: { ...overview, cases: [{ ...overview.cases[0], ...override }, overview.cases[1]] } }));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" }))
+                    .toHaveTextContent("제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다.");
+                await act(async () => {
+                    fireEvent.click(approveResendButton());
+                });
+                expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+                    target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+                }));
+            });
+
+            it("blocks approval when a sibling is reassigned after opening", () => {
+                const tab = resendTab(secondCaseId, 7);
+                const overview = tab.props.overview;
+                const { rerender } = render(tab);
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                rerender(cloneElement(tab, { overview: { ...overview, cases: [{ ...overview.cases[0], linkAssignments: [] }, overview.cases[1]] } }));
+                expect(approveResendButton()).toBeDisabled();
+            });
+
+            it("resends both babies when a refresh keeps the same assignment version", async () => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+
+                rerender(resendTab(secondCaseId, 7));
+
+                const approve = approveResendButton();
+                expect(approve).toBeEnabled();
+                await act(async () => {
+                    fireEvent.click(approve);
+                });
+                expect(mutateAsync.mock.calls).toEqual([[
+                    {
+                        clientId, scheduleId: assignment.scheduleId,
+                        target: { employeeId: assignment.employee.id, members: [{ caseId: firstCaseId, assignmentVersion: 7 }, { caseId: secondCaseId, assignmentVersion: 7 }] },
+                    },
+                ]]);
+            });
+        });
+
+        it.each([
+            { action: "유지", mutate: mockKeepPeriod, result: { keptSessionIndexes: [2] }, extra: { sessionIndexes: [2] } },
+            { action: "변경", mutate: mockFitPeriod, result: { startDate: "2026-08-07", endDate: "2026-08-20" }, extra: {} },
+        ])("targets the selected second case for period mismatch action $action", async ({ action, mutate, result, extra }) => {
+            mutate.mockResolvedValue(result);
+            render(<CasesTab sessions={[{
+                ...createSession(2), serviceDate: "2026-08-07T00:00:00.000Z", locked: true,
+            }]} />);
+
+            fireEvent.click(secondCaseButton());
+            await act(async () => {
+                fireEvent.click(screen.getByRole("button", { name: action }));
+            });
+
+            expect(mutate.mock.calls).toEqual([[{ clientId, caseId: secondCaseId, ...extra }]]);
+        });
     });
 
     it.each([
@@ -409,7 +737,7 @@ describe("ClientServiceRecordsTab", () => {
             "자동 발송 예약이 취소되었습니다. 다시 보내려면 수동 전송하세요.",
         );
         expect(linkCard).not.toHaveTextContent(
-            "서비스 시작 하루 전 12:00에 자동 발송됩니다. 지금 바로 보내려면 수동 전송하세요.",
+            "서비스 시작 전날 정오\(한국 시간\)에 자동 발송됩니다. 지금 바로 보내려면 수동 전송하세요.",
         );
         expect(linkCard).not.toHaveTextContent("발송 취소");
         expect(screen.getByRole("button", { name: "링크 수동 전송" })).toBeEnabled();
@@ -1076,7 +1404,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(sendingButton).toBeDisabled();
         expect(sendingButton).toHaveAttribute("aria-busy", "true");
         expect(sendingButton).not.toHaveAttribute("data-width", "lg");
-        const hint = screen.getByText(/서비스 시작 하루 전 12:00에 자동 발송됩니다/);
+        const hint = screen.getByText(/서비스 시작 전날 정오\(한국 시간\)에 자동 발송됩니다/);
         expect(hint.parentElement).not.toHaveAttribute("aria-hidden", "true");
 
         resolveSend({
@@ -1106,7 +1434,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(resendButton).toHaveAttribute("data-width", "lg");
         expect(resendButton).not.toHaveAttribute("aria-busy", "true");
         // The hint stays mounted so its collapse can animate; it is hidden, not removed.
-        const collapsedHint = screen.getByText(/서비스 시작 하루 전 12:00에 자동 발송됩니다/);
+        const collapsedHint = screen.getByText(/서비스 시작 전날 정오\(한국 시간\)에 자동 발송됩니다/);
         expect(collapsedHint.parentElement).toHaveAttribute("aria-hidden", "true");
     });
 
@@ -1192,7 +1520,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(screen.getByText("서명 완료")).toBeInTheDocument();
     });
 
-    it("shows unwritten sessions as undated even when business-day dates are available", () => {
+    it("shows planned business-day dates for unwritten sessions", () => {
         const assignment = {
             ...createAssignment(1, "none"),
             startDate: "2026-09-23T00:00:00.000Z",
@@ -1209,11 +1537,12 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(2);
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.09.23", "예정 2026.09.28",
+        ]);
     });
 
-    it("keeps empty session dates undecided with a branch holiday", () => {
+    it("skips a branch holiday when showing planned dates for unwritten sessions", () => {
         const branchCalendar = createKrBusinessDayCalendar(
             [...KR_BUILTIN_HOLIDAYS, "2026-09-28"],
             { version: "kr-db-test", supportedYears: [2025, 2026, 2027] },
@@ -1244,17 +1573,18 @@ describe("ClientServiceRecordsTab", () => {
                 />,
             );
 
-            expect(screen.getAllByText("날짜 미정")).toHaveLength(2);
-            expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+            expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+                "예정 2026.09.23", "예정 2026.09.29",
+            ]);
         } finally {
             jest.mocked(useBusinessDayCalendar).mockImplementation(defaultImplementation!);
         }
     });
 
     it.each([
-        ["without Saturday service", undefined],
-        ["with Saturday service", { saturday: true, sunday: false, holiday: false }],
-    ] as const)("shows undated sessions %s", (_label, serviceDays) => {
+        ["without Saturday service", undefined, "예정 2026.12.21"],
+        ["with Saturday service", { saturday: true, sunday: false, holiday: false }, "예정 2026.12.19"],
+    ] as const)("shows planned dates %s", (_label, serviceDays, thirdDate) => {
         const assignment = {
             ...createAssignment(1, "none"),
             startDate: "2026-12-17T00:00:00.000Z",
@@ -1272,11 +1602,12 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(3);
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.12.17", "예정 2026.12.18", thirdDate,
+        ]);
     });
 
-    it("keeps unwritten slots undated alongside postponed written sessions", () => {
+    it("shows planned dates alongside postponed written sessions", () => {
         function writtenSession(sessionIndex: number, serviceDate: string): ServiceRecordSession {
             return {
                 sessionIndex,
@@ -1311,11 +1642,14 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(13);
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.08.03", "예정 2026.08.04", "예정 2026.08.05", "예정 2026.08.06", "예정 2026.08.07",
+            "예정 2026.08.10", "예정 2026.08.11", "예정 2026.08.12", "예정 2026.08.13", "예정 2026.08.14",
+            "예정 2026.08.18", "예정 2026.09.01", "예정 2026.09.02",
+        ]);
     });
 
-    it("shows an unwritten slot as undated and keeps its original date visible", () => {
+    it("shows projected dates for unwritten slots and keeps their original dates visible", () => {
         const assignment = {
             ...createAssignment(7, "sent"),
             startDate: "2026-09-01T00:00:00.000Z",
@@ -1342,10 +1676,51 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(2);
+        expect(screen.getByText("예정 2026.09.08")).toBeInTheDocument();
+        expect(screen.getByText("예정 2026.09.09")).toBeInTheDocument();
         expect(screen.getByText("원본 2026.09.01")).toBeInTheDocument();
         expect(screen.getByText("원본 2026.09.02")).toBeInTheDocument();
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ["on weekdays", false, false, ["예정 2026.12.24", "예정 2026.12.28", "예정 2026.12.29"]],
+        ["with Saturday service", true, false, ["예정 2026.12.24", "예정 2026.12.26", "예정 2026.12.28"]],
+        ["with a blocked projection", false, true, ["날짜 미정", "날짜 미정", "날짜 미정"]],
+    ] as const)("shows December dates for sessions 10–12 %s", (_label, saturday, blocked, expected) => {
+        const writtenDates = ["10", "11", "14", "15", "17", "18", "21", "22", "23"].map((day) => `2026-12-${day}`);
+        const assignment = {
+            ...createAssignment(1, "sent"),
+            startDate: "2026-12-10",
+            endDate: "2026-12-29",
+            totalSessions: 12,
+            sessions: writtenDates.map((serviceDate, index) => ({
+                ...createSession(index + 1),
+                serviceDate,
+                locked: true,
+                submittedAt: `${serviceDate}T10:00:00Z`,
+                updatedAt: `${serviceDate}T10:00:00Z`,
+            })),
+        };
+        const scheduleProjection = blocked ? {
+            entries: [...writtenDates, "2026-12-24", "2026-12-28", "2026-12-29"].map((date, index) =>
+                createPlannedSession(index + 1, date)),
+            blockingReasons: [{ code: "INVALID_SCHEDULE_VECTOR", message: "Invalid schedule" }],
+        } : undefined;
+
+        render(
+            <ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                overview={{ assignments: [assignment], scheduleProjection }}
+                clientId={100}
+                isLoading={false}
+                isError={false}
+                serviceDays={{ saturday, sunday: false, holiday: false }}
+            />,
+        );
+
+        for (const [index, label] of expected.entries()) {
+            const row = screen.getByRole("button", { name: new RegExp(`\\b${index + 10}회차`) });
+            expect(row.querySelector('[data-slot="revised-date"]')?.textContent).toBe(label);
+        }
     });
 
     it("uses revised projected dates for the missing-record threshold", () => {
@@ -1573,11 +1948,7 @@ describe("ClientServiceRecordsTab", () => {
         function overviewFor(sessions: ServiceRecordSession[]): ServiceRecordOverview {
             return {
                 assignments: [createAssignment(1, "none")],
-                record: {
-                    id: "case-1", status: "IN_PROGRESS", startDate: "2026-08-10", endDate: "2026-08-20",
-                    totalSessions: 6, completedAt: null, finalizationDueAt: null, finalizedAt: null,
-                    documentsCompletedAt: null, lastError: null, header: null, sessions, signatureDocs: [],
-                },
+                record: createCaseRecord("case-1", sessions),
             };
         }
         function session(index: number, date: string, keptAt: string | null = null): ServiceRecordSession {
@@ -1595,6 +1966,7 @@ describe("ClientServiceRecordsTab", () => {
             ["2026-08-27", 1, true, false],
             ["2026-08-02", 1, false, true],
             ["2026-08-28", 1, false, true],
+            ["2026-07-01", 1, false, true],
             ["2026-08-15", 7, false, true],
         ])("partitions %s index %s (badge=%s legacy=%s)", (date, index, badge, legacy) => {
             const { container } = render(tab(overviewFor([session(index, date)])));
@@ -1604,6 +1976,13 @@ describe("ClientServiceRecordsTab", () => {
             expect(within(main as HTMLElement).queryByText("기간 밖") !== null).toBe(badge);
             expect(screen.queryByText(title) !== null).toBe(badge);
             expect(legacy ? outside : main).toHaveTextContent(`${index}회차 · ${date.replaceAll("-", ".")}`);
+        });
+
+        it("does not flag a session 8 days outside the period in the client records view", () => {
+            render(tab(overviewFor([session(1, "2026-08-28")])));
+            expect(screen.queryByText(title)).not.toBeInTheDocument();
+            expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();
+            expect(screen.getByText(/1회차 · 2026.08.28/)).toBeInTheDocument();
         });
 
         it.each([
@@ -1621,7 +2000,63 @@ describe("ClientServiceRecordsTab", () => {
             }
         });
 
-        it.each(["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
+        function decemberOverview(sessions: ServiceRecordSession[], plan: { plannedEndDate?: string | null } = {}): ServiceRecordOverview {
+            return {
+                assignments: [createAssignment(1, "none")],
+                record: { ...createCaseRecord("case-1", sessions), startDate: "2026-12-01", endDate: "2026-12-07", ...plan },
+            };
+        }
+
+        it("proposes the later planned end without changing the submitted session line", () => {
+            render(tab(decemberOverview([session(1, "2026-12-08")], { plannedEndDate: "2026-12-16" })));
+            const alert = within(screen.getByText(title).closest<HTMLElement>('[role="alert"]')!);
+            expect(alert.getByText("고객 정보의 서비스 종료일을 2026.12.16으로 바꿀까요?")).toBeInTheDocument();
+            expect(alert.queryByText("고객 정보의 서비스 종료일을 2026.12.08로 바꿀까요?")).not.toBeInTheDocument();
+            expect(alert.getByText("1회차 서비스 제공일(2026.12.08)이 고객의 서비스 기간(2026.12.01 ~ 2026.12.07)보다 뒤예요.")).toBeInTheDocument();
+        });
+
+        it.each([
+            { plan: { plannedEndDate: "2026-12-09" }, state: "earlier than the latest session" },
+            { plan: { plannedEndDate: null }, state: "null" },
+            { plan: {}, state: "absent" },
+        ])("uses the latest submitted date when the planned end is $state", ({ plan }) => {
+            render(tab(decemberOverview([session(1, "2026-12-10"), session(2, "2026-12-08")], plan)));
+            expect(screen.getByText("고객 정보의 서비스 종료일을 2026.12.10으로 바꿀까요?")).toBeInTheDocument();
+        });
+
+        it.each([
+            ["2026-12-16", "고객 정보의 서비스 시작일을 2026.11.30으로, 종료일을 2026.12.16으로 바꿀까요?"],
+            ["2026-12-07", "고객 정보의 서비스 시작일을 2026.11.30으로 바꿀까요?"],
+            ["2026-12-04", "고객 정보의 서비스 시작일을 2026.11.30으로 바꿀까요?"],
+        ])("uses the planned end %s only if it extends the period when all mismatches are early", (plannedEndDate, question) => {
+            render(tab(decemberOverview([session(1, "2026-11-30")], { plannedEndDate })));
+            expect(screen.getByText(question)).toBeInTheDocument();
+        });
+
+        it("does not show the notice for a planned end with only in-period or kept sessions", () => {
+            render(tab(decemberOverview([
+                session(1, "2026-12-04"),
+                session(2, "2026-12-08", "2026-12-09T00:00:00Z"),
+            ], { plannedEndDate: "2026-12-16" })));
+            expect(screen.queryByText(title)).not.toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "변경" })).not.toBeInTheDocument();
+        });
+
+        it.each(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
+            "shows mismatch actions for a finalized %s case",
+            (status) => {
+                const overview = overviewFor([session(1, "2026-08-07")]);
+                overview.record!.status = status;
+                render(tab(overview));
+
+                expect(screen.getByText(title)).toBeInTheDocument();
+                expect(screen.getByRole("button", { name: "유지" })).toBeInTheDocument();
+                expect(screen.getByRole("button", { name: "변경" })).toBeInTheDocument();
+            },
+        );
+
+        it.each(["FINALIZING"])(
             "hides mismatch actions for %s while keeping the out-of-period mark",
             (status) => {
                 const overview = overviewFor([session(1, "2026-08-07")]);
@@ -1811,7 +2246,9 @@ describe("ClientServiceRecordsTab", () => {
         expect(screen.getByText("기간 밖")).toBeInTheDocument();
         expect(screen.getAllByText("기간 외 기록")).toHaveLength(2);
         expect(screen.getByText(/7회차 · 2026.08.11/)).toBeInTheDocument();
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(5);
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.08.03", "예정 2026.08.04", "예정 2026.08.05", "예정 2026.08.06", "예정 2026.08.07",
+        ]);
         expect(
             container.querySelector(`[data-component="${TEST_COMPONENT}_out-of-period-sessions"]`),
         ).toBeInTheDocument();
@@ -2063,5 +2500,58 @@ describe("ClientServiceRecordsTab", () => {
                 `[data-component="${TEST_COMPONENT}_overview-grid_header-card_head"] [data-component="${TEST_COMPONENT}_overview-grid_header-card_body_caption"]`,
             ),
         ).not.toBeInTheDocument();
+    });
+
+    describe("link validity until the record is complete", () => {
+        function assignmentWithToken(validUntilRecordComplete?: boolean) {
+            const assignment = createAssignment(1, "sent");
+            assignment.link.token = {
+                ...assignment.link.token!,
+                // The link's date has passed, but the server keeps it active until the record is complete.
+                expiresAt: "2026-06-01T20:00:00+09:00",
+                ...(validUntilRecordComplete === undefined ? {} : { validUntilRecordComplete }),
+            };
+            return assignment;
+        }
+        function renderCard(layout: "desktop" | "mobile", assignment: ServiceRecordAssignment) {
+            return render(<ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                layout={layout} clientId={100} isLoading={false} isError={false}
+                overview={{ assignments: [assignment] }} />);
+        }
+        const linkRowSelector = `[data-component="${TEST_COMPONENT}_overview-grid_link-card_row"]`;
+
+        it("adds the 링크 유효 row to the desktop link card only when validUntilRecordComplete is true", () => {
+            const { container } = renderCard("desktop", assignmentWithToken(true));
+
+            const rows = container.querySelectorAll(linkRowSelector);
+            expect(rows).toHaveLength(5);
+            const validRow = screen.getByText("링크 유효").closest(linkRowSelector);
+            expect(validRow).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(rows[4]).toBe(validRow);
+            // The buttons stay.
+            expect(screen.getByRole("button", { name: "메시지 재전송" })).toBeInTheDocument();
+        });
+
+        it.each([
+            ["false", false],
+            ["absent", undefined],
+        ])("keeps the desktop link card unchanged when the value is %s", (_name, value) => {
+            const { container } = renderCard("desktop", assignmentWithToken(value));
+
+            expect(container.querySelectorAll(linkRowSelector)).toHaveLength(4);
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+            expect(screen.queryByText("기록지가 완성될 때까지 유효")).not.toBeInTheDocument();
+        });
+
+        it("replaces the past expiry date with 링크 유효 in the mobile layout and keeps 링크 만료 otherwise", () => {
+            const { unmount } = renderCard("mobile", assignmentWithToken(true));
+            expect(screen.getByText("링크 유효").closest("div")).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(screen.queryByText("링크 만료")).not.toBeInTheDocument();
+            unmount();
+
+            renderCard("mobile", assignmentWithToken(false));
+            expect(screen.getByText("링크 만료").closest("div")).toHaveTextContent("2026.06.01 20:00");
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+        });
     });
 });

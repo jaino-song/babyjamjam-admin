@@ -8,10 +8,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Building2 } from "lucide-react";
 import { AuthPanel } from "@/components/auth/auth-panel";
 import { LoadingState } from "@/components/app/ui/LoadingState";
-import { Skeleton } from "@/components/ui/skeleton";
 import { SelectableItemFrame } from "@/components/ui/selectable-item";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { FooterNavigation } from "@/components/ui/footer-navigation";
@@ -98,48 +96,58 @@ export default function SelectBranchPage() {
         }
     }, [returnPath, router, queryClient]);
 
-    useEffect(() => {
-        const fetchBranches = async () => {
-            let keepLoadingForNavigation = false;
-            try {
-                const result = await getUserBranches();
+    const loadBranches = useCallback(async () => {
+        let keepLoadingForNavigation = false;
+        try {
+            const result = await getUserBranches();
 
-                if (!result.success) {
-                    // Server action already normalizes failures through the problem contract.
-                    setError(result.error || "지점 목록을 불러오는데 실패했어요.");
-                    return;
-                }
+            if (!result.success) {
+                // Server action already normalizes failures through the problem contract.
+                setError(result.error || "지점 목록을 불러오는데 실패했어요.");
+                return;
+            }
 
-                setBranches(result.branches || []);
-                setCurrentPage(1);
+            setBranches(result.branches || []);
+            setCurrentPage(1);
 
-                // If user has only one branch AND is not an owner, auto-select it
-                // Owners should always see the selection screen to explicitly choose
-                const isOwner = result.branches?.some(org => org.role === 'owner');
-                if (result.branches?.length === 1 && !isOwner) {
-                    const org = result.branches[0];
-                    keepLoadingForNavigation = await handleSelectBranch(org.id);
-                    return;
-                }
+            // If user has only one branch AND is not an owner, auto-select it
+            // Owners should always see the selection screen to explicitly choose
+            const isOwner = result.branches?.some(org => org.role === 'owner');
+            if (result.branches?.length === 1 && !isOwner) {
+                const org = result.branches[0];
+                keepLoadingForNavigation = await handleSelectBranch(org.id);
+                return;
+            }
 
-            } catch (err) {
-                console.error("[Select Branch] Error fetching branches:", summarizeErrorForLog(err));
-                // Registered problem message (verified) or locally authored copy.
+        } catch (err) {
+            console.error("[Select Branch] Error fetching branches:", summarizeErrorForLog(err));
+            // Registered problem message (verified) or locally authored copy.
             const normalized = normalizeApiError(err, { locale: "ko-KR", operation: "mutation" });
             setError(normalized.verified ? normalized.message : "지점 목록을 불러오는데 실패했어요.");
-            } finally {
-                if (!keepLoadingForNavigation) {
-                    setLoading(false);
-                }
+        } finally {
+            if (!keepLoadingForNavigation) {
+                setLoading(false);
             }
-        };
-
-        fetchBranches();
+        }
     }, [handleSelectBranch]);
 
+    useEffect(() => {
+        loadBranches();
+    }, [loadBranches]);
+
+    const handleRetry = useCallback(() => {
+        setError(null);
+        setLoading(true);
+        void loadBranches();
+    }, [loadBranches]);
+
     if (loading) {
+        // Neutral frame: header, list and pagination reserve the ready chooser's
+        // exact geometry with inert, text-free placeholders so nothing is
+        // revealed (or moved) while branches / redirects are still unknown.
         return (
             <AuthPanel
+                disableAnimation
                 dataComponents={{
                     container: "desktop_select-branch",
                     card: "desktop_select-branch_container",
@@ -149,23 +157,35 @@ export default function SelectBranchPage() {
                     content: "desktop_select-branch_content",
                 }}
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
-                contentClassName="flex-1 gap-5"
-                title={<LoadingState data-component="desktop_select-branch_title_loading" label="지점 불러오는 중" inline />}
+                className="h-[70vh] overflow-hidden gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+                contentClassName="min-h-0 flex-1 gap-5"
+                headerPlaceholderSubtitle="지점을 선택해 주세요."
+                headerPlaceholder
             >
-                <div data-component="desktop_select-branch_loading" className="flex w-full flex-1 flex-col gap-3">
-                    {Array.from({ length: 3 }).map((_, index) => (
-                        <Card key={index} variant="v3" data-component="desktop_select-branch_loading_card">
-                            <CardContent className="flex items-center gap-3 p-4">
-                                <Skeleton className="h-11 w-11 shrink-0" />
-                                <div className="flex-1 space-y-2">
-                                    <Skeleton className="h-4 w-32" />
-                                    <Skeleton className="h-3 w-48 max-w-full" />
-                                </div>
-                                <Skeleton className="h-6 w-16 shrink-0" />
-                            </CardContent>
-                        </Card>
-                    ))}
+                <div key="branch-list" data-component="desktop_select-branch_list" data-slot="branch-list" className="-mx-1 -my-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-1">
+                    <div className="sr-only">
+                        <LoadingState data-component="desktop_select-branch_list_loading" label="지점 불러오는 중" />
+                    </div>
+                </div>
+                <div key="pagination" data-component="desktop_select-branch_content_pagination" data-slot="pagination" aria-hidden="true" inert className="invisible mt-auto">
+                    <FooterNavigation
+                        dataComponent="desktop_select-branch_content_pagination_navigation"
+                        prevDataComponent="desktop_select-branch_content_pagination_navigation_prev"
+                        nextDataComponent="desktop_select-branch_content_pagination_navigation_next"
+                        positionDataComponent="desktop_select-branch_content_pagination_navigation_position"
+                        positionLabel={"\u00a0"}
+                        positionClassName="min-w-[8ch] text-center"
+                        prevLabel={"\u00a0"}
+                        nextLabel={"\u00a0"}
+                        prevVariant="outline"
+                        nextVariant="outline"
+                        prevDisabled
+                        nextDisabled
+                        onPrev={() => undefined}
+                        onNext={() => undefined}
+                        prevClassName="w-1/4 min-w-[96px] justify-self-start"
+                        nextClassName="w-1/4 min-w-[96px] justify-self-end"
+                    />
                 </div>
             </AuthPanel>
         );
@@ -174,6 +194,7 @@ export default function SelectBranchPage() {
     if (error) {
         return (
             <AuthPanel
+                disableAnimation
                 dataComponents={{
                     container: "desktop_select-branch",
                     card: "desktop_select-branch_container",
@@ -183,8 +204,8 @@ export default function SelectBranchPage() {
                     content: "desktop_select-branch_content",
                 }}
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
-                contentClassName="flex-1 gap-5"
+                className="h-[70vh] overflow-hidden gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+                contentClassName="min-h-0 flex-1 gap-5"
                 title="지점을 불러오지 못했습니다"
                 subtitle="권한 확인 또는 다시 로그인이 필요할 수 있습니다."
             >
@@ -192,9 +213,19 @@ export default function SelectBranchPage() {
                     <p className="rounded-full bg-destructive/10 px-3 py-1 text-sm font-semibold text-destructive">
                         {error}
                     </p>
-                    <Button variant="outline" onClick={() => router.push(appendSafeReturnPath("/login", returnPath))}>
-                        로그인 페이지로 돌아가기
-                    </Button>
+                    <div data-component="desktop_select-branch_error_actions" data-slot="error-actions" className="flex gap-3">
+                        <Button data-component="desktop_select-branch_error_actions_retry" data-slot="retry" onClick={handleRetry}>
+                            다시 시도
+                        </Button>
+                        <Button
+                            data-component="desktop_select-branch_error_actions_login"
+                            data-slot="login"
+                            variant="outline"
+                            onClick={() => router.push(appendSafeReturnPath("/login", returnPath))}
+                        >
+                            로그인 페이지로 돌아가기
+                        </Button>
+                    </div>
                 </div>
             </AuthPanel>
         );
@@ -203,6 +234,7 @@ export default function SelectBranchPage() {
     if (branches.length === 0) {
         return (
             <AuthPanel
+                disableAnimation
                 dataComponents={{
                     container: "desktop_select-branch",
                     card: "desktop_select-branch_container",
@@ -212,8 +244,8 @@ export default function SelectBranchPage() {
                     content: "desktop_select-branch_content",
                 }}
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
-                contentClassName="flex-1 gap-5"
+                className="h-[70vh] overflow-hidden gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+                contentClassName="min-h-0 flex-1 gap-5"
                 title="접근 가능한 지점이 없습니다"
                 subtitle="관리자에게 지점 접근 권한을 요청한 뒤 다시 시도해 주세요."
             >
@@ -226,11 +258,13 @@ export default function SelectBranchPage() {
                             권한이 부여되면 이 페이지를 새로고침하세요.
                         </p>
                     </div>
-                    <div data-component="desktop_select-branch_empty-state_actions" className="flex gap-3">
-                        <Button onClick={() => window.location.reload()}>
+                    <div data-component="desktop_select-branch_empty-state_actions" data-slot="empty-actions" className="flex gap-3">
+                        <Button data-component="desktop_select-branch_empty-state_actions_refresh" data-slot="refresh" onClick={() => window.location.reload()}>
                             새로고침
                         </Button>
                         <Button
+                            data-component="desktop_select-branch_empty-state_actions_logout"
+                            data-slot="logout"
                             variant="outline"
                             onClick={handleLogout}
                             loading={loggingOut}
@@ -267,6 +301,7 @@ export default function SelectBranchPage() {
 
     return (
         <AuthPanel
+            disableAnimation
             dataComponents={{
                 container: "desktop_select-branch",
                 card: "desktop_select-branch_container",
@@ -276,8 +311,8 @@ export default function SelectBranchPage() {
                 content: "desktop_select-branch_content",
             }}
             containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-            className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
-            contentClassName="flex-1 gap-5"
+            className="h-[70vh] overflow-hidden gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+            contentClassName="min-h-0 flex-1 gap-5"
             title="지점 선택"
             subtitle="지점을 선택해 주세요."
         >
@@ -288,12 +323,12 @@ export default function SelectBranchPage() {
                     </AlertDescription>
                 </Alert>
             )}
-            <div data-component="desktop_select-branch_list" className="flex w-full flex-1 flex-col gap-3">
+            <div key="branch-list" data-component="desktop_select-branch_list" data-slot="branch-list" className="-mx-1 -my-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-1">
                 {paginatedBranches.map((org) => (
                     <SelectableItemFrame key={org.id} asChild isSelected={false} isInteractive>
                         <Button
                             data-component="desktop_select-branch_list_card"
-                            className="h-auto min-h-0 w-full justify-start p-0 text-left font-normal"
+                            className="h-auto min-h-0 w-full shrink-0 justify-start p-0 text-left font-normal"
                             type="button"
                             variant="ghost"
                             aria-label={`${org.name} 지점 선택`}
@@ -336,21 +371,24 @@ export default function SelectBranchPage() {
                     </SelectableItemFrame>
                 ))}
             </div>
-            <FooterNavigation
-                dataComponent="desktop_select-branch_pagination"
-                prevDataComponent="desktop_select-branch_pagination-prev"
-                nextDataComponent="desktop_select-branch_pagination-next"
-                positionDataComponent="desktop_select-branch_pagination-position"
-                positionLabel={`${currentPage} / ${totalPages}`}
-                prevVariant="outline"
-                nextVariant="outline"
-                prevDisabled={currentPage === 1 || Boolean(selecting)}
-                nextDisabled={currentPage === totalPages || Boolean(selecting)}
-                onPrev={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
-                onNext={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-                prevClassName="w-1/4 min-w-[96px] justify-self-start"
-                nextClassName="w-1/4 min-w-[96px] justify-self-end"
-            />
+            <div key="pagination" data-component="desktop_select-branch_content_pagination" data-slot="pagination" className="mt-auto">
+                <FooterNavigation
+                    dataComponent="desktop_select-branch_content_pagination_navigation"
+                    prevDataComponent="desktop_select-branch_content_pagination_navigation_prev"
+                    nextDataComponent="desktop_select-branch_content_pagination_navigation_next"
+                    positionDataComponent="desktop_select-branch_content_pagination_navigation_position"
+                    positionLabel={`${currentPage} / ${totalPages}`}
+                    positionClassName="min-w-[8ch] text-center"
+                    prevVariant="outline"
+                    nextVariant="outline"
+                    prevDisabled={currentPage === 1 || Boolean(selecting)}
+                    nextDisabled={currentPage === totalPages || Boolean(selecting)}
+                    onPrev={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+                    onNext={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+                    prevClassName="w-1/4 min-w-[96px] justify-self-start"
+                    nextClassName="w-1/4 min-w-[96px] justify-self-end"
+                />
+            </div>
         </AuthPanel>
     );
 }

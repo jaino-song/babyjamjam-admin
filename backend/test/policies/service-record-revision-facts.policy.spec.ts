@@ -399,6 +399,34 @@ describe("service-record revision facts policy", () => {
         expect(stageFor("041")).toBe(stage);
     });
 
+    it("reads a reviewer-step temp save (001/06) as the provider review, like 070", () => {
+        const stageFor = (statusType: string, stepType: string) => {
+            const row = documentRow({
+                statusType,
+                stepType,
+                stepName: "임의의 표시명",
+                stepRecipientType: "01",
+                workflowScope: { statusType, stepType, stepIndex: "3", stepName: "임의의 표시명" },
+                detailPayload: detail({
+                    current_status: {
+                        status_type: statusType,
+                        step_type: stepType,
+                        step_index: "3",
+                        step_name: "임의의 표시명",
+                        step_recipients: [],
+                        save_permission: true,
+                    },
+                }),
+            });
+            delete row.stage;
+            return captureServiceRecordRevisionFacts(input(row, [])).facts?.sourceDocument.stage;
+        };
+
+        expect(stageFor("070", "06")).toBe("provider_review");
+        expect(stageFor("001", "06")).toBe("provider_review");
+        expect(stageFor("001", "00")).toBeUndefined();
+    });
+
     it("accepts structured recipient and save-permission evidence for workflow stage", () => {
         const row = documentRow({
             statusType: "070",

@@ -10,12 +10,13 @@ let mockEmployeesFetching = false;
 let mockEmployeesError = false;
 let mockRefetchEmployees = jest.fn();
 let mockVoucherYearsLoading = false;
+let mockVoucherYears = [2026];
 let mockVoucherPriceInfosLoading = false;
 
 jest.mock("@/hooks/useVoucherData", () => ({
     useAvailableClientAreas: () => ({ data: [], isLoading: false }),
     useAreaTemplates: () => ({ data: [], isLoading: false }),
-    useVoucherYears: () => ({ data: [2026], isLoading: mockVoucherYearsLoading }),
+    useVoucherYears: () => ({ data: mockVoucherYears, isLoading: mockVoucherYearsLoading }),
     useVoucherPriceInfos: (type: string) => {
         if (type === "A가1형") {
             return {
@@ -73,6 +74,7 @@ describe("ClientRegistrationWizard", () => {
         mockEmployeesFetching = false;
         mockEmployeesError = false;
         mockVoucherYearsLoading = false;
+        mockVoucherYears = [2026];
         mockVoucherPriceInfosLoading = false;
         mockRefetchEmployees = jest.fn().mockResolvedValue({ data: [] });
     });
@@ -1034,6 +1036,25 @@ describe("ClientRegistrationWizard", () => {
             fireEvent.click(await screen.findByRole("option", { name: "10일" }));
             expect(screen.getByText("총액: 100,000원")).toBeInTheDocument();
             expectNoFieldMessageBelowControl(document.body);
+        });
+
+        test("defaults to the current year after the voucher years load", async () => {
+            jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00Z") });
+            try {
+                mockVoucherYears = [];
+                mockVoucherYearsLoading = true;
+                const { rerender } = render(<ClientRegistrationWizard initialDraft={draft} />);
+                fireEvent.click(screen.getByRole("button", { name: "다음" }));
+                const yearSelect = await screen.findByLabelText("바우처 연도");
+                expect(yearSelect).not.toHaveTextContent(/20\d{2}년/);
+
+                mockVoucherYears = [2027, 2026, 2025];
+                mockVoucherYearsLoading = false;
+                rerender(<ClientRegistrationWizard initialDraft={draft} />);
+                expect(yearSelect).toHaveTextContent("2026년");
+            } finally {
+                jest.useRealTimers();
+            }
         });
 
         test("the voucher selects report loading in their slots and the status goes away afterwards", async () => {

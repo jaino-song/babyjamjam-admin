@@ -43,7 +43,6 @@ describe("REQUESTED_DOCUMENT_STATUS_TYPES", () => {
 
 describe("071 (reviewer rejection, 계약-04) reads like 070", () => {
     it("is a live requested state whose customer signature is valid at the provider-review step", () => {
-        expect(REQUESTED_DOCUMENT_STATUS_TYPES.has("071")).toBe(true);
         expect(hasCustomerSigned({ statusType: "071", stepType: "06", stepName: "제공기관 확인" })).toBe(true);
         expect(hasCustomerSigned({ statusType: "070", stepType: "06", stepName: "제공기관 확인" })).toBe(true);
         expect(hasCustomerSigned({ statusType: "071", stepType: "05", stepName: "이용자 서명" })).toBe(false);

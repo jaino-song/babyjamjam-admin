@@ -105,7 +105,6 @@ describe("EformsignWebhookService step kind persistence (real usecase, in-memory
         service = new EformsignWebhookService(
             new UpdateEformsignDocStatusUsecase(eformsignDocRepository as never),
             linkDocumentUsecase as never,
-            { execute: jest.fn(), executeFromDocument: jest.fn() } as never,
             eventBus as never,
             notificationService as never,
             { getAccessToken: jest.fn(), getDocument: jest.fn() } as never,

@@ -9,7 +9,7 @@ import {
 } from "@babyjamjam/shared/utils/field-validation-message";
 
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { normalizeApiError } from "@babyjamjam/shared";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select";
 import { AlertCircle } from "lucide-react";
 import { useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import {
     useCreateEmployee,
     useEmployees,
@@ -216,11 +217,9 @@ export function ClientRegistrationWizard({
     const [grant, setGrant] = useState("");
     const [actualPrice, setActualPrice] = useState("");
 
-    const resolvedVoucherYear = useMemo(() => {
-        if (voucherYear !== null) return voucherYear;
-        if (voucherYears.length === 0) return null;
-        return Math.max(...voucherYears);
-    }, [voucherYear, voucherYears]);
+    const resolvedVoucherYear = voucherYears.length === 0
+        ? null
+        : voucherYear ?? resolveVoucherLookupYear({ availableYears: voucherYears });
 
     const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(
         voucherType,

@@ -15,7 +15,7 @@ function codeOnlyProblemFields(code: ProblemCode): CodeOnlyProblemFields {
 }
 
 /**
- * Shape an employee rejection as a public problem contract body.
+ * Shape a field-level rejection as a public problem contract body.
  * The HTTP boundary replaces the texts with locale catalog copies, so the
  * codes and pointers here only have to identify the cause.
  *
@@ -37,6 +37,16 @@ export function problemBody(
     };
 }
 
+/** Attach a field problem to the HTTP status defined by its catalog code. */
+export function fieldProblemException(code: ProblemCode, error: ProblemError): HttpException {
+    return new HttpException(problemBody(code, error), PROBLEM_CATALOG[code].status);
+}
+
+/** `fieldProblemException` for a rejection that names several fields. */
+export function fieldProblemsException(code: ProblemCode, errors: ProblemError[]): HttpException {
+    return new HttpException({ ...problemBody(code, errors[0]!), errors }, PROBLEM_CATALOG[code].status);
+}
+
 /**
  * Shape an employee rejection that carries only its public code — no field
  * errors (resource-not-found, active-assignment conflict). Same contract
@@ -55,6 +65,20 @@ export function codeOnlyProblemBody(
 /** The HTTP problem boundary localizes the response. Producers supply machine fields. */
 export function codeOnlyProblemException(code: ProblemCode, extension?: { reason: string }): HttpException {
     return new HttpException({ ...codeOnlyProblemFields(code), ...extension }, PROBLEM_CATALOG[code].status);
+}
+
+/** Only these public concurrency hints may cross the missing-session conflict boundary. */
+export class ServiceRecordVersionConflict extends ConflictException {
+    constructor(pointer: "/insertionMarker" | "/rowVersion") {
+        super(problemBody("REQUEST_CONFLICT", {
+            pointer,
+            code: "INVALID_VALUE",
+            detail: pointer === "/insertionMarker"
+                ? "회차 순서가 바뀌었어요. 새로고침한 뒤 회차와 날짜를 다시 확인해 주세요."
+                : "회차 기록이 바뀌었어요. 새로고침한 뒤 기록을 다시 확인해 주세요.",
+            location: "custom",
+        }));
+    }
 }
 
 export function isConflictException(error: unknown): error is ConflictException {
@@ -78,4 +102,9 @@ export function uncertainProblemBody(
         recovery: { action: "CHECK_STATUS", retry: { mode: "NEVER" } },
         message: PROBLEM_CATALOG[code].detail["ko-KR"],
     };
+}
+
+/** A mutation whose actual result is unknown, at the HTTP status of its catalog code. */
+export function uncertainProblemException(code: ProblemCode): HttpException {
+    return new HttpException(uncertainProblemBody(code), PROBLEM_CATALOG[code].status);
 }

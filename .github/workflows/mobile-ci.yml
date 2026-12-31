@@ -3,7 +3,7 @@ name: Mobile CI
 on:
   workflow_dispatch:
   push:
-    branches: [ main, dev, preview, "feature/**", "fix/**" ]
+    branches: [ main, dev, preview ]
     paths:
       - 'mobile/**'
       - 'packages/shared/**'
@@ -14,6 +14,7 @@ on:
       - 'scripts/ci/**'
       - '.github/workflows/ci-impact.yml'
       - '.github/workflows/mobile-ci.yml'
+      - '.github/workflows/mobile-unit-ci.yml'
   # No paths filter on pull_request: this job is a REQUIRED check on dev,
   # so it must report on every PR — path-filtered required checks block
   # merges as eternally "expected" when the paths don't match.
@@ -24,6 +25,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Pending runs in a shared group are replaced even if cancellation is off.
+  group: >-
+    ${{ github.event_name == 'pull_request' && github.run_attempt == '1'
+    && format('ci-pr-{0}-{1}', github.workflow, github.event.pull_request.number)
+    || format('ci-run-{0}-{1}-{2}', github.workflow, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 jobs:
   impact:
     uses: ./.github/workflows/ci-impact.yml
@@ -31,18 +40,31 @@ jobs:
       component: mobile
 
   checks:
-    name: mobile application checks
+    name: mobile checks (${{ matrix.lane }})
     needs: impact
     if: needs.impact.outputs.mobile == 'true'
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [static, build]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           # The e2e copy drift gate diffs against a base commit; the default
           # depth-1 checkout has no history for it to resolve and the gate
           # would silently skip.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
+        with:
           fetch-depth: 0
           persist-credentials: false
 
@@ -59,21 +81,26 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       # Fail fast on the cheapest, most deterministic gate first.
       - name: Type check
+        if: matrix.lane == 'static'
         run: pnpm --filter ./mobile run type-check
 
       # The shared package is otherwise only type-checked transitively through
       # its consumers; an orphaned export would ship green (review finding).
       - name: Type check shared package
+        if: matrix.lane == 'static'
         run: pnpm --filter @babyjamjam/shared run type-check
 
       - name: Lint
+        if: matrix.lane == 'static'
         run: pnpm --filter ./mobile run lint
 
       - name: data-component re-entry guard
+        if: matrix.lane == 'static'
         run: |
           if grep -rln '\[data-component' mobile/src --include='*.css'; then
             echo '::error::CSS must not select on data-component — use data-slot or a semantic class'; exit 1
@@ -84,13 +111,15 @@ jobs:
           fi
 
       - name: UI architecture gate
+        if: matrix.lane == 'static'
         run: pnpm lint:ui-architecture --platform mobile
 
-      # Reworded UI copy is invisible to the unit tests below — the Playwright
+      # Reworded UI copy is invisible to the unit tests — the Playwright
       # specs that assert it only run in the e2e job, against a seeded backend.
       # This catches a stale assertion here in seconds instead of there in
       # minutes. Repo-wide, so it also covers frontend when only this job runs.
       - name: e2e copy drift gate
+        if: matrix.lane == 'static'
         run: |
           # A pull request compares against its own base; a push against the
           # head it replaced. Defaulting to origin/dev would compare a dev push
@@ -102,12 +131,22 @@ jobs:
           esac
           pnpm lint:e2e-strings --base "$BASE"
 
-      - name: Unit tests
-        run: pnpm --filter ./mobile test
+      # After setup succeeds, collect Jest results even if a static check fails.
+      - name: Unit tests (2/2)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
+        run: pnpm --filter ./mobile test --shard=2/2
         env:
           CI: true
 
+      - name: Unit tests (1/2)
+        if: matrix.lane == 'build'
+        run: pnpm --filter ./mobile test --shard=1/2
+        env:
+          CI: true
+
+      # After setup succeeds, collect the build result even if Jest fails.
       - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'build' }}
         # The env module (mobile/src/lib/env.ts) fails fast when a production
         # build has no public backend URL. CI builds are compile-only, so a
         # placeholder satisfies validation without implying a real target.
@@ -123,6 +162,15 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -200,7 +248,7 @@ jobs:
       github.event_name == 'pull_request' ||
       github.event_name == 'merge_group' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
-    needs: [verify, impact]
+    needs: impact
     # 90: the full 266-test suite against the real stack needs headroom —
     # two 60-minute runs were cancelled mid-suite before any report upload.
     timeout-minutes: 90
@@ -261,9 +309,19 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           # Full history; the changed-spec selection below no longer depends on it
           # (it asks the API instead), but keep it so any future git-based step works.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout_retry
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
+        with:
           fetch-depth: 0
           persist-credentials: false
 
@@ -275,23 +333,48 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'pnpm'
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Apply database migrations
-        run: pnpm --filter ./backend run db:migrate:deploy
-
-      - name: Seed e2e fixtures
+      # The mobile build only needs a valid API URL, as in the compile-only checks job.
+      - name: Prepare backend, mobile build, and Chromium
+        shell: bash
         run: |
-          pnpm --filter ./backend run db:seed:e2e
-          pnpm --filter ./backend run db:seed:auth-e2e
+          set -euo pipefail
 
-      - name: Build backend
-        run: pnpm --filter ./backend run build
+          (
+            pnpm --filter ./backend run db:migrate:deploy
+            pnpm --filter ./backend run db:seed:e2e
+            pnpm --filter ./backend run db:seed:auth-e2e
+            pnpm --filter ./backend run build
+          ) &
+          backend_pid=$!
+
+          pnpm --filter ./mobile exec playwright install --with-deps chromium &
+          chromium_pid=$!
+
+          NODE_ENV=production NEXT_PUBLIC_E2E_TEST=true pnpm --filter ./mobile exec next build &
+          mobile_pid=$!
+
+          # Reap every child even if one fails, so no partial setup can start the backend.
+          status=0
+          wait "$backend_pid" || {
+            status=$?
+            echo "::error::Backend preparation failed (exit $status)" >&2
+          }
+          wait "$chromium_pid" || {
+            status=$?
+            echo "::error::Chromium install failed (exit $status)" >&2
+          }
+          wait "$mobile_pid" || {
+            status=$?
+            echo "::error::Mobile build failed (exit $status)" >&2
+          }
+          exit "$status"
 
       - name: Start backend
         run: |
@@ -310,17 +393,6 @@ jobs:
           echo "Backend failed to become ready"
           cat /tmp/bjj-backend.log
           exit 1
-
-      - name: Build mobile app (production, E2E flags inlined)
-        env:
-          NEXT_PUBLIC_E2E_TEST: 'true'
-          # the job-level NODE_ENV=development is for the backend; the Next build
-          # and the `next start` webServer must run as production
-          NODE_ENV: production
-        run: pnpm --filter ./mobile exec next build
-
-      - name: Install Playwright browsers
-        run: pnpm --filter ./mobile exec playwright install --with-deps chromium
 
       # The full suite on every trigger, PRs included.
       #
@@ -349,19 +421,28 @@ jobs:
       - name: Run mobile operational copilot against the real backend
         env:
           RUN_AGENT_REAL_E2E: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-agent-real
         run: pnpm --filter ./mobile exec playwright test tests/agent-real-backend.spec.ts
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')
         with:
           name: mobile-playwright-report
           path: mobile/playwright-report/
           retention-days: 30
 
+      - name: Upload operational copilot Playwright report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')
+        with:
+          name: mobile-playwright-report-agent-real
+          path: mobile/playwright-report-agent-real/
+          retention-days: 30
+
       - name: Upload backend log
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')
         with:
           name: mobile-backend-log
           path: /tmp/bjj-backend.log

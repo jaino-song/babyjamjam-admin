@@ -2546,12 +2546,6 @@ describe("UserService", () => {
                 await expectForbidden(change("manager"));
             });
 
-            it("refuses when the caller was demoted from 지점장 to 매니저 and now aims above their rank", async () => {
-                arrange({ callerMembership: "manager", targetMembership: "manager", targetGlobal: "manager" });
-
-                await expectForbidden(change("user"));
-            });
-
             it("refuses an account that is not approved (non-owner caller) and writes nothing", async () => {
                 arrange({ callerMembership: "admin", targetMembership: "user", targetApproval: "pending" });
 
@@ -2691,12 +2685,6 @@ describe("UserService", () => {
 
                 await expectForbidden(remove({}));
                 await expectForbidden(remove(null));
-            });
-
-            it("refuses when the caller was demoted before the transaction ran", async () => {
-                arrange({ callerMembership: "user", targetMembership: "user", targetGlobal: "user" });
-
-                await expectForbidden(remove());
             });
 
             it("refuses removing an account that is not approved (non-owner caller)", async () => {

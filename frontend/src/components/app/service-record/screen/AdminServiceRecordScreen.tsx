@@ -1,5 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import {
     DAY_PAGES,
     getWizardProgress,
@@ -11,7 +13,7 @@ import { ServiceRecordStepHeader } from "@/components/app/ui/service-record";
 
 import { ADMIN_MODE, DayPageStep } from "./DayPageStep";
 import { useHeaderFieldState } from "./headerFieldState";
-import { PLANNED_DATE_ERROR_COPY, SCREEN_TITLE } from "./ids";
+import { PLANNED_DATE_ERROR_COPY, SCREEN_TITLE, dayPageTitle } from "./ids";
 import { OverviewStep } from "./OverviewStep";
 import { ReviewStep } from "./ReviewStep";
 import { ServiceInfoStep } from "./ServiceInfoStep";
@@ -19,8 +21,10 @@ import { ServiceInfoStep } from "./ServiceInfoStep";
 const SOURCE_COMPONENT = "AdminServiceRecordScreen";
 
 export type AdminServiceRecordScreenProps = ServiceRecordWizardProps & {
+    babyLabel?: string | null;
     adminEditedSessionIndexes?: ReadonlySet<number>;
     baseSessionDraft?: Record<string, unknown>;
+    overviewNotice?: ReactNode;
 };
 
 /** `ReviewStep` requires an action; the admin wizard always passes one, so the shared wizard's fallback button (SRW:1024) is not built. */
@@ -45,6 +49,7 @@ export function AdminServiceRecordScreen({
     context,
     header,
     headerErrors,
+    babyLabel,
     day,
     pageIdx,
     draft,
@@ -53,6 +58,7 @@ export function AdminServiceRecordScreen({
     changedSessionIndexes,
     adminEditedSessionIndexes,
     baseSessionDraft,
+    overviewNotice,
     clientSignature,
     busy,
     lockedDays,
@@ -73,6 +79,8 @@ export function AdminServiceRecordScreen({
 }: AdminServiceRecordScreenProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     const currentDayPage = DAY_PAGES[pageIdx] ?? DAY_PAGES[0];
+    const dayTitle = dayPageTitle(currentDayPage, babyLabel);
+    const dayCaseLabel = !currentDayPage.confirmation && dayTitle === currentDayPage.title ? babyLabel : null;
     const { plannedDateVectorProvided, plannedDateVectorValid } = resolvePlannedDates({
         context, day, adminMode: ADMIN_MODE, draft, defaultDate,
     });
@@ -85,7 +93,7 @@ export function AdminServiceRecordScreen({
         <>
             {screen === "service" && <>2단계 · <b>서비스 기본정보</b></>}
             {screen === "overview" && <>3단계 · <b>일자별 기록</b></>}
-            {screen === "day" && <><b>{day}회차</b> · {currentDayPage.title} ({pageIdx + 1}/{DAY_PAGES.length})</>}
+            {screen === "day" && <><b>{dayCaseLabel ? `${dayCaseLabel} ` : ""}{day}회차</b> · {dayTitle} ({pageIdx + 1}/{DAY_PAGES.length})</>}
         </>
     );
 
@@ -132,6 +140,7 @@ export function AdminServiceRecordScreen({
                     context={context}
                     header={header}
                     headerErrors={headerErrors}
+                    babyLabel={babyLabel}
                     readOnly={readOnly}
                     busy={busy}
                     onBack={onBack}
@@ -156,6 +165,7 @@ export function AdminServiceRecordScreen({
                     lockedDays={lockedDays}
                     onOpenDay={onOpenDay}
                     serviceDateDisplay={slots?.serviceDateDisplay}
+                    overviewNotice={overviewNotice}
                     overviewSupplemental={slots?.overviewSupplemental}
                     adminConfirmAction={slots?.adminConfirmAction}
                     adminCommitActions={slots?.adminCommitActions}
@@ -165,6 +175,7 @@ export function AdminServiceRecordScreen({
             {/* One element type per page kind and no key on pageIdx: the input pages stay mounted while the page index moves between them. */}
             {screen === "day" && (currentDayPage.confirmation ? (
                 <ReviewStep
+                    babyLabel={babyLabel}
                     baseSessionDraft={baseSessionDraft}
                     changedSessionIndexes={changedSessionIndexes}
                     lockedDays={lockedDays}
@@ -191,6 +202,7 @@ export function AdminServiceRecordScreen({
                 />
             ) : (
                 <DayPageStep
+                    babyLabel={babyLabel}
                     adminEditedSessionIndexes={adminEditedSessionIndexes}
                     data-component={root}
                     context={context}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Pencil, Trash2, X } from "lucide-react";
+import { Pencil, Trash2, TriangleAlert, X } from "lucide-react";
 import {
     getClientDocumentStatusMeta,
     resolveClientDocumentDisplayStatus,
@@ -28,6 +28,9 @@ import { Separator } from "@/components/ui/separator";
 import { InfoRow } from "@/components/app/ui/info-row";
 import { Badge } from "@/components/ui/badge";
 import { APP_DIALOG_FLUSH_CONTENT_CLASS_NAME } from "@/components/ui/app-surface";
+import { SERVICE_RECORD_OVERDUE_NOTICE } from "@/components/app/clients/service-record-overdue";
+
+const RECORD_INCOMPLETE_LABEL = "기록 미완료";
 
 interface ClientDetailModalProps {
     open: boolean;
@@ -37,9 +40,14 @@ interface ClientDetailModalProps {
     onDelete: (id: number) => void;
 }
 
-const getStatusBadge = (status: ServiceStatus | null) => {
+const getStatusBadge = (status: ServiceStatus | null, serviceRecordOverdue = false) => {
     const option = SERVICE_STATUS_OPTIONS.find(o => o.value === status);
     if (!option) return <Badge variant="outline" className="bg-muted text-muted-foreground border-muted">-</Badge>;
+
+    // 기록 미완료 is a display state of a completed client, not a status staff can pick.
+    if (status === "completed" && serviceRecordOverdue) {
+        return <Badge variant="v3-pending">{RECORD_INCOMPLETE_LABEL}</Badge>;
+    }
 
     const variantMap: Record<ServiceStatus, "v3-active" | "v3-pending" | "v3-expired" | "outline"> = {
         pre_booking: "outline",
@@ -145,8 +153,19 @@ export function ClientDetailModal({
                         {client.type || "일반"} · {client.duration}일
                     </div>
                     <div className="flex justify-center">
-                         {getStatusBadge(client.serviceStatus)}
+                         {getStatusBadge(client.serviceStatus, client.serviceRecordOverdue === true)}
                     </div>
+                    {client.serviceRecordOverdue === true ? (
+                        <p
+                            data-component="desktop_clients-detail_modal_header_record-overdue-notice"
+                            data-slot="record-overdue-notice"
+                            role="status"
+                            className="mt-2 flex items-center justify-center gap-1 text-xs leading-[1.4] text-status-warning-fg"
+                        >
+                            <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0" />
+                            <span className="min-w-0">{SERVICE_RECORD_OVERDUE_NOTICE}</span>
+                        </p>
+                    ) : null}
                     
                     <DialogDescription className="sr-only">
                         {t(locale, "clients.detail.description")}

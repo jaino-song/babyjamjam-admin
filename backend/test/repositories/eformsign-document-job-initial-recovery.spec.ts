@@ -4,7 +4,11 @@ import { ServiceRecordEditRepository } from "infrastructure/database/repositorie
 import { SbEformsignDocumentJobRepository } from "infrastructure/database/repositories/sb.eformsign-document-job.repository";
 import { Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES, initialFinalizationCancellableSql } from "infrastructure/database/utils/service-record-initial-recovery-sql";
+import {
+    historicalInitialFinalizationJobSql,
+    INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES,
+    initialFinalizationCancellableSql,
+} from "infrastructure/database/utils/service-record-initial-recovery-sql";
 import { setup, input } from "../utils/service-record-initial-recovery.fixture";
 import * as dispatchPolicy from "application/policies/service-record-revision-state.policy";
 const { branchId, jobId } = input;
@@ -145,7 +149,8 @@ describe("staff INITIAL recovery", () => {
         expect(list.requiresAttention.find(job => job.id === jobId)).toMatchObject({ retryable: false, cancellable: false });
         // The historical exclusion must prove the state's original identity before
         // checking its owner/newest generation. A moved state is still reportable.
-        const historicalExclusion = attentionQuery!.text.split("AND NOT ").at(-1)!;
+        const historicalExclusion = historicalInitialFinalizationJobSql("j").sql;
+        expect(attentionQuery?.sql).toContain(`AND NOT ${historicalExclusion}`);
         expect(historicalExclusion).toContain("to_jsonb(s.revision_id::text) = j.payload->'revisionId'");
         expect(historicalExclusion).toContain("to_jsonb(s.service_record_case_id::text) = j.payload->'context'->'serviceRecordCaseId'");
         expect(historicalExclusion).toContain("to_jsonb(s.generation) = j.payload->'generation'");
@@ -192,7 +197,7 @@ describe("staff INITIAL recovery", () => {
     });
     it.each(["SERVICE_RECORD_REVISION_CAPABILITY_UNVERIFIED", "PRE_SEND_RETRY_EXHAUSTED"])("listing uses verifier-backed retry flags for %s and no flags on other buckets", async lastErrorCode => {
         const f = setup({ lastErrorCode });
-        const query = jest.fn().mockImplementation(f.tx.$queryRaw).mockResolvedValueOnce([]).mockResolvedValueOnce([f.raw()]).mockResolvedValueOnce([{ ...f.raw(), status: "queued", cancellable: false, retryable: false }])
+        const query = jest.fn().mockImplementation(f.tx.$queryRaw).mockResolvedValueOnce([{ ...f.raw(), initial: true }]).mockResolvedValueOnce([{ ...f.raw(), status: "queued", cancellable: false, retryable: false }])
             .mockResolvedValueOnce([{ ...f.raw(), cancellable: true, retryable: false }])
             .mockResolvedValueOnce([{ ...f.raw(), status: "completed", cancellable: false, retryable: false }]);
         const repo = new SbEformsignDocumentJobRepository({ ...f.prisma, $queryRaw: query } as never);
@@ -206,7 +211,7 @@ describe("staff INITIAL recovery", () => {
         expect(listed.active[0]).toMatchObject({ retryable: false, cancellable: false });
         expect(listed.recent[0]).toMatchObject({ retryable: false, cancellable: false });
         f.state.status = "processing";
-        query.mockResolvedValueOnce([]).mockResolvedValueOnce([f.raw()]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...f.raw(), cancellable: true, retryable: false }]).mockResolvedValueOnce([]);
+        query.mockResolvedValueOnce([{ ...f.raw(), initial: true }]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...f.raw(), cancellable: true, retryable: false }]).mockResolvedValueOnce([]);
         expect((await repo.listForBranch(branchId, new Date(0))).requiresAttention[0]).toMatchObject({ retryable: false, cancellable: true });
     });
     it("treats preparing with processing state as post-dispatch cancellation", async () => {
@@ -221,29 +226,60 @@ describe("staff INITIAL recovery", () => {
         const f = setup();
         const context = { ...f.job.payload.context, ...(variant === "invalid" ? { formVersion: 0 }
             : variant === "branch" ? { branchId: jobId } : { clientId: 8 }) };
-        const query = jest.fn().mockResolvedValue([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
+        const query = jest.fn().mockResolvedValue([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
             .mockResolvedValueOnce([{ ...f.raw(), payload: { ...f.job.payload, context }, cancellable: true, retryable: true }])
             .mockResolvedValueOnce([]);
         const repo = new SbEformsignDocumentJobRepository({ ...f.prisma, $queryRaw: query } as never);
         expect((await repo.listForBranch(branchId, new Date(0))).requiresAttention[0])
             .toMatchObject({ retryable: false, cancellable: false });
-        expect(query).toHaveBeenCalledTimes(7);
+        expect(query).toHaveBeenCalledTimes(6);
         expect(f.prisma.$transaction).not.toHaveBeenCalled();
     });
     it("summary counts only context-valid actionable INITIAL rows and merges contract ids in time order", async () => {
         const f = setup();
         const initial = { ...f.raw(), completed_at: new Date("2026-01-02"), created_at: new Date("2026-01-01") };
         const query = jest.fn().mockResolvedValue([]).mockResolvedValueOnce([{ active_count: 0, attention_count: 4, failed_count: 1, unresolved_count: 1 }])
-            .mockResolvedValueOnce([{ id: "contract", completed_at: new Date("2026-01-01"), created_at: new Date("2026-01-01") }])
-            .mockResolvedValueOnce([initial, { ...initial, id: "invalid", payload: { ...f.job.payload,
-                context: { ...f.job.payload.context, formVersion: 0 } } }]);
+            .mockResolvedValueOnce([
+                { head: "12", latest_ordinal: "11", id: "contract", completed_at: new Date("2026-01-01"), created_at: new Date("2026-01-01"), initial: false },
+                { head: "12", latest_ordinal: "12", ...initial, initial: true },
+                { head: "12", latest_ordinal: "10", ...initial, id: "invalid", initial: true, payload: { ...f.job.payload,
+                    context: { ...f.job.payload.context, formVersion: 0 } } },
+            ]);
         const repo = new SbEformsignDocumentJobRepository({ ...f.prisma, $queryRaw: query } as never);
-        expect(await repo.getSummary(branchId)).toMatchObject({ requiresAttentionCount: 4, unresolvedCount: 2, unresolvedJobIds: [jobId, "contract"] });
-        const initialSql = query.mock.calls[2]![0] as Prisma.Sql;
-        expect(initialSql.text).toContain(initialFinalizationCancellableSql().text);
-        expect(initialSql.values).toContain(branchId);
-        expect(initialSql.text).not.toContain("LIMIT");
+        const summary = await repo.getSummary(branchId);
+        expect(summary).toMatchObject({ requiresAttentionCount: 4, unresolvedCount: 2, unresolvedJobIds: [jobId, "contract"] });
+        expect(summary.failureHistory).toEqual({ head: "12", liveJobOrdinals: { [jobId]: "12", contract: "11" } });
+        const selection = query.mock.calls[1]![0] as Prisma.Sql;
+        expect(selection.text).toContain(initialFinalizationCancellableSql().text);
+        expect(selection.values).toContain(branchId);
+        expect(selection.text.split("UNION ALL")[1]).not.toContain("LIMIT");
         expect(f.prisma.$transaction).not.toHaveBeenCalled();
+    });
+    it("exposes ordinals only for the first 50 of 51 actionable INITIAL rows", async () => {
+        const f = setup({ progressStep: "sent" });
+        const date = new Date("2026-01-01");
+        const initial = Array.from({ length: 51 }, (_, index) => ({
+            ...f.raw(),
+            id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`,
+            completed_at: date,
+            created_at: date,
+            initial: true,
+            head: "51",
+            latest_ordinal: String(index + 1),
+        }));
+        const query = jest.fn().mockResolvedValue([])
+            .mockResolvedValueOnce([{ unresolved_count: 0 }])
+            .mockResolvedValueOnce(initial);
+        const repo = new SbEformsignDocumentJobRepository({ ...f.prisma, $queryRaw: query } as never);
+
+        const summary = await repo.getSummary(branchId);
+        const expected = initial.slice(0, 50);
+        expect(summary.unresolvedCount).toBe(51);
+        expect(summary.unresolvedJobIds).toEqual(expected.map(row => row.id));
+        expect(summary.failureHistory).toEqual({
+            head: "51",
+            liveJobOrdinals: Object.fromEntries(expected.map(row => [row.id, row.latest_ordinal])),
+        });
     });
     it.each(["malformed JSON", "validator exception"])("keeps an older INITIAL row report-only for %s while returning valid list and summary rows", async failure => {
         const f = setup({ progressStep: "sent" });
@@ -263,8 +299,7 @@ describe("staff INITIAL recovery", () => {
         let attentionQuery: Prisma.Sql | undefined;
         const query = jest.fn(async (sql: Prisma.Sql) => {
             if (sql.text.includes("AS active_count")) return [{ unresolved_count: 0 }];
-            if (sql.text.includes("SELECT id, completed_at")) return [];
-            if (sql.text.includes("SELECT j.id, j.completed_at")) return [invalid, ...valid];
+            if (sql.text.includes("WITH head AS")) return [invalid, ...valid].map(row => ({ ...row, head: "0", initial: true }));
             if (sql.text.includes("AS cancellable") && !sql.text.includes("false AS cancellable")) {
                 attentionQuery = sql;
                 return [...valid, invalid];
@@ -278,7 +313,7 @@ describe("staff INITIAL recovery", () => {
             expect(list.requiresAttention.map(row => row.id)).toEqual([...valid.map(row => row.id), invalid.id]);
             expect(list.requiresAttention.slice(0, 2).every(row => row.cancellable)).toBe(true);
             expect(list.requiresAttention[2]).toMatchObject({ id: invalid.id, cancellable: false, retryable: false });
-            expect(attentionQuery?.values).toEqual([branchId, "superseded", ...valid.map(row => row.id), 50]);
+            expect(attentionQuery?.values).toEqual(["contract_gate_idle_before_click", branchId, "superseded", ...valid.map(row => row.id), 50]);
             expect(f.prisma.$transaction).not.toHaveBeenCalled();
         } finally {
             spy.mockRestore();
@@ -302,8 +337,8 @@ describe("staff INITIAL recovery", () => {
         let attentionQuery: Prisma.Sql | undefined;
         const query = jest.fn(async (sql: Prisma.Sql) => {
             if (sql.text.includes("AS active_count")) return [{ unresolved_count: 1 }];
-            if (sql.text.includes("SELECT id, completed_at")) return [contract];
-            if (sql.text.includes("SELECT j.id, j.completed_at")) return [...initial, invalid];
+            if (sql.text.includes("WITH head AS")) return [{ ...contract, head: "0", initial: false },
+                ...[...initial, invalid].map(row => ({ ...row, head: "0", initial: true }))];
             if (sql.text.includes("AS cancellable") && !sql.text.includes("false AS cancellable")) {
                 attentionQuery = sql;
                 return [...[contract, ...initial].filter(row => expectedIds.includes(row.id)), ...reportOnly].slice(0, 50);
@@ -317,11 +352,11 @@ describe("staff INITIAL recovery", () => {
         expect(list.requiresAttention).toHaveLength(50);
         expect(list.requiresAttention.slice(0, expectedIds.length).map(row => row.id)).toEqual(expectedIds);
         expect(attentionQuery?.text).toMatch(/ORDER BY array_position\(ARRAY\[[\s\S]+?\], j\.id\) ASC NULLS LAST,\s+j\.completed_at DESC NULLS LAST, j\.created_at DESC, j\.id ASC/);
-        expect(attentionQuery?.values).toEqual([branchId, "superseded", ...expectedIds, 50]);
+        expect(attentionQuery?.values).toEqual(["contract_gate_idle_before_click", branchId, "superseded", ...expectedIds, 50]);
         // No context-invalid INITIAL row can consume one of the reserved slots.
         expect(attentionQuery?.values).not.toContain(invalid.id);
-        expect(query.mock.calls.filter(([sql]) => sql.text.includes("SELECT id, completed_at"))
-            .every(([sql]) => sql.values.at(-1) === 50)).toBe(true);
+        expect(query.mock.calls.filter(([sql]) => sql.text.includes("WITH head AS"))
+            .every(([sql]) => sql.values.includes(50))).toBe(true);
     });
     it("rolls back state requeue when the job CAS loses", async () => {
         const f = setup(), beforeState = structuredClone(f.state);

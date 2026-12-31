@@ -54,18 +54,7 @@ describe("AligoService", () => {
             expect([body.get("receiver"), body.get("msg")]).toEqual([receiver, url]);
         });
 
-        it("should rethrow when sms API fails", async () => {
-            sendSmsUsecase.execute.mockRejectedValue(new Error("API Error"));
-
-            await expect(
-                service.sendSms({
-                    receiver: "01012345678",
-                    message: "테스트",
-                })
-            ).rejects.toThrow("API Error");
-        });
-
-        it("logs the plain receiver number when sms API fails", async () => {
+        it("masks the receiver number when sms API fails", async () => {
             const errorSpy = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
             sendSmsUsecase.execute.mockRejectedValue(new Error("API Error"));
 
@@ -74,8 +63,7 @@ describe("AligoService", () => {
             ).rejects.toThrow("API Error");
 
             expect(errorSpy).toHaveBeenCalledWith(
-                "[Aligo] Failed to send sms to 01012345678",
-                expect.any(String),
+                "[Aligo] Failed to send sms to ***5678",
             );
             errorSpy.mockRestore();
         });

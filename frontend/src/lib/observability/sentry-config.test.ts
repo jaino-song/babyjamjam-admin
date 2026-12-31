@@ -61,6 +61,13 @@ describe("Sentry privacy filters", () => {
     ).toBe("/api/admin/service-records/client/[Filtered]");
   });
 
+  it("redacts both identifiers from a service-record form page URL", () => {
+    const caseId = "123e4567-e89b-42d3-a456-426614174000";
+    const sanitized = sanitizeSentryUrl(`/api/admin/service-records/client/523/form-pages/2?caseId=${caseId}`);
+
+    expect(sanitized).toBe("/api/admin/service-records/client/[Filtered]/form-pages/2");
+  });
+
   it("removes user identity and request payloads", () => {
     const event: Event = {
       transaction: "GET /api/clients?phone=01012345678",
@@ -739,7 +746,7 @@ describe("origin-only request header privacy", () => {
 
 
 describe("credential-bearing path segment privacy", () => {
-  it("sanitizes a 200,000-separator path segment in under 50 ms", () => {
+  it("sanitizes a 200,000-separator path segment in under 50 ms of CPU time", () => {
     const options = getSentryRuntimeOptions();
     const url = `https://h/proxy/${":".repeat(200_000)}/x`;
     const event = { type: undefined, request: { url } };
@@ -748,12 +755,14 @@ describe("credential-bearing path segment privacy", () => {
       .mockImplementation((value, base) => new NativeURL(value, base));
 
     try {
-      const start = performance.now();
+      // Use CPU time so scheduler pauses do not affect this synchronous algorithmic guard.
+      const start = process.cpuUsage();
       const sent = options.beforeSend(event);
-      const elapsed = performance.now() - start;
+      const { user, system } = process.cpuUsage(start);
+      const cpuMilliseconds = (user + system) / 1000;
 
       expect(sent.request?.url).toBe(url);
-      expect(elapsed).toBeLessThan(50);
+      expect(cpuMilliseconds).toBeLessThan(50);
     } finally {
       urlSpy.mockRestore();
     }

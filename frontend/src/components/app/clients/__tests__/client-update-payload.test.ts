@@ -45,6 +45,18 @@ describe("buildClientUpdatePayload sms automation flag", () => {
 });
 
 describe("buildClientUpdatePayload", () => {
+  it.each([
+    ["sends only the changed date with no service period guard", "2026-11-10", "2026-11-09", { copaymentReceivedDate: "2026-11-09" }],
+    ["sends null when cleared", "2026-11-10", "", { copaymentReceivedDate: null }],
+    ["omits an unchanged date", "2026-11-10", "2026-11-10", {}],
+    ["treats empty as equal to null", null, "", {}],
+  ])("co-payment received date: %s", (_name, before, after, expected) => {
+    expect(buildClientUpdatePayload({
+      baseline: { ...baseline, copaymentReceivedDate: before },
+      current: { ...baseline, copaymentReceivedDate: after },
+    })).toEqual(expected);
+  });
+
   it("sends nothing for an unchanged form", () => {
     expect(buildClientUpdatePayload({ baseline, current: { ...baseline } })).toEqual({});
   });
