@@ -3702,6 +3702,18 @@ describe("document-job worker Sentry coverage", () => {
             },
         );
 
+        it("tells the branch about a refusal that follows a waiting notice", async () => {
+            const waiting = await run(jest.fn().mockRejectedValue(problem("DEPENDENCY_UNAVAILABLE")), syncJob(4));
+            const failed = await run(jest.fn().mockRejectedValue(problem("VALIDATION_FAILED")), syncJob(5));
+            const [first, second] = [waiting, failed].map(({ notificationService }) =>
+                notificationService.sendToBranchUsers.mock.calls[0]!);
+            expect(first[1]).toContain("반영 대기");
+            expect(second[1]).toContain("반영 실패");
+            // Same job, so only the outcome keeps the second notice from being dropped as a repeat.
+            expect(waiting.claimed.id).toBe(failed.claimed.id);
+            expect(second[4].dedupe.documentId).not.toBe(first[4].dedupe.documentId);
+        });
+
         it("retries an unexpected error too", async () => {
             const { repository } = await run(jest.fn().mockRejectedValue(new Error("boom")));
             expect(repository.scheduleRetry).toHaveBeenCalledWith(

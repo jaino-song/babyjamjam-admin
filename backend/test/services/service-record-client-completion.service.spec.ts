@@ -110,7 +110,7 @@ function setup({ end = "2026-12-18", session = "2026-12-10", twins = false, prio
             }),
         },
         service_record_day: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn() },
-        eformsign_doc: { updateMany: jest.fn() },
+        eformsign_doc: { updateMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
         message_trigger_rule: { upsert: jest.fn(), findUnique: jest.fn().mockResolvedValue({ id: "system:message_automation_intent" }) },
         message_trigger_job: { upsert: jest.fn(), updateMany: jest.fn(async ({ where, data }) => {
             reminders.filter(row => matchesWhere(row, where)).forEach(row => Object.assign(row, data));
