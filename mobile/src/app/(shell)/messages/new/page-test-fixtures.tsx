@@ -3,13 +3,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Client } from "@/lib/client/types";
 
 import {
+  findOpenSelectOption,
   mockApiPost,
   mockUseAllClients,
   mockUseSystemTemplate,
   mockUseBranchTemplates,
   mockUseVoucherPriceInfos,
   mockClients,
+  mockRoute,
   renderPage,
+  typist,
   validSmsResponse,
   NewMessagePage,
 } from "./page-test-support";
@@ -118,7 +121,7 @@ export function earlierClientFixtures() {
   async function selectTemplate(name: string) {
     const trigger = screen.getByRole("combobox", { name: /템플릿 선택/ });
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name }));
+    fireEvent.click(await findOpenSelectOption(name));
   }
 
   async function pick(name: string) {
@@ -304,7 +307,7 @@ export function priceYearFixtures(
 
   const choose = async (label: RegExp | string, option: string) => {
     fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: option }));
+    fireEvent.click(await findOpenSelectOption(option));
   };
 
   const chooseYear = (year: number) => choose("바우처 연도 *", `${year}년`);
@@ -414,5 +417,73 @@ export function voucherAmountFixtures(
     open15,
     second10,
     typeInto,
+  };
+}
+
+export function pricePeriodFixtures(
+  { body, chip, field, mockBranchTemplate, pick, selectTemplate, send }: ReturnType<typeof earlierClientFixtures>,
+  { choose, priced, priceYear }: ReturnType<typeof priceYearFixtures>,
+  { ALL, open15, second10, typeInto }: ReturnType<typeof voucherAmountFixtures>,
+) {
+  const BRANCH = `{{name}}|{{type}}|{{duration}}|${ALL}`;
+  const link = (id: number) => { mockRoute.searchParams = new URLSearchParams({ clientId: String(id) }); };
+  const withList = (...clients: Client[]) => mockUseAllClients.mockReturnValue({ data: clients, isLoading: false });
+  const onlyTotal = priced({
+    id: 35, name: "유다솜", phone: "01035350000", duration: 10, fullPrice: "2,000,000",
+  });
+  const retypePeriod = async (user: ReturnType<typeof typist>, days: string) => {
+    await user.clear(field("duration"));
+    await user.type(field("duration"), days);
+    await user.tab();
+  };
+  const expectQuote = (name: string, days: number, amounts: string) =>
+    waitFor(() => expect(body().value).toBe(`${name}|${days / 5}주|${days}|${amounts}`));
+  const choosePeriod = (days: number) => choose("서비스 기간 *", `${days}일`);
+  const sentOnce = async () => (await send(1))[0]!.message;
+
+  const typeQuote = (full: string, grant: string, actual: string) => {
+    typeInto("fullPrice", full);
+    typeInto("grant", grant);
+    typeInto("actualPrice", actual);
+  };
+  const openOnBranch = async (how: "a pick" | "a link that loaded with the page") => {
+    mockBranchTemplate(BRANCH);
+    if (how === "a pick") {
+      withList(onlyTotal, open15, second10);
+      priceYear.view = renderPage();
+      await selectTemplate("지점 안내");
+      await pick(onlyTotal.name);
+    } else {
+      link(onlyTotal.id);
+      withList(onlyTotal, open15, second10);
+      priceYear.view = renderPage();
+      await selectTemplate("지점 안내");
+      await waitFor(() => expect(chip(onlyTotal.name)).toBeInTheDocument());
+    }
+  };
+
+  // A 15-day quote staff held before the price message took the table is not a quote of
+  // it, but an amount edited after is theirs, whichever way the period comes back.
+  const holdQuoteAt15BeforePrice = async (how: Parameters<typeof openOnBranch>[0]) => {
+    await openOnBranch(how);
+    const user = typist();
+    await retypePeriod(user, "15");
+    typeQuote("3,100,000", "2,300,000", "800,000");
+    await retypePeriod(user, "10");
+    return user;
+  };
+
+  return {
+    BRANCH,
+    link,
+    withList,
+    onlyTotal,
+    retypePeriod,
+    expectQuote,
+    choosePeriod,
+    sentOnce,
+    typeQuote,
+    openOnBranch,
+    holdQuoteAt15BeforePrice,
   };
 }

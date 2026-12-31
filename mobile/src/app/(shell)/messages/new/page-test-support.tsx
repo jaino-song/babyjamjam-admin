@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
@@ -181,7 +181,12 @@ async function addManualRecipient(value: string) {
 async function openTemplateSelect() {
   const trigger = screen.getByRole("combobox", { name: /템플릿 선택/ });
   fireEvent.keyDown(trigger, { key: "ArrowDown" });
-  await screen.findByRole("option", { name: "인사 메시지" });
+  await findOpenSelectOption("인사 메시지");
+}
+
+function findOpenSelectOption(name: string) {
+  // The active listbox is portalled. Other selects also render native options in the form.
+  return waitFor(() => within(screen.getByRole("listbox")).getByRole("option", { name }));
 }
 
 const receiptLinkPreparation = {
@@ -423,6 +428,7 @@ function installMessagePageDefaults(): void {
 }
 
 export {
+  findOpenSelectOption,
   NewMessagePage,
   api,
   installMessagePageDefaults,

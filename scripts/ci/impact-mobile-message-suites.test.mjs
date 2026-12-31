@@ -10,7 +10,9 @@ const suites = [
   ['page.test.tsx', 123, 'submits new messages through the SMS channel'],
   ['page.recipient-drafts.test.tsx', 52, 'sends each of two recipients her own text, name and number'],
   ['page.service-start-price-year.test.tsx', 92, 'corrects the year and the amounts when the years arrive after the pick'],
-  ['page.price-period-selection.test.tsx', 32, 'gives her complete stored quote back when the period goes 10, 15, 10'],
+  ['page.price-period-selection.test.tsx', 6, 'gives her complete stored quote back when the period goes 10, 15, 10'],
+  ['page.price-period-held-quote-edits.test.tsx', 15, "stays empty through a branch template's 10, 15, 10"],
+  ['page.price-period-held-quote-tables.test.tsx', 11, 'fills the untouched amounts from the table when the draft arrives at the price message'],
   ['page.price-template-edits.test.tsx', 82, 'takes the stale amounts off at once and refuses to send without them'],
   ['page.stale-price-quotes.test.tsx', 65, 'sends the quote that was captured when nothing changed'],
 ];
