@@ -51,6 +51,12 @@ finish. All four can run independently after success or failure of the harness
 and skip when the workflow is cancelled. Deferring the two matrix entries frees
 two additional early runner slots.
 
+To benchmark backend runner scheduling, compare runs with the same selected
+jobs and record each job's creation-to-start runner queue separately from any
+delay waiting for upstream jobs to finish. Sum start-to-finish runner-seconds
+across all selected jobs, including jobs that overlap. Measure wall time from
+the start of the workflow attempt until the final selected job completes.
+
 The frontend checks matrix runs `jest-1`, `jest-2`, and `static` with up to three
 concurrent jobs. The `static` lane runs Build after the static checks using the
 same checkout and install, removing the need to queue a fourth job. Build runs
