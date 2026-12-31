@@ -28,10 +28,12 @@ import {
     staffCompletionEndBeforeStartException,
 } from "application/services/eformsign.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { selectCurrentContractDocument } from "application/utils/current-contract-document";
 import {
     isContractReviewWindowOpen,
     resolveEformsignDocDisplayStatus,
 } from "application/utils/eformsign-doc-display-status";
+import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import {
     codeOnlyProblemException,
@@ -180,7 +182,13 @@ export class ContractReviewEditUsecase {
         if (!isActionableContractDocument(document, [EFORMSIGN_DOCUMENT_KIND.CONTRACT])) return "not_applicable";
         // Read under the lock, so the newest end date is written however long the job waited.
         const client = await this.clientRepository.findById(branchId, document.clientId);
-        if (!client?.endDate || client.eDocId !== documentId) return "not_applicable";
+        if (!client?.endDate) return "not_applicable";
+        // The newest contract, as at completion: `client.eDocId` can still name an older one.
+        const current = selectCurrentContractDocument(
+            await this.eformsignDocRepository.findContractCandidatesByClientId(document.clientId),
+            configuredServiceRecordTemplateIds(),
+        );
+        if (current?.documentId !== documentId) return "not_applicable";
         const endDate = new Date(client.endDate).toISOString().slice(0, 10);
 
         return this.credentialBoundary.withCredentials(

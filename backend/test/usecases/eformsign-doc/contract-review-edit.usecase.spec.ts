@@ -60,6 +60,9 @@ const storedDocument = (overrides: Record<string, unknown> = {}) => ({
     ...overrides,
 });
 
+const contractRow = (documentId: string, voidedAt: Date | null = null) =>
+    ({ documentId, documentKind: "contract", serviceRecordCaseId: null, templateId: "contract-template", voidedAt });
+
 function build() {
     const eformsignService = {
         generateStaffCompletionOptions: jest.fn().mockResolvedValue({
@@ -83,6 +86,7 @@ function build() {
     const repository = {
         findByDocumentId: jest.fn().mockResolvedValue(storedDocument()),
         findContractEndDatesByDocumentIds: jest.fn().mockResolvedValue(new Map()),
+        findContractCandidatesByClientId: jest.fn().mockResolvedValue([contractRow(DOCUMENT_ID)]),
     };
     const assignmentGuard = { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 3 }) };
     const operationLock = {
@@ -470,21 +474,31 @@ describe("ContractReviewEditUsecase", () => {
             ["is completed", { live: { statusType: "003", stepType: "00" } }],
             ["waits for the customer", { live: { statusType: "060", stepType: "05" } }],
             ["was voided", { stored: { isVoided: true } }],
-            ["is no longer the client's current contract", { client: { eDocId: "newer-doc" } }],
+            ["is still linked but no longer the newest", { newer: contractRow("newer-doc") }],
+            ["is still linked while the newest was voided", { newer: contractRow("newer-doc", new Date()) }],
         ])("leaves a contract alone that %s", async (_name, change: {
             live?: { statusType: string; stepType: string };
             stored?: Record<string, unknown>;
-            client?: Record<string, unknown>;
+            newer?: ReturnType<typeof contractRow>;
         }) => {
             const built = withLive(SIGNED, change.live);
             if (change.stored) built.repository.findByDocumentId.mockResolvedValue(storedDocument(change.stored));
-            if (change.client) {
-                built.clientRepository.findById.mockResolvedValue({
-                    id: 9, endDate: new Date("2026-12-26T00:00:00Z"), eDocId: DOCUMENT_ID, ...change.client,
-                });
+            if (change.newer) {
+                built.repository.findContractCandidatesByClientId
+                    .mockResolvedValue([change.newer, contractRow(DOCUMENT_ID)]);
             }
             await expect(sync(built)).resolves.toEqual({ value: "not_applicable" });
             expect(built.headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+
+        it("writes the newest contract even when the client still points at an older one", async () => {
+            const built = withLive(SIGNED);
+            built.clientRepository.findById.mockResolvedValue({
+                id: 9, endDate: new Date("2026-12-26T00:00:00Z"), eDocId: "older-doc",
+            });
+            built.repository.findContractCandidatesByClientId
+                .mockResolvedValue([contractRow(DOCUMENT_ID), contractRow("older-doc")]);
+            await expect(sync(built)).resolves.toEqual({ value: "applied" });
         });
 
         it("refuses an end date before the contract's start and saves nothing", async () => {
