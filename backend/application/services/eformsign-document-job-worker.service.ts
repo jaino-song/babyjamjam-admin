@@ -691,7 +691,8 @@ export class EformsignDocumentJobWorkerService {
         state: "반영 실패" | "반영 대기",
         body: string,
     ): Promise<void> {
-        const dedupeId = `eformsign-document-job:${job.id}`;
+        // One notice per outcome: a failure must still be told after a waiting notice.
+        const dedupeId = `eformsign-document-job:${job.id}:${state === "반영 실패" ? "failed" : "waiting"}`;
         try {
             await this.notificationService.sendToBranchUsers(
                 job.branchId,
