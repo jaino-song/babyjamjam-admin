@@ -35,6 +35,28 @@ files again after the filter runs. When tuning weights, compare the union of
 the shards with Jest's unsharded discovery for each lane and compare actual
 hosted job timings on the same selected paths.
 
+### Measuring real-database shard balance
+
+Use successful GitHub-hosted Backend CI attempts for the baseline and
+candidate with matching runners, PostgreSQL setup and suite selection. Record
+each tested SHA and run attempt. Read `elapsedMs` from the
+`BACKEND_JEST_TELEMETRY` records with `kind: "spec"` in both real-database
+job logs. Use the per-suite timings to tune weights. Compare the longer of
+the two job durations (start to finish, including database setup) for each
+attempt.
+
+At each tested SHA, list Jest's full real-database selection from the repo root.
+
+```sh
+pnpm --filter ./backend exec jest --runInBand --listTests --json test/prisma/ test/integrity/
+```
+
+Repeat with `SHARD=1` and `SHARD=2`, adding
+`--filter=../scripts/ci/backend-database-shard.cjs` to the Jest arguments.
+Compare repository-relative paths. The two shard lists must be disjoint, and
+their exact union must equal the unsharded list and match across the baseline
+and candidate. Check each hosted job's suite paths against its shard list.
+
 ## Shallow PR checkouts
 
 Backend unit and real-database shards, backend auth E2E, all four backend
