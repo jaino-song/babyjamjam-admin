@@ -119,7 +119,7 @@ describe("EformsignDispatchBoundaryService", () => {
                 });
                 return current;
             }),
-            reconcile: jest.fn().mockImplementation(async (input) => {
+            reconcileForOperator: jest.fn().mockImplementation(async (input) => {
                 current = makeIntent({
                     status: input.outcome === "delivered"
                         ? EFORMSIGN_DISPATCH_INTENT_STATUS.RECONCILED_DELIVERED
@@ -164,7 +164,7 @@ describe("EformsignDispatchBoundaryService", () => {
                 current = makeIntent({ status: EFORMSIGN_DISPATCH_INTENT_STATUS.STARTED, attemptCount: 1 });
                 return { intent: current, claimed: true };
             }),
-            reconcile: jest.fn().mockImplementation(async (input) => {
+            reconcileForOperator: jest.fn().mockImplementation(async (input) => {
                 current = makeIntent({
                     status: EFORMSIGN_DISPATCH_INTENT_STATUS.RECONCILED_DELIVERED,
                     attemptCount: current.attemptCount,
@@ -245,7 +245,7 @@ describe("EformsignDispatchBoundaryService", () => {
     it("requires an authenticated actor and audit reason for reconciliation", async () => {
         const service = legacyBoundary({
             prepare: jest.fn(),
-            reconcile: jest.fn(),
+            reconcileForOperator: jest.fn(),
         } as never);
 
         await expect(service.reconcile({

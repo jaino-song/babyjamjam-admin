@@ -1,3 +1,6 @@
+import { EformsignDocController } from "interface/controllers/eformsign-doc.controller";
+import { EformsignDispatchBoundaryService } from "application/services/eformsign-dispatch-boundary.service";
+import type { ContractDataDto } from "application/dto/contract.dto";
 import { ServiceRecordInitialNoProviderDocumentService } from "infrastructure/eformsign/service-record-initial-no-provider-document.service";
 import { SERVICE_RECORD_INITIAL_NO_DOC_REASONS as NO_DOC_REASON } from "domain/constants/service-record-initial-no-provider-document";
 import { ServiceRecordInitialProviderRecoveryService } from "infrastructure/eformsign/service-record-initial-provider-recovery.service";
@@ -16,7 +19,7 @@ import { AdminServiceRecordEditService } from "application/services/admin-servic
 import { ClientService } from "application/services/client.service";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
 import { CreateClientUsecase } from "application/usecases/client/create-client.usecase";
-import type { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
+import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
 import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import {
     initialRegenerationReadiness,
@@ -34,7 +37,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { ConflictException } from "@nestjs/common";
-import { classifyRecovery } from "domain/entities/eformsign-document-job.entity";
+import { classifyRecovery, isContractJob, type EformsignDocumentJobPayload } from "domain/entities/eformsign-document-job.entity";
 import { ClientEntity } from "domain/entities/client.entity";
 import type { PrismaService } from "infrastructure/database/prisma.service";
 import { SbEformsignDispatchIntentRepository } from "../repositories/sb.eformsign-dispatch-intent.repository";
@@ -241,6 +244,94 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         } finally { await Promise.all([a.$disconnect(), b.$disconnect()]); }
     });
     afterAll(async () => { await Promise.all([db?.$disconnect(), a?.$disconnect(), b?.$disconnect()]); });
+
+    describe("global contract creation slot", () => {
+        const repository = (connection = db) => new SbEformsignDocumentJobRepository(connection as unknown as PrismaService);
+        const due = new Date("2026-01-01T00:00:00Z");
+        const later = new Date("2026-01-02T00:00:00Z");
+        const oldestFirst = { nextAttemptAt: due, createdAt: due };
+
+        it.each(["processing", "reconciling"])("keeps a queued contract unclaimed behind %s and fills the two free slots", async status => {
+            const [reserved, waiting, finalization, record] = jobs;
+            await db.eformsign_document_job.update({ where: { id: reserved!.jobId }, data: { status, leaseToken: randomUUID() } });
+            await db.eformsign_document_job.update({ where: { id: waiting!.jobId }, data: oldestFirst });
+            await db.eformsign_document_job.update({ where: { id: finalization!.jobId }, data: { jobType: "finalize_document", nextAttemptAt: later } });
+            await db.eformsign_document_job.update({ where: { id: record!.jobId }, data: { payload: { kind: "service_record_revision" }, nextAttemptAt: later } });
+
+            expect((await repository().claimDue(3)).map(job => job.id).sort()).toEqual([finalization!.jobId, record!.jobId].sort());
+            expect(await db.eformsign_document_job.findUniqueOrThrow({ where: { id: waiting!.jobId } }))
+                .toMatchObject({ status: "queued", leaseToken: null, attempts: 0 });
+        });
+
+        it("claims the earlier of exactly two due contracts and preserves the waiting attempt", async () => {
+            const [waiting, earliest, ...rest] = jobs;
+            await db.eformsign_document_job.updateMany({
+                where: { id: { in: rest.map(job => job.jobId) } }, data: { status: "completed" },
+            });
+            await db.eformsign_document_job.update({ where: { id: earliest!.jobId }, data: { nextAttemptAt: due, createdAt: later } });
+            await db.eformsign_document_job.update({ where: { id: waiting!.jobId }, data: { nextAttemptAt: later, createdAt: due } });
+            expect((await repository().claimDue(3)).map(job => job.id)).toEqual([earliest!.jobId]);
+            expect(await db.eformsign_document_job.findUniqueOrThrow({ where: { id: waiting!.jobId } }))
+                .toMatchObject({ status: "queued", attempts: 0, leaseToken: null });
+        });
+
+        it("claims one contract per mixed batch and drains contracts by next attempt, creation time and id", async () => {
+            const [first, tied, createdLater, dueLater] = jobs.map(job => job.jobId).sort();
+            await db.eformsign_document_job.updateMany({ where: { id: { in: [first!, tied!] } }, data: oldestFirst });
+            await db.eformsign_document_job.update({ where: { id: createdLater! }, data: { nextAttemptAt: due, createdAt: later } });
+            await db.eformsign_document_job.update({ where: { id: dueLater! }, data: { nextAttemptAt: later, createdAt: due } });
+            const finalization = await db.eformsign_document_job.create({ data: {
+                branchId: branches[0]!, jobType: "finalize_document", source: "staff",
+                requestKey: randomUUID(), nextAttemptAt: later,
+            } });
+            const repo = repository();
+            expect((await repo.claimDue(3)).map(job => job.id).sort()).toEqual([first!, finalization.id].sort());
+            await db.eformsign_document_job.update({ where: { id: first! }, data: { status: "completed", leaseToken: null } });
+            for (const id of [tied!, createdLater!, dueLater!]) {
+                expect((await repo.claimDue(3)).map(job => job.id)).toEqual([id]);
+                await db.eformsign_document_job.update({ where: { id }, data: { status: "completed", leaseToken: null } });
+            }
+            expect(await repo.claimDue(3)).toEqual([]);
+        });
+
+        it("allows only one processing contract across concurrent claimDue calls on different connections", async () => {
+            await db.eformsign_document_job.updateMany({ where: { id: { in: jobs.map(job => job.jobId) } }, data: oldestFirst });
+            const batches = await Promise.all([repository(a).claimDue(3), repository(b).claimDue(3)]);
+            const earliest = jobs.map(job => job.jobId).sort()[0];
+            expect(batches.flat().map(job => job.id)).toEqual([earliest]);
+            expect(await db.eformsign_document_job.findMany({
+                where: { branchId: { in: branches }, status: { in: ["processing", "reconciling"] } },
+                select: { id: true },
+            })).toEqual([{ id: earliest }]);
+            expect(await db.eformsign_document_job.count({
+                where: { branchId: { in: branches }, status: "queued", leaseToken: null, attempts: 0 },
+            })).toBe(jobs.length - 1);
+        });
+
+        it.each([
+            ["SQL NULL", Prisma.DbNull, null, "staff", "create_document", false],
+            ["JSON null", Prisma.JsonNull, null, "staff", "create_document", false],
+            ["absent kind", {}, {}, "staff", "create_document", false],
+            ["null kind", { kind: null }, { kind: null }, "staff", "create_document", false],
+            ["string kind", { kind: "unknown" }, { kind: "unknown" }, "staff", "create_document", false],
+            ["array", ["kind"], ["kind"], "staff", "create_document", false],
+            ["service-record prefix", {}, {}, "staff", "create_document", true],
+            ["scheduler source", {}, {}, "auto_finalize", "create_document", false],
+            ["staff finalization excluded from creation slot", {}, {}, "staff", "finalize_document", false],
+        ] as const)("uses the same contract identity as TypeScript for %s", async (_name, payload, jsPayload, source, jobType, prefixed) => {
+            const [reserved, candidate, ...rest] = jobs;
+            await db.eformsign_document_job.updateMany({ where: { id: { in: rest.map(job => job.jobId) } }, data: { status: "completed" } });
+            await db.eformsign_document_job.update({ where: { id: reserved!.jobId }, data: { status: "processing", leaseToken: randomUUID() } });
+            const requestKey = `${prefixed ? "service-record-" : ""}${randomUUID()}`;
+            await db.eformsign_document_job.update({ where: { id: candidate!.jobId }, data: {
+                payload: payload as Prisma.InputJsonValue | typeof Prisma.DbNull | typeof Prisma.JsonNull, source, jobType, requestKey, ...oldestFirst,
+            } });
+            const usesContractSlot = jobType === "create_document" && isContractJob({
+                source, jobType, requestKey, payload: jsPayload as unknown as EformsignDocumentJobPayload | null,
+            });
+            expect((await repository().claimDue(3)).map(job => job.id)).toEqual(usesContractSlot ? [] : [candidate!.jobId]);
+        });
+    });
 
     it("P1 locks a reversed client set ascending and permits an absent-authority pointer update", async () => {
         expect(await transaction(db, (tx) => lockAuthorityScope(tx, branches[0]!, [clients[1]!, clients[0]!, clients[1]!]))).toEqual([]);
@@ -736,6 +827,131 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 branchId: branches[0]!, outcome: "not_delivered", actorUserId: users[0]!, reason: "Synthetic provider confirms no delivery", attemptCount: claimed.intent.attemptCount });
             return s;
         }
+        const creationService = (s: Awaited<ReturnType<typeof runtime>>) => new EformsignDocumentJobService(
+            s.jobRepository, {} as never, new SbClientRepository(db as unknown as PrismaService),
+        );
+        const formInput = (s: Awaited<ReturnType<typeof runtime>>, requestKey: string = randomUUID()) => ({
+            branchId: branches[0]!, clientId: s.enqueue.clientId, requestKey, contractData: data as ContractDataDto,
+        });
+
+        it.each(["retry", "form"] as const)("releases the idle gate attempt and enqueues a fresh job through %s", async action => {
+            const s = await runtime();
+            const { intent } = await s.recovery.claimCreation(s.input, s.worker, s.effect);
+            await db.eformsign_document_job.update({ where: { id: s.worker.jobId }, data: { progressStep: "client-started" } });
+            await s.recovery.releaseIdleCreation(s.worker, intent);
+            const stopped = await db.eformsign_document_job.findUniqueOrThrow({ where: { id: s.worker.jobId } });
+            expect(stopped).toMatchObject({ status: "failed", leaseToken: null, payload: { contractData: data } });
+            expect(await db.eformsign_dispatch_intent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({
+                status: "prepared", startedAt: null, attemptCount: 1, reconciliationReason: "contract_gate_idle_before_click",
+            });
+            expect(await projected(s)).toBe(true);
+            await expect(creationService(s).enqueueCreateDocument(formInput(s, s.enqueue.requestKey)))
+                .resolves.toMatchObject({ existing: true, job: { id: s.worker.jobId, status: "failed" } });
+            if (action === "retry") {
+                await expect(s.jobRepository.retry(cancelInput(s))).resolves.toMatchObject({ kind: "retried", status: "queued" });
+            } else {
+                const params = formInput(s);
+                params.contractData = { ...params.contractData, customerName: "Edited synthetic contract" };
+                await expect(creationService(s).enqueueCreateDocument(params)).resolves.toMatchObject({
+                    existing: false, job: { status: "queued", payload: { contractData: params.contractData } },
+                });
+            }
+            expect(await db.eformsign_document_job.findUniqueOrThrow({ where: { id: s.worker.jobId } }))
+                .toMatchObject({ status: "failed", progressStep: "superseded" });
+        });
+
+        it("leaves a crashed started contract slot reserved until stale recovery and never requeues it", async () => {
+            const s = await runtime();
+            const { intent } = await s.recovery.claimCreation(s.input, s.worker, s.effect);
+            const cutoff = new Date(Date.now() - 300_000);
+            const stale = new Date(cutoff.getTime() - 1);
+            await db.eformsign_document_job.update({ where: { id: s.worker.jobId }, data: {
+                progressStep: "preparing", heartbeatAt: stale,
+            } });
+            expect(await s.jobRepository.claimDue(3)).toEqual([]);
+            await expect(s.recovery.releaseIdleCreation(s.worker, intent)).rejects.toMatchObject({ code: "RECOVERY_STALE" });
+            const [reconciling] = await s.jobRepository.recoverStale(cutoff);
+            expect(reconciling).toMatchObject({ id: s.worker.jobId, status: "reconciling" });
+            expect(reconciling?.leaseToken).not.toBe(s.worker.leaseToken);
+            expect(await s.jobRepository.claimDue(3)).toEqual([]);
+            await s.recovery.markAutomaticUncertain({ ...s.worker, leaseToken: reconciling!.leaseToken! });
+            await s.jobRepository.markRequiresAttention(reconciling!.id, reconciling!.leaseToken!, "RECOVERY_PENDING");
+            await expect(s.jobRepository.retry(cancelInput(s))).resolves.toEqual({ kind: "not_retryable" });
+            await expect(creationService(s).enqueueCreateDocument(formInput(s))).rejects.toBeInstanceOf(ConflictException);
+            expect(await db.eformsign_dispatch_intent.findUniqueOrThrow({ where: { id: intent.id } }))
+                .toMatchObject({ status: "uncertain", attemptCount: 1 });
+            expect(await s.jobRepository.claimDue(3)).toHaveLength(1);
+        });
+
+        it("refuses to start an existing intent prepared by a generic pre-send release", async () => {
+            const s = await runtime();
+            const intent = await db.eformsign_dispatch_intent.create({ data: {
+                ...s.input, status: "started", attemptCount: 1, startedAt: new Date(),
+            } });
+            const intents = new SbEformsignDispatchIntentRepository(db as unknown as PrismaService);
+            await expect(intents.releaseBeforeSend(intent.id, s.input.branchId, 1, "timeout")).resolves.toMatchObject({
+                status: "prepared", startedAt: null, uncertainReason: "pre_send:timeout",
+            });
+            const before = await snapshot();
+
+            await expect(s.recovery.claimCreation(s.input, s.worker, s.effect)).resolves.toMatchObject({
+                disposition: "uncertain", intent: { id: intent.id, status: "prepared", attemptCount: 1 },
+            });
+            const after = await snapshot();
+            expect(after.intents).toEqual(before.intents);
+            expect(after.clients).toEqual(before.clients);
+            expect(after.authorities[0]).toMatchObject({ creationIntentId: intent.id, phase: "creation_uncertain" });
+        });
+
+        it("refuses to retire a generic prepared pre_send reason through retry or fresh form submission", async () => {
+            const { s, claimed } = await uncertainRuntime();
+            await db.eformsign_document_job.update({ where: { id: s.worker.jobId }, data: { status: "failed", activeKey: null } });
+            await db.eformsign_dispatch_intent.update({ where: { id: claimed.intent.id }, data: {
+                status: "prepared", startedAt: null, reconciliationReason: "pre_send: timeout",
+            } });
+            const before = await snapshot();
+            expect(await projected(s)).toBe(false);
+            await expect(s.jobRepository.retry(cancelInput(s))).resolves.toEqual({ kind: "not_retryable" });
+            await expect(creationService(s).enqueueCreateDocument(formInput(s))).rejects.toBeInstanceOf(ConflictException);
+            expect(await snapshot()).toEqual(before);
+        });
+
+        it("binds a branch manager's historic non-delivery confirmation to the exact job and attempt before allowing retry", async () => {
+            const { s, claimed } = await uncertainRuntime();
+            const dispatchBoundary = new EformsignDispatchBoundaryService(
+                new SbEformsignDispatchIntentRepository(db as unknown as PrismaService), s.recovery,
+            );
+            const documentJobService = creationService(s);
+            const controller = Object.assign(Object.create(EformsignDocController.prototype), {
+                dispatchBoundary, documentJobService,
+            }) as EformsignDocController;
+            const manager = { branchId: branches[0]!, userId: users[0]!, branchRole: "manager" };
+            const staff = { ...manager, branchRole: "user" };
+            const intentId = claimed.intent.id;
+            const dto = { jobId: s.worker.jobId, outcome: "not_delivered" as const,
+                attemptCount: claimed.intent.attemptCount, reason: "Synthetic provider confirms no document exists" };
+            await db.eformsign_document_job.update({ where: { id: s.worker.jobId }, data: { activeKey: null, progressDetail: "creating" } });
+            const before = await snapshot();
+
+            expect(before.intents[0]).toMatchObject({ status: "uncertain", uncertainReason: "contract_creation_unverified" });
+            expect((await controller.listDocumentJobs(manager)).requiresAttention[0]?.nonDeliveryConfirmation)
+                .toEqual({ intentId, attemptCount: dto.attemptCount });
+            expect((await controller.listDocumentJobs(staff)).requiresAttention[0]?.nonDeliveryConfirmation).toBeUndefined();
+            await expect(controller.reconcileDispatchIntent(staff, {}, intentId, dto)).rejects.toMatchObject({ status: 403 });
+            await expect(controller.reconcileDispatchIntent(manager, {}, intentId, { ...dto, jobId: undefined })).rejects.toMatchObject({ status: 409 });
+            await expect(controller.reconcileDispatchIntent(manager, {}, intentId, { ...dto, attemptCount: 2 })).rejects.toMatchObject({ status: 409 });
+            await expect(controller.reconcileDispatchIntent(manager, {}, intentId, { ...dto, jobId: jobs[0]!.jobId })).rejects.toMatchObject({ status: 409 });
+            await expect(s.jobRepository.retry(cancelInput(s))).resolves.toEqual({ kind: "not_retryable" });
+            await expect(documentJobService.enqueueCreateDocument(formInput(s))).rejects.toBeInstanceOf(ConflictException);
+            expect(await snapshot()).toEqual(before);
+
+            await expect(controller.reconcileDispatchIntent(manager, {}, intentId, dto)).resolves.toMatchObject({
+                intentId, status: "reconciled_not_delivered", outcome: "not_delivered",
+            });
+            expect(await projected(s)).toBe(true);
+            await expect(documentJobService.retry(cancelInput(s))).resolves.toMatchObject({ kind: "retried", status: "queued" });
+        });
+
         it.each(["reconciled", "pre-send"])("retries %s into exactly one new queued generation and never retries the old job twice", async scenario => {
             const s = scenario === "reconciled" ? await reconciledRuntime() : await exhaustedRuntime();
             expect(await projected(s)).toBe(true);

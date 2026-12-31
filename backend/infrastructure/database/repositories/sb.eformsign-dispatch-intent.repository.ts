@@ -11,9 +11,15 @@ import {
     type IEformsignDispatchIntentRepository,
     type PrepareEformsignDispatchIntentInput,
     type ReconcileEformsignDispatchIntentInput,
+    type OperatorDispatchIntentReconciliation,
 } from "domain/repositories/eformsign-dispatch-intent.repository.interface";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { PrismaService } from "infrastructure/database/prisma.service";
+
+import { CANCELLED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, parseManualClaim } from "domain/entities/eformsign-document-job.entity";
+import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { lockAuthorityScope } from "../utils/eformsign-contract-authority";
+import { assertLinkedIntent, lockedAuthorityJob } from "../utils/eformsign-contract-authority-release";
 
 type IntentRow = Prisma.eformsign_dispatch_intentGetPayload<Record<string, never>>;
 
@@ -257,7 +263,59 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
     }
 
     async reconcile(input: ReconcileEformsignDispatchIntentInput): Promise<EformsignDispatchIntentEntity | null> {
-        const row = await this.prisma.eformsign_dispatch_intent.findFirst({
+        return this.reconcileIntent(this.prisma, input);
+    }
+
+    async reconcileForOperator(input: OperatorDispatchIntentReconciliation): Promise<EformsignDispatchIntentEntity | null> {
+        if (input.outcome === "delivered" && !input.jobId) return this.reconcile(input);
+        const conflict = () => new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        try {
+            return await this.prisma.$transaction(async tx => {
+                const peek = await tx.eformsign_dispatch_intent.findFirst({
+                    where: { id: input.intentId, branchId: input.branchId },
+                });
+                if (!peek) return null;
+                if (peek.action !== "create" || peek.clientId === null) {
+                    if (input.jobId) throw conflict();
+                    return this.reconcileIntent(tx, input);
+                }
+
+                // Match the worker and enqueue lock order. Recheck the linked attempt
+                // before recording the operator's attestation in the dispatch ledger.
+                const [authority] = await lockAuthorityScope(tx, input.branchId, [peek.clientId]);
+                if (!authority || authority.creationIntentId !== peek.id) {
+                    if (input.jobId) throw conflict();
+                    return this.reconcileIntent(tx, input);
+                }
+                if (input.outcome !== "not_delivered" || input.jobId !== authority.creationJobId
+                    || input.attemptCount === undefined || input.providerDocumentId) throw conflict();
+                const job = await lockedAuthorityJob(tx, authority);
+                const client = await tx.client.findUnique({ where: { id: peek.clientId }, select: { eDocId: true } });
+                if (!client || client.eDocId !== authority.priorDocumentId
+                    || !["creation_pending", "creation_uncertain", "reserved"].includes(authority.phase)
+                    || authority.providerDocumentId !== null || authority.humanIntentId
+                    || (authority.claimExpiresAt && authority.claimExpiresAt.getTime() > Date.now())
+                    || !["failed", "requires_attention"].includes(job.status) || job.leaseToken !== null || job.documentId !== null
+                    || parseManualClaim(job.progressStep)
+                    || [CANCELLED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP].includes(job.progressStep ?? "")) throw conflict();
+
+                await tx.$queryRaw(Prisma.sql`SELECT id FROM eformsign_dispatch_intent
+                    WHERE id = ${peek.id}::uuid FOR UPDATE`);
+                const intent = await tx.eformsign_dispatch_intent.findUnique({ where: { id: peek.id } });
+                if (!intent || intent.attemptCount < 1 || intent.attemptCount !== input.attemptCount
+                    || !["uncertain", "reconciled_not_delivered"].includes(intent.status)
+                    || intent.providerDocumentId !== null || intent.providerAcceptedAt !== null || intent.providerReceipt !== null) throw conflict();
+                assertLinkedIntent(authority, job, intent, "create");
+                return this.reconcileIntent(tx, input);
+            });
+        } catch (error) {
+            if (error instanceof ContractRecoveryError) throw conflict();
+            throw error;
+        }
+    }
+
+    private async reconcileIntent(tx: Prisma.TransactionClient, input: ReconcileEformsignDispatchIntentInput): Promise<EformsignDispatchIntentEntity | null> {
+        const row = await tx.eformsign_dispatch_intent.findFirst({
             where: { id: input.intentId, branchId: input.branchId },
         });
         if (!row) return null;
@@ -314,7 +372,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
         if (input.attemptCount !== undefined && input.attemptCount !== row.attemptCount) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
         }
-        const updated = await this.prisma.eformsign_dispatch_intent.updateMany({
+        const updated = await tx.eformsign_dispatch_intent.updateMany({
             where: {
                 id: row.id,
                 branchId: input.branchId,
@@ -345,7 +403,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
             },
         });
         if (updated.count === 0) {
-            const current = await this.prisma.eformsign_dispatch_intent.findFirst({
+            const current = await tx.eformsign_dispatch_intent.findFirst({
                 where: { id: row.id, branchId: input.branchId },
             });
             if (current && current.attemptCount !== expectedAttemptCount) {
@@ -368,7 +426,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
             }
             return current ? this.toDomain(current) : null;
         }
-        const current = await this.prisma.eformsign_dispatch_intent.findFirst({
+        const current = await tx.eformsign_dispatch_intent.findFirst({
             where: { id: row.id, branchId: input.branchId },
         });
         return current ? this.toDomain(current) : null;
