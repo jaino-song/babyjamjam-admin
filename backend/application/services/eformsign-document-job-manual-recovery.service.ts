@@ -53,6 +53,32 @@ function fieldValue(doc: EformsignApiDocumentResponse, id: string): unknown {
     return matches.length === 1 ? matches[0]?.value : undefined;
 }
 
+function hasCustomerRequestHistory(histories: unknown, name: string, phone: string): boolean {
+    if (histories === undefined) return false;
+    if (!Array.isArray(histories)) unsupported();
+
+    let deliveredRequests = 0;
+    for (const value of histories) {
+        const history = object(value);
+        if (!history) unsupported();
+        if (history["step_type"] !== "05") continue;
+
+        const action = history["action_type"], messages = history["sms_histories"];
+        const requestsParticipant = action === "060" || action === "063";
+        if (!requestsParticipant && messages == null) continue;
+        if (!Array.isArray(messages) || (requestsParticipant && messages.length === 0)) unsupported();
+
+        for (const entry of messages) {
+            const message = object(entry);
+            if (!message || message["name"] !== name || contact(message["phone_number"]) !== phone) unsupported();
+            if (action === "060" && message["type"] === "alimtalk"
+                && message["send_success"] === true && message["delivery_success"] === true) deliveredRequests++;
+        }
+    }
+    if (deliveredRequests > 1) unsupported();
+    return deliveredRequests === 1;
+}
+
 @Injectable()
 export class EformsignDocumentJobManualRecoveryService {
     private readonly logger = new Logger(EformsignDocumentJobManualRecoveryService.name);
@@ -185,12 +211,26 @@ export class EformsignDocumentJobManualRecoveryService {
         const customer = context.workflow.recipients.find(recipient => recipient.identity === "customer");
         const recipients = doc.current_status.step_recipients;
         const recipient = Array.isArray(recipients) && recipients.length === 1 ? recipients[0] : undefined;
-        if (typeof name !== "string" || !name || !customerPhone || !caretakerPhone || !customer
-            || evidence.stepIndex !== customer.seq || evidence.stepType !== "05" || evidence.expired
-            || !["060", "063", "064"].includes(evidence.statusType)
+        if (typeof name !== "string" || !name || !customerPhone || !caretakerPhone || !customer || evidence.expired
             || fieldValue(doc, "이용자 성명") !== name || contact(fieldValue(doc, "이용자 연락처")) !== customerPhone
-            || contact(fieldValue(doc, "제공인력 1 연락처")) !== caretakerPhone
-            || recipient?.recipient_type !== "02" || recipient.name !== name || contact(recipient.sms) !== customerPhone) unsupported();
+            || contact(fieldValue(doc, "제공인력 1 연락처")) !== caretakerPhone) unsupported();
+
+        const isCustomerStep = evidence.stepIndex === customer.seq && evidence.stepType === "05";
+        const matchesCurrentRecipient = recipient?.recipient_type === "02" && recipient.name === name && contact(recipient.sms) === customerPhone;
+        if (isCustomerStep && ["060", "063", "064"].includes(evidence.statusType)) {
+            if (!matchesCurrentRecipient) unsupported();
+        } else {
+            const customerAccepted = isCustomerStep && evidence.statusType === "062";
+            const pastCustomer = (evidence.stepType === "06" && ["070", "072"].includes(evidence.statusType))
+                || (evidence.stepType === "01" && evidence.statusType === "003");
+            if (!customerAccepted && !pastCustomer) unsupported();
+            if (customerAccepted && recipients?.length && !matchesCurrentRecipient) unsupported();
+
+            // History identifies the participant by step type, so the template must have exactly one participant.
+            if (context.workflow.steps.filter(step => step.type === "participant").length !== 1) unsupported();
+            const matchesHistory = hasCustomerRequestHistory(doc.histories, name, customerPhone);
+            if (!matchesHistory && !(customerAccepted && matchesCurrentRecipient)) unsupported();
+        }
 
         await this.repository.completeManual(claim, evidence, intent.id);
         this.invalidate(state.branchId);

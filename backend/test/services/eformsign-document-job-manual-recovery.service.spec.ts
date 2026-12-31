@@ -22,6 +22,12 @@ describe("one-shot embedded contract creation", () => {
         return { intent, title: marker.title };
     }
 
+    const customerMessage = {
+        name: data.customerName, phone_number: "+82 10-1234-5678",
+        send_success: true, type: "alimtalk", delivery_success: true,
+    };
+    const customerRequest = { step_type: "05", action_type: "060", sms_histories: [customerMessage] };
+
     it.each(["Fixture", "QA-Fixture"])("persists an uncertain intent before exposing a strict compose response for %s", async customerName => {
         const f = freshManualFixture(customerName);
         const result = await f.service.open(J, principal, true);
@@ -154,6 +160,97 @@ describe("one-shot embedded contract creation", () => {
             source: "provider_get_document", documentId: "bound-doc", statusType: "060", stepType: "05", stepIndex: "2",
         });
         expect(f.snapshots.bumpVersion).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["063", "064", "062"])("verifies status %s with the exact current customer recipient", async statusType => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
+        f.remote.current_status.status_type = statusType;
+
+        await expect(f.service.verify(J, principal, 1n)).resolves.toMatchObject({ kind: "verified" });
+        expect(f.state.jobs[0]).toMatchObject({ status: "completed", documentId: "bound-doc" });
+    });
+
+    it.each([
+        ["062", "05", "2", 1],
+        ["070", "06", "3", 2],
+        ["072", "06", "3", 2],
+        ["003", "01", "4", 3],
+    ])("verifies status %s with the provider's delivered customer request", async (statusType, stepType, stepIndex, stepGroup) => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
+        Object.assign(f.remote.current_status, {
+            status_type: statusType, step_type: stepType, step_index: stepIndex, step_group: stepGroup, step_recipients: [],
+        });
+        f.remote.previous_status = [{ status_type: "060", step_type: "05" }];
+        f.remote.histories = [customerRequest, { ...customerRequest, action_type: "063" }, { step_type: "05", action_type: "062" }];
+        if (stepType === "06") {
+            f.remote.current_status.step_recipients = [{ recipient_type: "01", name: "제공기관 확인", id: "service@example.test" }];
+        }
+
+        await expect(f.service.verify(J, principal, 1n)).resolves.toMatchObject({ kind: "verified" });
+        expect(f.state.jobs[0]).toMatchObject({ status: "completed", documentId: "bound-doc" });
+        expect(f.state.clients[0].eDocId).toBe("bound-doc");
+        expect(f.state.intents[1].providerReceipt).toMatchObject({ statusType, stepType, stepIndex });
+    });
+
+    it.each([
+        ["missing", undefined],
+        ["malformed", {}],
+        ["ambiguous", [customerRequest, customerRequest]],
+        ["wrong step", [{ ...customerRequest, step_type: "06" }]],
+        ["wrong action", [{ ...customerRequest, action_type: "062" }]],
+        ["wrong channel", [{ ...customerRequest, sms_histories: [{ ...customerMessage, type: "sms" }] }]],
+        ["wrong name", [{ ...customerRequest, sms_histories: [{ ...customerMessage, name: "different" }] }]],
+        ["wrong phone", [{ ...customerRequest, sms_histories: [{ ...customerMessage, phone_number: "01000000002" }] }]],
+        ["failed send", [{ ...customerRequest, sms_histories: [{ ...customerMessage, send_success: false }] }]],
+        ["failed delivery", [{ ...customerRequest, sms_histories: [{ ...customerMessage, delivery_success: false }] }]],
+        ["conflicting rerequest", [customerRequest, {
+            step_type: "05", action_type: "063", sms_histories: [{ ...customerMessage, phone_number: "01000000002" }],
+        }]],
+    ])("refuses a later document with %s customer history", async (_defect, histories) => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
+        f.remote.previous_status = [structuredClone(f.remote.current_status)];
+        Object.assign(f.remote.current_status, { status_type: "003", step_type: "01", step_index: "4", step_group: 3, step_recipients: [] });
+        f.remote.histories = histories;
+        const before = structuredClone(f.state);
+
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "RECOVERY_UNSUPPORTED", reason: "document_mismatch" });
+        expect(f.state).toEqual(before);
+        expect(f.snapshots.bumpVersion).not.toHaveBeenCalled();
+    });
+
+    it.each(["060", "062"])("refuses a conflicting current customer recipient at %s despite matching history", async statusType => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
+        f.remote.current_status.status_type = statusType;
+        f.remote.current_status.step_recipients[0].sms = "01000000002";
+        f.remote.histories = [customerRequest];
+
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "RECOVERY_UNSUPPORTED" });
+        expect(f.state.clients[0].eDocId).toBe("prior-doc");
+    });
+
+    it.each([
+        ["061", "05", "2", 1],
+        ["071", "06", "3", 2],
+        ["001", "06", "3", 2],
+        ["999", "06", "3", 2],
+    ])("refuses status %s even with delivered customer history", async (statusType, stepType, stepIndex, stepGroup) => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
+        Object.assign(f.remote.current_status, { status_type: statusType, step_type: stepType, step_index: stepIndex, step_group: stepGroup });
+        f.remote.histories = [customerRequest];
+        const before = structuredClone(f.state);
+
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "RECOVERY_UNSUPPORTED" });
+        expect(f.state).toEqual(before);
     });
 
     it("rolls back the candidate and receipt if completion loses its job CAS", async () => {
