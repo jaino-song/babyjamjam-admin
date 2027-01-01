@@ -342,6 +342,30 @@ describe("one-shot embedded contract creation", () => {
         expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])("rejects an operator-bound prior contract after retention (purged=%s)", async purged => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const { intent } = providerCandidate(f);
+        const priorMirror = f.state.docs[0];
+        Object.assign(priorMirror, { documentKind: "contract", templateId: "template_ABC" });
+        Object.assign(f.remote, { id: priorMirror.documentId, document_name: "Prior contract",
+            created_date: priorMirror.createdDate.getTime(), updated_date: priorMirror.updatedDate.getTime() });
+        await bindOperatorCandidate(f, intent.id, priorMirror.documentId);
+        f.state.jobs[0].completedAt = new Date(Date.now() - retentionMs - 1);
+        if (purged) f.state.jobs[0].payload = null;
+        f.provider.getTemplateWorkflowConfig.mockClear();
+        const before = structuredClone(f.state);
+        const conflict = { code: "REQUEST_CONFLICT", status: 409, reason: "document_mismatch" };
+
+        await expect(f.service.open(J, principal, true)).rejects.toMatchObject(conflict);
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject(conflict);
+        expect(f.state).toEqual(before);
+        expect(f.provider.getTemplateWorkflowConfig).not.toHaveBeenCalled();
+        expect(f.provider.getDocument).not.toHaveBeenCalled();
+        expect(f.provider.findDocumentsByTitle).not.toHaveBeenCalled();
+        expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
+    });
+
     it.each(["063", "064", "062"])("verifies status %s with the exact current customer recipient", async statusType => {
         const f = freshManualFixture();
         await f.service.open(J, principal, true);

@@ -153,6 +153,8 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             if (candidates.length === 0) throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
             if (candidates.length !== 1 || !["creation_pending", "creation_uncertain", "document_ready", "human_exposed"].includes(a.phase)) fail("REQUEST_CONFLICT");
             const id = candidates[0]!;
+            // The preceding contract can match both the mirror and the provider workflow.
+            if (exposedDraft && id === a.priorDocumentId) fail("REQUEST_CONFLICT", "document_mismatch");
             await tx.$queryRaw(Prisma.sql`SELECT id FROM eformsign_doc WHERE document_id = ${id} FOR UPDATE`);
             const [owner] = await tx.$queryRaw<Array<{ conflict: boolean }>>(Prisma.sql`SELECT EXISTS (SELECT 1 FROM client WHERE e_doc_id = ${id}
                 AND (id <> ${a.clientId} OR branch_id IS DISTINCT FROM ${a.branchId}::uuid))
