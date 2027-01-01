@@ -54,12 +54,17 @@ export async function linkedIntents(tx: Prisma.TransactionClient, a: AuthoritySt
 export function isExposedDraft(row: Pick<Intent, "action" | "uncertainReason">): boolean {
     return row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED;
 }
-// Exposure outlives the authority and any earlier negative attestation.
-export const unresolvedExposedDraftWhere = {
-    action: "create_draft",
-    uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED,
-    status: { in: ["prepared", "started", "uncertain", "reconciled_not_delivered"] },
-} satisfies Prisma.eformsign_dispatch_intentWhereInput;
+
+export const EXPOSED_DRAFT_PROOF_STATUSES: readonly string[] = ["accepted", "reconciled_delivered"];
+
+// Exposure outlives the authority until delivery is backed by a provider document ID.
+export async function hasUnresolvedExposedDraft(tx: Prisma.TransactionClient, branchId: string, clientId: number): Promise<boolean> {
+    const drafts = await tx.eformsign_dispatch_intent.findMany({
+        where: { branchId, clientId, action: "create_draft", uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED },
+        select: { status: true, providerDocumentId: true },
+    });
+    return drafts.some(row => !EXPOSED_DRAFT_PROOF_STATUSES.includes(row.status) || !row.providerDocumentId?.trim());
+}
 
 export function provenNoEffect(row: Intent, allowIdleCreation = false): boolean {
     return !isExposedDraft(row) && row.providerDocumentId === null && ((row.status === "prepared" && (row.attemptCount === 0
@@ -110,11 +115,8 @@ export async function retireProvenNoEffect(tx: Prisma.TransactionClient, a: Auth
     // documents older than the latest pointer. Current refs/draft passed strict
     // no-effect proof above; this classification cannot exempt a current effect.
     const unresolved = await tx.eformsign_dispatch_intent.findFirst({ where: { branchId: a.branchId, clientId: a.clientId,
-        action: { in: ["create", "create_draft"] }, OR: [
-            { status: { in: ["started", "uncertain"] } },
-            unresolvedExposedDraftWhere,
-        ] }, select: { id: true } });
-    if (unresolved) return false;
+        action: { in: ["create", "create_draft"] }, status: { in: ["started", "uncertain"] } }, select: { id: true } });
+    if (unresolved || await hasUnresolvedExposedDraft(tx, a.branchId, a.clientId)) return false;
     // Examine every accepted receipt, so an earlier resolved row cannot hide a malformed one.
     const accepted = await tx.eformsign_dispatch_intent.findMany({ where: { branchId: a.branchId, clientId: a.clientId,
         action: { in: ["create", "create_draft"] }, status: "accepted" }, select: { providerDocumentId: true } });
