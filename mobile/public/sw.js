@@ -91,6 +91,7 @@ self.addEventListener('fetch', (event) => {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
     if (url.origin !== self.location.origin) return;
     if (url.pathname.startsWith('/api/')) return;
+    if (url.pathname === '/eformsign-recovery-bridge.html' || url.pathname === '/eformsign-recovery-bridge.js') return;
     // Dev DX: don't cache in localhost dev, it can cause stale chunks/HMR issues.
     if (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') return;
     // Avoid caching Next dev/hmr endpoints even outside localhost.

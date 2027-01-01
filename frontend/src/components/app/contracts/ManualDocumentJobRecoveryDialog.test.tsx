@@ -3,7 +3,7 @@ import { hydrateRoot, type Root } from 'react-dom/client';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { eformsignApi } from '@/services/eformsign';
 import { api } from '@/lib/api/client';
-import { RECOVERY_BRIDGE_CHANNEL, createRecoveryBridgeInit } from '@/lib/eformsign/recovery-bridge';
+import { RECOVERY_BRIDGE_CHANNEL, createRecoveryBridgeComposeInit, createRecoveryBridgeInit } from '@/lib/eformsign/recovery-bridge';
 import { verifyManualRecoveryRequestSchema, type VerifyManualRecoveryResponse } from '@/lib/eformsign/manual-recovery-contract';
 import { ManualDocumentJobRecoveryDialog } from './ManualDocumentJobRecoveryDialog';
 import { ContractDocumentJobsPopover } from './ContractDocumentJobsPopover';
@@ -18,6 +18,14 @@ const open = jest.fn(), verify = jest.fn();
 const jobId = '11111111-1111-4111-8111-111111111111';
 const ids = { companyId: 'company-abc', templateId: 'template_ABC', documentId: 'document012' };
 const editable = () => ({ kind: 'editable' as const, jobId, claimEpoch: '42', claimExpiresAt: new Date(Date.now() + 60000).toISOString(), document: ids });
+const compose = () => ({ ...editable(), kind: 'compose' as const, document: {
+  companyId: ids.companyId, templateId: ids.templateId,
+  prefill: {
+    document_name: `Fixture [${'a'.repeat(32)}]`, fields: [{ id: 'Name', value: 'Fixture customer' }],
+    recipients: [{ step_idx: '2', step_type: '05' as const, name: 'Fixture customer', id: '', sms: '01000000000', use_sms: true }],
+  },
+} });
+const verifyOnly = () => ({ kind: 'verify_only' as const, jobId, claimEpoch: '42', claimExpiresAt: editable().claimExpiresAt });
 const pending = { kind: 'pending' as const, jobId, claimEpoch: '42' };
 const close = jest.fn();
 const { renderToString } = jest.requireActual<typeof import('react-dom/server')>('react-dom/server.node');
@@ -67,16 +75,127 @@ test('verified closes the editor with a success toast and refreshes the job deta
   expect(refreshJobs).toHaveBeenCalledTimes(1); expect(refreshSummary).toHaveBeenCalledTimes(1);
 });
 
-test.each([true, false])('verify_only closes without a dialog or verify and refetches completed=%s', async completed => {
-  open.mockResolvedValue({ kind: 'verify_only', jobId, claimEpoch: '42', claimExpiresAt: editable().claimExpiresAt });
-  refreshJobs.mockImplementation(async () => {
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    return { data: { active: [], requiresAttention: [], recent: completed ? [{ jobId, status: 'completed' }] : [] } };
-  });
+test('verify_only checks the claim without an iframe and refreshes on verified', async () => {
+  open.mockResolvedValue(verifyOnly());
+  verify.mockResolvedValue({ ...pending, kind: 'verified' });
   render(tree());
-  await waitFor(() => expect(showToast).toHaveBeenCalledWith({ variant: completed ? 'success' : 'destructive', description: completed ? '전자문서를 전송했어요' : '이폼사인 상태를 확인하지 못했어요. 잠시 후 다시 눌러 주세요.' }));
-  expect(verify).not.toHaveBeenCalled(); expect(document.querySelector('iframe')).toBeNull();
+  await waitFor(() => expect(showToast).toHaveBeenCalledWith({ variant: 'success', description: '전자문서를 전송했어요' }));
+  expect(verify.mock.calls).toEqual([[jobId, '42']]);
+  expect(document.querySelector('iframe')).toBeNull();
+  expect(close).toHaveBeenCalledTimes(1); expect(refreshJobs).toHaveBeenCalledTimes(1);
+});
+
+test.each(['compose', 'verify_only'])('%s keeps verification available after pending with no editor or new open', async kind => {
+  const claim = kind === 'compose' ? compose() : verifyOnly();
+  let finish!: (value: VerifyManualRecoveryResponse) => void;
+  open.mockResolvedValue(claim);
+  verify.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<StrictMode>{tree()}</StrictMode>);
+  if (claim.kind === 'compose') {
+    const h = await frameSession();
+    expect(screen.getByRole('status')).toHaveTextContent('전송 전에 닫으면 작성 내용을 잃을 수 있어요.');
+    expect(h.frame).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(h.frame.getAttribute('src')).not.toContain(claim.document.prefill.document_name);
+    expect(screen.queryByText('Fixture customer')).not.toBeInTheDocument();
+    fireEvent.load(h.frame);
+    h.message('READY', {}, window);
+    h.message('READY', {}, h.frame.contentWindow, 'https://wrong.example');
+    h.message('READY', { nonce: 'b'.repeat(64) });
+    h.message('CHANGED');
+    expect(h.post).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    h.message('READY'); h.message('READY');
+    expect(h.post.mock.calls).toEqual([[createRecoveryBridgeComposeInit(h.nonce, claim.document), window.location.origin]]);
+    h.message('CHANGED', { documentId: 'discarded' });
+    expect(verify).not.toHaveBeenCalled();
+    const target = h.frame.contentWindow;
+    h.message('CHANGED'); h.message('CHANGED', {}, target); h.message('READY', {}, target);
+    expect(h.post.mock.calls.map(([message]) => message.type)).toEqual(['INIT_COMPOSE', 'CLOSE']);
+  } else await waitFor(() => expect(verify).toHaveBeenCalledTimes(1));
+  expect(screen.queryByTitle('이폼사인 수동 전송')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('전송 결과 확인 중')).toBeInTheDocument();
+  expect(verify.mock.calls).toEqual([[jobId, '42']]);
+  expect(showToast).not.toHaveBeenCalled();
+  await act(async () => { finish(pending); });
+  expect(screen.getByRole('alert')).toHaveTextContent('전송 결과를 아직 확인하지 못했어요.');
+  expect(verify).toHaveBeenCalledTimes(1);
+  verify.mockResolvedValueOnce({ ...pending, kind: 'verified' });
+  fireEvent.click(screen.getByRole('button', { name: '전송 결과 다시 확인' }));
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(verify.mock.calls).toEqual([[jobId, '42'], [jobId, '42']]);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(refreshJobs).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+test('compose warns before expiration and closes without inferring a send from the job list', async () => {
+  jest.useFakeTimers();
+  open.mockResolvedValue({ ...compose(), claimExpiresAt: new Date(Date.now() + 75_000).toISOString() });
+  refreshJobs.mockResolvedValue({ data: { active: [], requiresAttention: [], recent: [{ jobId, status: 'completed' }] } });
+  render(tree());
+  const h = await frameSession(); h.message('READY');
+  expect(screen.getByRole('status')).not.toHaveTextContent('편집 시간이 1분 이하로 남았어요.');
+  await act(async () => { jest.advanceTimersByTime(15_000); });
+  expect(screen.getByRole('status')).toHaveTextContent('편집 시간이 1분 이하로 남았어요.');
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(h.post.mock.calls.map(([message]) => message.type)).toEqual(['INIT_COMPOSE', 'CLOSE']);
+  expect(verify).not.toHaveBeenCalled();
+  expect(refreshJobs).toHaveBeenCalledTimes(1);
+  expect(showToast).toHaveBeenCalledWith({ variant: 'destructive', description: '복구 화면의 사용 시간이 지났어요. 목록에서 작업 상태를 확인해 주세요.' });
+});
+
+test('a compose check started before expiration can finish after the editor lease expires', async () => {
+  jest.useFakeTimers();
+  open.mockResolvedValue({ ...compose(), claimExpiresAt: new Date(Date.now() + 1000).toISOString() });
+  let finish!: (value: VerifyManualRecoveryResponse) => void;
+  verify.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(tree());
+  const h = await frameSession(); h.message('READY'); h.message('CHANGED');
+  await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(close).not.toHaveBeenCalled();
+  await act(async () => { finish({ ...pending, kind: 'verified' }); });
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(showToast).toHaveBeenCalledWith({ variant: 'success', description: '전자문서를 전송했어요' });
+});
+
+test.each(['ERROR', 'timeout'])('compose bridge %s removes the editor and only offers a claim check', async reason => {
+  jest.useFakeTimers();
+  open.mockResolvedValue(compose());
+  render(tree());
+  const h = await frameSession();
+  if (reason === 'ERROR') h.message('ERROR');
+  else await act(async () => { jest.advanceTimersByTime(15_000); });
+  expect(screen.queryByTitle('이폼사인 수동 전송')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('이폼사인 화면을 열지 못했어요.');
+  expect(verify).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '전송 결과 다시 확인' })); });
+  expect(verify.mock.calls).toEqual([[jobId, '42']]);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test('closing compose before submission discards the frame and refreshes the job without a resend', async () => {
+  open.mockResolvedValue(compose());
+  render(tree());
+  const h = await frameSession(); h.message('READY');
+  const target = h.frame.contentWindow;
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  h.message('CHANGED', {}, target);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(h.post.mock.calls.map(([message]) => message.type)).toEqual(['INIT_COMPOSE', 'CLOSE']);
+  expect(refreshJobs).toHaveBeenCalledTimes(1);
+  expect(verify).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test('a verified response for another claim keeps verification available with safe copy', async () => {
+  open.mockResolvedValue(verifyOnly());
+  verify.mockResolvedValueOnce({ ...pending, kind: 'verified', claimEpoch: '43' });
+  render(tree());
+  expect(await screen.findByRole('alert')).toHaveTextContent('전송 결과를 아직 확인하지 못했어요.');
+  expect(screen.getByRole('button', { name: '전송 결과 다시 확인' })).toBeEnabled();
+  expect(refreshJobs).not.toHaveBeenCalled();
+  expect(showToast).not.toHaveBeenCalled();
 });
 
 test('wrong identity/envelope is ignored and concurrent CHANGED events serialize', async () => {
@@ -152,13 +271,9 @@ test.each(['changed', 'close'])('a failed live check keeps the editor open witho
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
-test.each(['refetch', 'bridge'])('%s check failure closes with the result-check toast', async kind => {
-  if (kind === 'refetch') {
-    open.mockResolvedValue({ kind: 'verify_only', jobId, claimEpoch: '42', claimExpiresAt: editable().claimExpiresAt });
-    refreshJobs.mockResolvedValue({ error: new Error('private') }); render(tree());
-  } else {
-    verify.mockRejectedValue(new Error('private')); render(tree()); const h = await frameSession(); h.message('ERROR');
-  }
+test('bridge check failure closes with the result-check toast', async () => {
+  verify.mockRejectedValue(new Error('private'));
+  render(tree()); const h = await frameSession(); h.message('ERROR');
   await waitFor(() => expect(showToast).toHaveBeenCalledWith({ variant: 'destructive', description: '전송 결과를 확인하지 못했어요. 잠시 후 수동 전송을 다시 눌러 주세요.' }));
   expect(close).toHaveBeenCalledTimes(1); expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
@@ -211,7 +326,10 @@ describe.each([390, 1280])('route recovery without an editor at %spx', width => 
   test.each(['503', 'verify_only', 'expired'])('%s returns focus to the jobs trigger once', async ending => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
     if (ending === '503') open.mockRejectedValue({ isAxiosError: true, response: { status: 503 } });
-    else if (ending === 'verify_only') open.mockResolvedValue({ kind: 'verify_only', jobId, claimEpoch: '42', claimExpiresAt: editable().claimExpiresAt });
+    else if (ending === 'verify_only') {
+      open.mockResolvedValue(verifyOnly());
+      verify.mockResolvedValue({ ...pending, kind: 'verified' });
+    }
     else open.mockResolvedValue({ ...editable(), claimExpiresAt: new Date(Date.now() - 1).toISOString() });
     render(<RouteEntry />);
     const trigger = document.querySelector<HTMLButtonElement>('[data-slot="document-jobs-trigger"]')!;

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ConflictException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { EMBEDDED_CONTRACT_CREATE_EXPOSED } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { SbEformsignDocumentJobRepository } from "../repositories/sb.eformsign-document-job.repository";
 import { normalizeVerifiedAuthority, retireProvenNoEffect } from "./eformsign-contract-authority-release";
 import { SbEformsignDispatchIntentRepository } from "../repositories/sb.eformsign-dispatch-intent.repository";
-import { runtimeFixture, B, J, G, I, U, F, data, worker, intentInput, workflowPlan } from "../../../test/utils/eformsign-contract-recovery.fixture";
+import { freshManualFixture, runtimeFixture, B, J, G, I, U, F, data, worker, intentInput, principal, workflowPlan } from "../../../test/utils/eformsign-contract-recovery.fixture";
 const next = { branchId: B, clientId: 2, jobType: "create_document" as const, source: "staff" as const,
     requestKey: "next", activeKey: "next-active", payload: { clientId: 2, contractData: data }, payloadFingerprint: F };
 async function historical(status = "064") {
@@ -330,6 +331,15 @@ describe("PLAN5 bounded no-effect exits", () => {
         await expect(new SbEformsignDocumentJobRepository(f.prisma).enqueue(next)).resolves.toMatchObject({ existing: false });
         expect(f.state.intents[0]).toMatchObject({ status: "reconciled_not_delivered", reconciledByUserId: U, attemptCount: 1 });
     });
+    it("holds retirement when an older unlinked draft was exposed and marked not delivered", async () => {
+        const f = await held("legacy-zero");
+        Object.assign(f.state.intents[0], { action: "create_draft", status: "reconciled_not_delivered",
+            attemptCount: 1, uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED, reconciledOutcome: "not_delivered",
+            reconciledAt: new Date(), reconciledByUserId: U });
+        const before = structuredClone(f.state);
+        await expect(retireProvenNoEffect(f.tx, f.state.authorities[0], "prior-doc")).resolves.toBe(false);
+        expect(f.state).toEqual(before);
+    });
     it("re-reads the discovered draft under its union lock and refuses a concurrent reconcile", async () => {
         const f = await held("released"), query = f.tx.$queryRaw.getMockImplementation()!;
         f.tx.$queryRaw.mockImplementation(async (sql: Prisma.Sql) => {
@@ -343,6 +353,104 @@ describe("PLAN5 bounded no-effect exits", () => {
 
 
 describe("retirement marker and close patch", () => {
+    afterEach(() => jest.useRealTimers());
+
+    it("rejects direct enqueue after pre-fix non-delivery of an exposed draft and lease expiry", async () => {
+        jest.useFakeTimers();
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const authority = f.state.authorities[0];
+        const draft = f.state.intents.find((row: { id: string }) => row.id === authority.draftIntentId);
+        expect(draft.uncertainReason).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
+        Object.assign(draft, { status: "reconciled_not_delivered", reconciledOutcome: "not_delivered",
+            reconciledAt: new Date(), reconciledByUserId: U, reconciliationReason: "Provider console showed no document" });
+        jest.setSystemTime(authority.claimExpiresAt.getTime() + 1);
+
+        const before = structuredClone(f.state);
+        f.events.length = 0;
+        await expect(new SbEformsignDocumentJobRepository(f.prisma).enqueue(next)).rejects.toBeInstanceOf(ConflictException);
+        expect(f.state).toEqual(before);
+        expect(f.events).not.toContain("jobs.updateMany");
+        expect(f.events).not.toContain("jobs.insert");
+        expect(f.events).not.toContain("authority.rotate");
+    });
+
+    it.each(["linked", "unlinked"])("blocks a new enqueue after pre-fix cancellation with a %s exposed draft", async link => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const authority = f.state.authorities[0];
+        const draft = f.state.intents.find((row: { id: string }) => row.id === authority.draftIntentId);
+        Object.assign(draft, { status: "reconciled_not_delivered", reconciledOutcome: "not_delivered",
+            reconciledAt: new Date(), reconciledByUserId: U, reconciliationReason: "Provider console showed no document" });
+        Object.assign(authority, { phase: "closed", claimUserId: null, claimExpiresAt: null,
+            draftIntentId: link === "linked" ? draft.id : null });
+        Object.assign(f.state.jobs[0], { status: "failed", progressStep: "cancelled", activeKey: null, payload: null });
+
+        const repo = new SbEformsignDocumentJobRepository(f.prisma), before = structuredClone(f.state);
+        f.events.length = 0;
+        await expect(repo.enqueue({ ...next, requestKey: "request" })).resolves.toMatchObject({ existing: true, job: { id: J } });
+        await expect(repo.enqueue(next)).rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+        expect(f.state).toEqual(before);
+        expect(f.events).not.toContain("jobs.insert");
+        expect(f.events).not.toContain("authority.rotate");
+    });
+
+    it.each(["legacy_not_delivered", "accepted", "reconciled_delivered"])("can enqueue beside closed draft history with %s proof", async proof => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const authority = f.state.authorities[0];
+        const draft = f.state.intents.find((row: { id: string }) => row.id === authority.draftIntentId);
+        if (proof === "legacy_not_delivered") {
+            Object.assign(draft, { status: "reconciled_not_delivered", uncertainReason: null, reconciledOutcome: "not_delivered",
+                reconciledAt: new Date(), reconciledByUserId: U });
+            Object.assign(f.state.jobs[0], { progressStep: "cancelled", activeKey: null, payload: null });
+        } else {
+            const docId = f.state.clients[0].eDocId;
+            Object.assign(draft, { status: proof, providerDocumentId: docId, ...(proof === "accepted" ? { providerAcceptedAt: new Date() }
+                : { reconciledOutcome: "delivered", reconciledAt: new Date(), reconciledByUserId: U }) });
+            Object.assign(authority, { providerDocumentId: docId });
+            Object.assign(f.state.jobs[0], { status: "completed", completedAt: new Date(), activeKey: null, documentId: docId });
+        }
+        Object.assign(authority, { phase: "closed", claimUserId: null, claimExpiresAt: null });
+
+        const before = structuredClone(f.state.intents);
+        await expect(new SbEformsignDocumentJobRepository(f.prisma).enqueue(next)).resolves.toMatchObject({ existing: false });
+        expect(f.state.intents).toEqual(before);
+        expect(f.state.authorities[0]).toMatchObject({ phase: "reserved" });
+    });
+
+    it.each(["linked", "unlinked"].flatMap(link => [null, "", " \t\u3000"].map(providerDocumentId => ({ link, providerDocumentId }))))(
+        "blocks enqueue beside a $link exposed draft marked delivered with ID $providerDocumentId", async ({ link, providerDocumentId }) => {
+            const f = freshManualFixture();
+            await f.service.open(J, principal, true);
+            const authority = f.state.authorities[0];
+            const draft = f.state.intents.find((row: { id: string }) => row.id === authority.draftIntentId);
+            Object.assign(draft, { status: "reconciled_delivered", providerDocumentId, reconciledOutcome: "delivered",
+                reconciledAt: new Date(), reconciledByUserId: U });
+            Object.assign(authority, { phase: "closed", claimUserId: null, claimExpiresAt: null,
+                draftIntentId: link === "linked" ? draft.id : null });
+            Object.assign(f.state.jobs[0], { status: "failed", progressStep: "cancelled", activeKey: null, payload: null });
+
+            const before = structuredClone(f.state);
+            f.events.length = 0;
+            await expect(new SbEformsignDocumentJobRepository(f.prisma).enqueue(next)).rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+            expect(f.state).toEqual(before);
+            expect(f.events).not.toContain("jobs.insert");
+            expect(f.events).not.toContain("authority.rotate");
+        });
+
+    it("blocks retirement beside an unlinked exposed draft marked delivered without a document ID", async () => {
+        const f = runtimeFixture(); f.manual();
+        f.state.intents.push({ ...f.state.intents[0], id: J, businessKey: "historical-draft", generation: J,
+            action: "create_draft", uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED, status: "reconciled_delivered",
+            providerDocumentId: null, reconciledOutcome: "delivered", reconciledAt: new Date(), reconciledByUserId: U });
+        const before = structuredClone(f.state);
+        f.events.length = 0;
+        await expect(retireProvenNoEffect(f.tx, f.state.authorities[0], "prior-doc")).resolves.toBe(false);
+        expect(f.state).toEqual(before);
+        expect(f.events).toEqual([]);
+    });
+
     it.each(["superseded", "cancelled"])("retires as %s while keeping claim clearing cancel-only", async progressStep => {
         const f = runtimeFixture(); f.manual();
         const a = f.state.authorities[0]; Object.assign(a, { claimUserId: U, claimExpiresAt: new Date(0) });

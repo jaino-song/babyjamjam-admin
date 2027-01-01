@@ -19,7 +19,7 @@ import { PrismaService } from "infrastructure/database/prisma.service";
 import { CANCELLED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, parseManualClaim } from "domain/entities/eformsign-document-job.entity";
 import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { lockAuthorityScope } from "../utils/eformsign-contract-authority";
-import { assertLinkedIntent, lockedAuthorityJob } from "../utils/eformsign-contract-authority-release";
+import { assertLinkedIntent, isExposedDraft, lockedAuthorityJob } from "../utils/eformsign-contract-authority-release";
 
 type IntentRow = Prisma.eformsign_dispatch_intentGetPayload<Record<string, never>>;
 
@@ -28,6 +28,8 @@ const isUniqueConstraintError = (error: unknown): boolean =>
 
 const sameNullable = <T>(left: T | null | undefined, right: T | null | undefined): boolean =>
     (left ?? null) === (right ?? null);
+
+const reconciliationConflict = () => new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
 
 @Injectable()
 export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIntentRepository {
@@ -76,6 +78,8 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
             where: { id: intentId, branchId },
         });
         if (!current) return null;
+        // A pre-fix non-delivery record must not let a new claim erase the exposure.
+        if (isExposedDraft(current)) return { intent: this.toDomain(current), claimed: false };
 
         const nextAttemptCount = current.attemptCount + 1;
         const claimed = await this.prisma.eformsign_dispatch_intent.updateMany({
@@ -83,6 +87,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
                 id: intentId,
                 branchId,
                 attemptCount: current.attemptCount,
+                ...(current.action === "create_draft" ? { uncertainReason: current.uncertainReason } : {}),
                 status: {
                     in: [
                         EFORMSIGN_DISPATCH_INTENT_STATUS.PREPARED,
@@ -268,7 +273,6 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
 
     async reconcileForOperator(input: OperatorDispatchIntentReconciliation): Promise<EformsignDispatchIntentEntity | null> {
         if (input.outcome === "delivered" && !input.jobId) return this.reconcile(input);
-        const conflict = () => new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         try {
             return await this.prisma.$transaction(async tx => {
                 const peek = await tx.eformsign_dispatch_intent.findFirst({
@@ -276,7 +280,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
                 });
                 if (!peek) return null;
                 if (peek.action !== "create" || peek.clientId === null) {
-                    if (input.jobId) throw conflict();
+                    if (input.jobId) throw reconciliationConflict();
                     return this.reconcileIntent(tx, input);
                 }
 
@@ -284,11 +288,11 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
                 // before recording the operator's attestation in the dispatch ledger.
                 const [authority] = await lockAuthorityScope(tx, input.branchId, [peek.clientId]);
                 if (!authority || authority.creationIntentId !== peek.id) {
-                    if (input.jobId) throw conflict();
+                    if (input.jobId) throw reconciliationConflict();
                     return this.reconcileIntent(tx, input);
                 }
                 if (input.outcome !== "not_delivered" || input.jobId !== authority.creationJobId
-                    || input.attemptCount === undefined || input.providerDocumentId) throw conflict();
+                    || input.attemptCount === undefined || input.providerDocumentId) throw reconciliationConflict();
                 const job = await lockedAuthorityJob(tx, authority);
                 const client = await tx.client.findUnique({ where: { id: peek.clientId }, select: { eDocId: true } });
                 if (!client || client.eDocId !== authority.priorDocumentId
@@ -297,28 +301,32 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
                     || (authority.claimExpiresAt && authority.claimExpiresAt.getTime() > Date.now())
                     || !["failed", "requires_attention"].includes(job.status) || job.leaseToken !== null || job.documentId !== null
                     || parseManualClaim(job.progressStep)
-                    || [CANCELLED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP].includes(job.progressStep ?? "")) throw conflict();
+                    || [CANCELLED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP].includes(job.progressStep ?? "")) throw reconciliationConflict();
 
                 await tx.$queryRaw(Prisma.sql`SELECT id FROM eformsign_dispatch_intent
                     WHERE id = ${peek.id}::uuid FOR UPDATE`);
                 const intent = await tx.eformsign_dispatch_intent.findUnique({ where: { id: peek.id } });
                 if (!intent || intent.attemptCount < 1 || intent.attemptCount !== input.attemptCount
                     || !["uncertain", "reconciled_not_delivered"].includes(intent.status)
-                    || intent.providerDocumentId !== null || intent.providerAcceptedAt !== null || intent.providerReceipt !== null) throw conflict();
+                    || intent.providerDocumentId !== null || intent.providerAcceptedAt !== null || intent.providerReceipt !== null) throw reconciliationConflict();
                 assertLinkedIntent(authority, job, intent, "create");
                 return this.reconcileIntent(tx, input);
             });
         } catch (error) {
-            if (error instanceof ContractRecoveryError) throw conflict();
+            if (error instanceof ContractRecoveryError) throw reconciliationConflict();
             throw error;
         }
     }
 
-    private async reconcileIntent(tx: Prisma.TransactionClient, input: ReconcileEformsignDispatchIntentInput): Promise<EformsignDispatchIntentEntity | null> {
+    private async reconcileIntent(
+        tx: Prisma.TransactionClient, input: ReconcileEformsignDispatchIntentInput,
+    ): Promise<EformsignDispatchIntentEntity | null> {
         const row = await tx.eformsign_dispatch_intent.findFirst({
             where: { id: input.intentId, branchId: input.branchId },
         });
         if (!row) return null;
+        // The provider editor can still submit after the local claim expires.
+        if (input.outcome === "not_delivered" && isExposedDraft(row)) throw reconciliationConflict();
 
         if (
             input.providerDocumentId
@@ -379,6 +387,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
                 attemptCount: expectedAttemptCount,
                 ...(input.outcome === "not_delivered"
                     ? {
+                        ...(row.action === "create_draft" ? { uncertainReason: row.uncertainReason } : {}),
                         status: {
                             notIn: [
                                 EFORMSIGN_DISPATCH_INTENT_STATUS.ACCEPTED,
@@ -409,6 +418,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
             if (current && current.attemptCount !== expectedAttemptCount) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
+            if (input.outcome === "not_delivered" && current && isExposedDraft(current)) throw reconciliationConflict();
             if (
                 input.outcome === "not_delivered"
                 && current

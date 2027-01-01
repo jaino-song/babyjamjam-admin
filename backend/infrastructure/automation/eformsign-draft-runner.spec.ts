@@ -16,6 +16,15 @@ const option = () => ({
 const action = (codes = ["01"]) => ({
     type: "document", fn: "actionCallback", data: codes.map((code) => ({ name: "action", code })),
 });
+const onload = { ...action(), data: [{ code: "999", name: "func_onload" }] };
+const startInput = {
+    ...action(),
+    data: [
+        { code: "21", name: "입력 시작" },
+        { code: "9999", name: "뒤로" },
+        { code: "99", name: "func_get_return_fields" },
+    ],
+};
 const success = (extra: Record<string, unknown> = {}) => ({
     type: "document", fn: "saveSuccess", code: "-1", document_id: "draft-1", ...extra,
 });
@@ -75,9 +84,48 @@ function runtime(html = buildEformsignDraftHtml(option())) {
 }
 
 describe("draft-only generated runtime", () => {
+    it("sizes the iframe for the desktop editor", () => {
+        const iframeTag = buildEformsignDraftHtml(option()).match(/<iframe\b[^>]*>/)?.[0];
+        expect(iframeTag).toMatch(/width="1200" height="800"/);
+    });
+    it("waits through SDK boot and advances to input once before a later save offer", () => {
+        const r = runtime();
+        r.emit(onload);
+        r.emit(onload);
+        expect(r.sendAction).not.toHaveBeenCalled();
+        expect(r.result()).toBeUndefined();
+
+        r.sendAction.mockImplementationOnce(() => r.emit(startInput));
+        r.emit(startInput);
+        r.emit(onload);
+        r.emit(startInput);
+        expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "21" }]]);
+        expect(r.result()).toBeUndefined();
+
+        r.emit(action(["05", "01", "22"]));
+        r.emit(startInput);
+        r.emit(action());
+        expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "21" }], [{ type: "01", code: "01" }]]);
+        expect(r.result()).toBeUndefined();
+
+        r.emit(success());
+        r.emit(startInput);
+        expect(r.sendAction).toHaveBeenCalledTimes(2);
+        expect(r.result()).toEqual({ ok: true, draftSaved: true, candidateDocumentId: "draft-1", receipt: { action: "01", code: "-1" } });
+    });
+    it("rejects a save success after starting input without a save request", () => {
+        const r = runtime();
+        r.emit(onload);
+        r.emit(startInput);
+        r.emit(success());
+        r.emit(action());
+        expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "21" }]]);
+        expect(r.result()).toEqual({ ok: false, reason: "invalid-response", uncertain: true });
+    });
     it("saves advertised new-draft action once and projects only a candidate receipt", () => {
         const r = runtime();
-        r.emit(action()); r.emit(action()); r.emit(success({ token: "never-return" }));
+        r.sendAction.mockImplementationOnce(() => r.emit(action()));
+        r.emit(action()); r.emit(action()); r.emit(startInput); r.emit(success({ token: "never-return" }));
         expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "01" }]]);
         expect(r.result()).toEqual({ ok: true, draftSaved: true, candidateDocumentId: "draft-1", receipt: { action: "01", code: "-1" } });
         expect(r.scripts).toEqual(["https://www.eformsign.com/plugins/jquery/jquery.min.js", "https://www.eformsign.com/lib/js/efs_embedded_v2.js"]);
@@ -89,14 +137,43 @@ describe("draft-only generated runtime", () => {
         expect(r.sendAction).not.toHaveBeenCalled();
         expect(r.result()).toMatchObject({ ok: false, uncertain: true });
     });
+    it.each([
+        { ...onload, type: "template" },
+        { ...startInput, type: "template" },
+        { ...startInput, type: undefined },
+        { ...onload, data: [{ code: "999", name: "뒤로" }] },
+        { ...startInput, data: [startInput.data[0], { code: "999", name: "뒤로" }, startInput.data[2]] },
+        { ...startInput, data: [{ code: "21", name: "입력 시작" }] },
+        { ...startInput, data: [{ code: "21", name: "전송" }, ...startInput.data.slice(1)] },
+        { ...startInput, data: [{ code: "21", name: "입력 시작 " }, ...startInput.data.slice(1)] },
+        { ...startInput, data: [{ code: "22", name: "입력 시작" }, ...startInput.data.slice(1)] },
+        { ...startInput, data: [...startInput.data, { code: "22", name: "전송" }] },
+    ])("latches unexpected boot advertisements without issuing an action %j", (payload) => {
+        const r = runtime();
+        r.emit(payload);
+        r.emit(onload);
+        r.emit(startInput);
+        r.emit(action());
+        expect(r.sendAction).not.toHaveBeenCalled();
+        expect(r.result()).toEqual({ ok: false, reason: "unsupported-action", uncertain: true });
+    });
+    it("fails closed when the editor advertises unconfirmed actions", () => {
+        const r = runtime();
+        r.emit(onload);
+        r.emit(startInput);
+        r.emit(action(["19", "22"]));
+        r.emit(action());
+        expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "21" }]]);
+        expect(r.result()).toEqual({ ok: false, reason: "unsupported-action", uncertain: true });
+    });
     it.each(["https://foreign.example", "https://www.eformsign.com.evil.example", "null"])("blocks foreign origin %s before vendor handlers", (origin) => {
         const r = runtime();
-        for (const payload of [action(), success(), { fn: "setStorage" }]) r.emit(payload, origin);
+        for (const payload of [onload, startInput, action(), success(), { fn: "setStorage" }]) r.emit(payload, origin);
         expect(r.sendAction).not.toHaveBeenCalled(); expect(r.storage).not.toHaveBeenCalled(); expect(r.result()).toBeUndefined();
     });
     it("blocks another iframe even with the exact provider origin", () => {
         const r = runtime();
-        for (const payload of [action(), success(), { fn: "setStorage" }]) r.emit(payload, undefined, {});
+        for (const payload of [onload, startInput, action(), success(), { fn: "setStorage" }]) r.emit(payload, undefined, {});
         expect(r.sendAction).not.toHaveBeenCalled(); expect(r.storage).not.toHaveBeenCalled(); expect(r.result()).toBeUndefined();
     });
     it("rejects a success before save and never saves afterward", () => {
@@ -113,6 +190,20 @@ describe("draft-only generated runtime", () => {
         const r = runtime(); r.emit({ fn: "errorMessage", secret: "never-return" }); r.emit(action());
         expect(r.result()).toEqual({ ok: false, reason: "provider-error", uncertain: true });
         expect(r.sendAction).not.toHaveBeenCalled();
+    });
+    it.each(["provider-error", "runtime-error"])("latches %s during input start and never retries", (reason) => {
+        const r = runtime();
+        r.emit(onload);
+        r.sendAction.mockImplementationOnce(() => {
+            if (reason === "runtime-error") throw new Error("never-return");
+            r.emit({ fn: "errorMessage", secret: "never-return" });
+        });
+        r.emit(startInput);
+        r.emit(startInput);
+        r.emit(action());
+        r.emit(success());
+        expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "21" }]]);
+        expect(r.result()).toEqual({ ok: false, reason, uncertain: true });
     });
     it.each([
         { ...option(), mode: { type: "02", template_id: "template-1" } },
@@ -176,7 +267,13 @@ describe("dormant draft dispatch lifecycle", () => {
             route: jest.fn(async (_url: string, handler: (route: unknown) => Promise<void>) => {
                 await handler({ fulfill: async (response: { body: string }) => { html = response.body; } });
             }),
-            goto: jest.fn(async () => { r = runtime(html); r.emit(action()); r.emit(success()); }),
+            goto: jest.fn(async () => {
+                r = runtime(html);
+                r.emit(onload);
+                r.emit(startInput);
+                r.emit(action());
+                r.emit(success());
+            }),
             waitForFunction: jest.fn(async (_predicate: unknown, _arg: unknown, options: { timeout: number }) => {
                 expect(options.timeout).toBe(30_000);
             }),

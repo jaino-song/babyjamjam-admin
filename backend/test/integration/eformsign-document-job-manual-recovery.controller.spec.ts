@@ -20,9 +20,8 @@ describe("manual recovery request boundary", () => {
 import { ForbiddenException, UnauthorizedException } from "@nestjs/common";
 import { PATH_METADATA, GUARDS_METADATA } from "@nestjs/common/constants";
 import { EformsignDocController } from "interface/controllers/eformsign-doc.controller";
-import { runtimeFixture, J, principal, U, I } from "../utils/eformsign-contract-recovery.fixture";
-function controllerFixture() {
-    const f = runtimeFixture(); f.manual();
+import { runtimeFixture, freshManualFixture, J, principal, U, I } from "../utils/eformsign-contract-recovery.fixture";
+function controllerFixture(f = runtimeFixture()) {
     const controller = Object.assign(Object.create(EformsignDocController.prototype), { manualRecovery: f.service }) as EformsignDocController;
     const response: any = { status: jest.fn(), json: jest.fn() }; response.status.mockReturnValue(response); response.json.mockReturnValue(response);
     return { ...f, controller, response };
@@ -34,15 +33,24 @@ describe("connected manual recovery controller", () => {
         expect(Reflect.getMetadata(GUARDS_METADATA, EformsignDocController).map((guard: any) => guard.name)).toEqual(["JwtGuard", "TenantGuard"]);
     });
     it("returns the exact editable union from the real service, without an envelope or credentials", async () => {
-        const f = controllerFixture(); await f.controller.openManualDocumentJobRecovery(principal, { user: { userId: U } }, J, undefined, f.response);
+        const f = controllerFixture(); f.manual();
+        await f.controller.openManualDocumentJobRecovery(principal, { user: { userId: U } }, J, undefined, f.response);
         expect(f.response.status).toHaveBeenCalledWith(200); const body = f.response.json.mock.calls[0][0];
         expect(Object.keys(body).sort()).toEqual(["claimEpoch", "claimExpiresAt", "document", "jobId", "kind"]);
         expect(Object.keys(body.document).sort()).toEqual(["companyId", "documentId", "templateId"]);
         expect(JSON.stringify(body)).not.toMatch(/PRIVATE_|payload|generation|leaseToken/);
     });
+    it.each([undefined, "embedded-create-v2", "embedded-create-v1, embedded-create-v1", "embedded-create-v1"])(
+        "only opts in with the exact embedded editor header (%s)", async editor => {
+            const f = controllerFixture(freshManualFixture());
+            await f.controller.openManualDocumentJobRecovery(principal, {}, J, {}, f.response, editor);
+            expect(f.response.status).toHaveBeenCalledWith(200);
+            expect(f.response.json).toHaveBeenCalledWith(expect.objectContaining({ kind: editor === "embedded-create-v1" ? "compose" : "editable" }));
+        },
+    );
     it("rejects extra open/verify body fields before any transaction or provider call", async () => {
         const f = controllerFixture();
-        await expect(f.controller.openManualDocumentJobRecovery(principal, {}, J, { documentId: "caller" }, f.response)).rejects.toBeInstanceOf(BadRequestException);
+        await expect(f.controller.openManualDocumentJobRecovery(principal, {}, J, { documentId: "caller" }, f.response, "embedded-create-v1")).rejects.toBeInstanceOf(BadRequestException);
         await expect(f.controller.verifyManualDocumentJobRecovery(principal, {}, J, { claimEpoch: "42", status: "verified" }, f.response)).rejects.toBeInstanceOf(BadRequestException);
         expect(f.prisma.$transaction).not.toHaveBeenCalled(); expect(f.provider.getDocument).not.toHaveBeenCalled();
     });
@@ -59,7 +67,7 @@ describe("connected manual recovery controller", () => {
         expect(f.response.status).toHaveBeenCalledWith(409); expect(f.response.json).toHaveBeenCalledWith({ code: "RECOVERY_UNSUPPORTED", reason: "legacy_unbound" });
     });
     it("unknown provider failures become generic503 without leaking the private message", async () => {
-        const f = controllerFixture(); f.provider.getDocument.mockRejectedValue(new Error("PRIVATE_ACCESS PRIVATE_PAYLOAD"));
+        const f = controllerFixture(); f.manual(); f.provider.getDocument.mockRejectedValue(new Error("PRIVATE_ACCESS PRIVATE_PAYLOAD"));
         await f.controller.openManualDocumentJobRecovery(principal, {}, J, {}, f.response);
         expect(f.response.status).toHaveBeenCalledWith(503); expect(f.response.json).toHaveBeenCalledWith({ code: "RECOVERY_UNAVAILABLE" });
     });

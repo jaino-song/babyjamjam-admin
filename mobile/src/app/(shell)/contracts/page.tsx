@@ -62,6 +62,7 @@ import {
   type HeadlessProgressState,
 } from "@/lib/eformsign/headless-progress";
 import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
+import { ContractDocumentJobsNotice } from "@/components/app/contracts/ContractDocumentJobsNotice";
 import { ContractReviewEditPane } from "@/components/app/contracts/ContractReviewEditPane";
 import { SlidingCard } from "@/components/app/mobile-redesign/sliding-card";
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/contract-link-confirmations-notice";
@@ -1582,6 +1583,15 @@ export default function ContractsPage() {
               setSelectedDoc(null);
             }}
           />
+          {activeSection === "maternal-contracts" && branchId && isAuthenticated ? (
+            <ContractDocumentJobsNotice
+              key={branchId}
+              branchId={branchId}
+              onContractsChanged={refreshContractsFromEvent}
+              data-component="mobile_contracts_detail-sheet_stack_list-page_content_document-jobs"
+            />
+          ) : null}
+
           {activeSection === "maternal-contracts" && (
             <ContractLinkConfirmationsNotice data-component="mobile_contracts_detail-sheet_stack_list-page_content_link-confirmations" branchId={branchId} />
           )}

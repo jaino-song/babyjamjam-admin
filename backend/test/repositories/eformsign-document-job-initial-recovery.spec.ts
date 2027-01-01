@@ -13,6 +13,18 @@ import { setup, input } from "../utils/service-record-initial-recovery.fixture";
 import * as dispatchPolicy from "application/policies/service-record-revision-state.policy";
 const { branchId, jobId } = input;
 
+function expectAttentionPopupBinds(statement: Prisma.Sql | undefined, expectedIds: string[]): void {
+    const bindValues = (sql: string | undefined) => [...(sql ?? "").matchAll(/\$(\d+)/g)]
+        .map(([, index]) => statement?.values[Number(index) - 1]);
+    const eligibility = statement?.text.match(/i\.reconciliation_reason = \$(\d+)/);
+    expect(statement?.values[Number(eligibility?.[1]) - 1]).toBe("contract_gate_idle_before_click");
+
+    const listSql = statement?.text.split("AS non_delivery_confirmation,")[1];
+    const popupOrder = listSql?.match(/ORDER BY array_position\(ARRAY\[(\$\d+::uuid(?:,\s*\$\d+::uuid)*)\], j\.id\) ASC NULLS LAST/);
+    expect(bindValues(popupOrder?.[1])).toEqual(expectedIds);
+    expect(bindValues(listSql)).toEqual([branchId, "superseded", ...expectedIds, 50]);
+}
+
 describe("staff INITIAL recovery", () => {
     let log: jest.SpyInstance;
     beforeEach(() => { log = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined); });
@@ -313,7 +325,7 @@ describe("staff INITIAL recovery", () => {
             expect(list.requiresAttention.map(row => row.id)).toEqual([...valid.map(row => row.id), invalid.id]);
             expect(list.requiresAttention.slice(0, 2).every(row => row.cancellable)).toBe(true);
             expect(list.requiresAttention[2]).toMatchObject({ id: invalid.id, cancellable: false, retryable: false });
-            expect(attentionQuery?.values).toEqual(["contract_gate_idle_before_click", branchId, "superseded", ...valid.map(row => row.id), 50]);
+            expectAttentionPopupBinds(attentionQuery, valid.map(row => row.id));
             expect(f.prisma.$transaction).not.toHaveBeenCalled();
         } finally {
             spy.mockRestore();
@@ -352,7 +364,7 @@ describe("staff INITIAL recovery", () => {
         expect(list.requiresAttention).toHaveLength(50);
         expect(list.requiresAttention.slice(0, expectedIds.length).map(row => row.id)).toEqual(expectedIds);
         expect(attentionQuery?.text).toMatch(/ORDER BY array_position\(ARRAY\[[\s\S]+?\], j\.id\) ASC NULLS LAST,\s+j\.completed_at DESC NULLS LAST, j\.created_at DESC, j\.id ASC/);
-        expect(attentionQuery?.values).toEqual(["contract_gate_idle_before_click", branchId, "superseded", ...expectedIds, 50]);
+        expectAttentionPopupBinds(attentionQuery, expectedIds);
         // No context-invalid INITIAL row can consume one of the reserved slots.
         expect(attentionQuery?.values).not.toContain(invalid.id);
         expect(query.mock.calls.filter(([sql]) => sql.text.includes("WITH head AS"))
