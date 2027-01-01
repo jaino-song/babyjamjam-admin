@@ -93,7 +93,7 @@ export function RegisterAccountStep({
   return (
     <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form} data-slot="auth-form" noValidate>
       <div className="auth-input-group" data-component={`${form}_email-field`} data-slot="auth-input-group">
-        <div className="relative" data-component={`${form}_email-field_label-row`} data-slot="email-label-row">
+        <div className="relative" data-slot="email-label-row">
           <FieldLabelRow
             data-component={`${form}_email-field`}
             htmlFor="register-email"
