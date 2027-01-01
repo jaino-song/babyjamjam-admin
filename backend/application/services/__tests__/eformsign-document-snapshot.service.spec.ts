@@ -10,6 +10,14 @@ import {
     DocumentSnapshotScope,
     EformsignDocumentSnapshotService,
 } from "application/services/eformsign-document-snapshot.service";
+import {
+    ENTITY_CHANGE_COALESCE_MS,
+    entityChangeEventBus,
+} from "application/services/entity-change-event-bus.service";
+import {
+    collectDeferredEntityChangeHint,
+    deferEntityChangeHints,
+} from "infrastructure/database/entity-change-deferral";
 
 interface SnapshotExclusionLookup {
     findListExcludedDocumentIds: jest.Mock<Promise<string[]>, []>;
@@ -741,33 +749,158 @@ describe("EformsignDocumentSnapshotService", () => {
         expect(redis.set).not.toHaveBeenCalled();
     });
 
-    it.each(["eformsign:doclist-epoch", "eformsign:doclist-version:branch-a"])(
-        "should only publish a Valkey bump after both increments succeed (failure at %s)",
-        async (failedKey) => {
-            const redis = createRedisStub();
-            redis.incr.mockImplementation(async (key) => {
-                if (key === failedKey) throw new Error("Valkey unavailable");
-                return 1;
+    describe("branch bump notifications", () => {
+        const onEntityChange = jest.fn();
+        let subscription: ReturnType<typeof entityChangeEventBus.events$.subscribe>;
+
+        beforeEach(() => {
+            jest.useFakeTimers();
+            onEntityChange.mockClear();
+            subscription = entityChangeEventBus.events$.subscribe(onEntityChange);
+        });
+
+        afterEach(() => {
+            subscription.unsubscribe();
+            jest.runOnlyPendingTimers();
+        });
+
+        it("coalesces Valkey bumps by branch and publishes a later bump after the flush", async () => {
+            useRedisStub(createRedisStub());
+            const service = new EformsignDocumentSnapshotService();
+
+            await service.bumpVersion("branch-a");
+            await service.bumpVersion("branch-a");
+            await service.bumpVersion("branch-b");
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS - 1);
+            expect(onEntityChange).not.toHaveBeenCalled();
+
+            jest.advanceTimersByTime(1);
+            expect(onEntityChange.mock.calls).toEqual([
+                [{ branchId: "branch-a", entities: ["document"] }],
+                [{ branchId: "branch-b", entities: ["document"] }],
+            ]);
+
+            await service.bumpVersion("branch-a");
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+            expect(onEntityChange).toHaveBeenCalledTimes(3);
+            expect(onEntityChange).toHaveBeenLastCalledWith({ branchId: "branch-a", entities: ["document"] });
+        });
+
+        it.each([
+            { branchId: "branch-deferred-with-extension", withExtensionHints: true },
+            { branchId: "branch-deferred-bump-only", withExtensionHints: false },
+        ])("coalesces Valkey bumps at deferral exit for $branchId", async ({ branchId, withExtensionHints }) => {
+            useRedisStub(createRedisStub());
+            const service = new EformsignDocumentSnapshotService();
+
+            await deferEntityChangeHints(async () => {
+                for (let document = 0; document < 3; document++) {
+                    if (withExtensionHints) {
+                        collectDeferredEntityChangeHint(entityChangeEventBus, branchId, "document");
+                    }
+                    await service.bumpVersion(branchId);
+                    jest.advanceTimersByTime(450);
+                }
+                expect(onEntityChange.mock.calls).toEqual([]);
             });
-            useRedisStub(redis);
+
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+            expect(onEntityChange.mock.calls).toEqual([[{ branchId, entities: ["document"] }]]);
+        });
+
+        it.each(["branch-a", null])("uses the pending document hint for scope %s", async (branchId) => {
+            useRedisStub(createRedisStub());
+            const service = new EformsignDocumentSnapshotService();
+            entityChangeEventBus.emit({ branchId, kind: "document" });
+
+            await service.bumpVersion("branch-a");
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+
+            expect(onEntityChange.mock.calls).toEqual([[{ branchId, entities: ["document"] }]]);
+        });
+
+        it.each([null, "", " \t"])("skips the deferred realtime hint for an invalid branch %p", async (branchId) => {
+            useRedisStub(createRedisStub());
+            const service = new EformsignDocumentSnapshotService();
+
+            await deferEntityChangeHints(async () => {
+                await expect(service.bumpVersion(branchId as string)).resolves.toBe(1);
+            });
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+
+            expect(onEntityChange).not.toHaveBeenCalled();
+        });
+
+        it("keeps an in-memory bump on the local docs bus only", async () => {
             const bus = new EformsignDocsEventBus();
-            const service = new EformsignDocumentSnapshotService(undefined, bus);
             const onInvalidation = jest.fn();
-            const subscription = bus.snapshotInvalidations$.subscribe(onInvalidation);
+            const localSubscription = bus.snapshotInvalidations$.subscribe(onInvalidation);
+            const service = new EformsignDocumentSnapshotService(undefined, bus);
 
             try {
+                await expect(service.bumpVersion("branch-a")).resolves.toBe(1);
+                jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+
+                expect(onInvalidation).toHaveBeenCalledWith({ branchId: "branch-a", generation: 1 });
+                expect(onEntityChange).not.toHaveBeenCalled();
+            } finally {
+                localSubscription.unsubscribe();
+            }
+        });
+
+        it("does not publish an entity hint for a company-only Valkey bump", async () => {
+            const redis = createRedisStub();
+            useRedisStub(redis);
+            const service = new EformsignDocumentSnapshotService();
+
+            await service.bumpCompanyEpoch();
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+
+            expect(redis.incr.mock.calls).toEqual([["eformsign:doclist-epoch"]]);
+            expect(onEntityChange).not.toHaveBeenCalled();
+        });
+
+        it("returns the new version and invalidates locally when queuing the hint throws", async () => {
+            useRedisStub(createRedisStub());
+            const bus = new EformsignDocsEventBus();
+            const invalidate = jest.spyOn(bus, "invalidateSnapshot");
+            const service = new EformsignDocumentSnapshotService(undefined, bus);
+            const emit = jest.spyOn(entityChangeEventBus, "emit").mockImplementationOnce(() => {
+                throw new Error("Cannot queue entity hint");
+            });
+
+            await expect(service.bumpVersion("branch-a")).resolves.toBe(1);
+
+            expect(emit).toHaveBeenCalledWith({ branchId: "branch-a", kind: "document" });
+            expect(invalidate).toHaveBeenCalledWith("branch-a", 1);
+        });
+
+        it.each(["eformsign:doclist-epoch", "eformsign:doclist-version:branch-a"])(
+            "should only publish a Valkey bump after both increments succeed (failure at %s)",
+            async (failedKey) => {
+                const redis = createRedisStub();
+                redis.incr.mockImplementation(async (key) => {
+                    if (key === failedKey) throw new Error("Valkey unavailable");
+                    return 1;
+                });
+                useRedisStub(redis);
+                const bus = new EformsignDocsEventBus();
+                const service = new EformsignDocumentSnapshotService(undefined, bus);
+                const invalidate = jest.spyOn(bus, "invalidateSnapshot");
+
                 await expect(service.bumpVersion("branch-a")).resolves.toBeNull();
+                jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
                 expect(redis.incr).toHaveBeenNthCalledWith(1, "eformsign:doclist-epoch");
                 expect(redis.incr).toHaveBeenLastCalledWith(failedKey);
-                expect(onInvalidation).not.toHaveBeenCalled();
+                expect(invalidate).not.toHaveBeenCalled();
+                expect(onEntityChange).not.toHaveBeenCalled();
 
                 redis.incr.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
                 await expect(service.bumpVersion("branch-a")).resolves.toBe(3);
-                expect(onInvalidation).toHaveBeenCalledTimes(1);
-                expect(onInvalidation).toHaveBeenCalledWith({ branchId: "branch-a", generation: 3 });
-            } finally {
-                subscription.unsubscribe();
-            }
-        },
-    );
+                jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+                expect(invalidate.mock.calls).toEqual([["branch-a", 3]]);
+                expect(onEntityChange.mock.calls).toEqual([[{ branchId: "branch-a", entities: ["document"] }]]);
+            },
+        );
+    });
 });

@@ -64,6 +64,42 @@ describe("EntityChangeEventBus", () => {
         expect(events).toHaveLength(3);
     });
 
+    it("joins a branch's fixed window despite unrelated branch and broadcast hints", () => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        bus.emit({ branchId: "b1", kind: "client" });
+        bus.emit({ branchId: "b2", kind: "document" });
+        bus.emit({ branchId: null, kind: "message" });
+        jest.advanceTimersByTime(299);
+        bus.emitBranchIfUncovered("b1", "document");
+        expect(events).toEqual([]);
+
+        jest.advanceTimersByTime(1);
+        expect(events).toEqual([
+            { branchId: "b1", entities: ["client", "document"] },
+            { branchId: "b2", entities: ["document"] },
+            { branchId: null, entities: ["message"] },
+        ]);
+    });
+
+    it("queues a branch hint after the covering broadcast flushes", () => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        bus.emit({ branchId: null, kind: "document" });
+        bus.emitBranchIfUncovered("b1", "document");
+        jest.advanceTimersByTime(300);
+        expect(events).toEqual([{ branchId: null, entities: ["document"] }]);
+
+        bus.emitBranchIfUncovered("b1", "document");
+        jest.advanceTimersByTime(300);
+        expect(events).toEqual([
+            { branchId: null, entities: ["document"] },
+            { branchId: "b1", entities: ["document"] },
+        ]);
+    });
+
     it("starts a fresh window after a flush", () => {
         const bus = new EntityChangeEventBus();
         const events = collect(bus);

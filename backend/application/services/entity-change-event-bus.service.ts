@@ -61,15 +61,22 @@ interface WriteState {
 export class EntityChangeEventBus {
     private readonly logger = new Logger(EntityChangeEventBus.name);
     private readonly subject = new Subject<EntityChangedEvent>();
-    private readonly pending = new Map<string, PendingBatch>();
-    private readonly writeStates = new Map<string, WriteState>();
+    private readonly pending = new Map<string | null, PendingBatch>();
+    private readonly writeStates = new Map<string | null, WriteState>();
 
     readonly events$: Observable<EntityChangedEvent> = this.subject.asObservable();
 
     constructor(private readonly windowMs: number = ENTITY_CHANGE_COALESCE_MS) {}
 
+    /** Queue a branch hint only if the pending branch and broadcast batches lack this kind. */
+    emitBranchIfUncovered(branchId: string, kind: EntityChangeKind): void {
+        if (!branchId?.trim()) return;
+        if (this.pending.get(branchId)?.kinds.has(kind) || this.pending.get(null)?.kinds.has(kind)) return;
+        this.emit({ branchId, kind });
+    }
+
     emit(input: EntityChangeInput): void {
-        const key = input.branchId ?? "\u0000null";
+        const key = input.branchId;
         const now = Date.now();
         const previousState = this.writeStates.get(key);
         const previousWriteAt = previousState?.lastWriteAt;
@@ -105,7 +112,7 @@ export class EntityChangeEventBus {
         this.pending.set(key, batch);
     }
 
-    private flush(key: string, state: WriteState): void {
+    private flush(key: string | null, state: WriteState): void {
         const batch = this.pending.get(key);
         if (!batch) return;
         this.pending.delete(key);
