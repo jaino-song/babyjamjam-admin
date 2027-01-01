@@ -131,7 +131,7 @@ describe("SbEformsignDocumentJobRepository", () => {
                 $queryRaw: queryRaw,
                 $executeRaw: executeRaw,
                 client: { findUnique: jest.fn().mockResolvedValue({ eDocId: null }) },
-                eformsign_dispatch_intent: { findFirst: jest.fn().mockResolvedValue(null) },
+                eformsign_dispatch_intent: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
             })),
         } as unknown as PrismaService;
         repository = new SbEformsignDocumentJobRepository(prisma);
@@ -1521,13 +1521,11 @@ describe("SbEformsignDocumentJobRepository", () => {
             const [cancellable, retryable] = statement.text.split(/AS cancellable|AS retryable/);
             for (const action of [cancellable!, retryable!]) {
                 const linked = action.match(/i\.uncertain_reason IS DISTINCT FROM \$(\d+)/);
-                const historical = action.match(/u\.uncertain_reason = \$(\d+)\s+AND u\.status IN \(([^)]+)\)/);
+                const historical = action.match(/u\.action = 'create_draft' AND u\.uncertain_reason = \$(\d+)\s+AND \(u\.status NOT IN \(([^)]+)\) OR \(u\.provider_document_id IS NULL OR u\.provider_document_id ~ U&/);
                 expect(statement.values[Number(linked?.[1]) - 1]).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
                 expect(statement.values[Number(historical?.[1]) - 1]).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
                 const statuses = historical?.[2]?.match(/\d+/g)?.map(index => statement.values[Number(index) - 1]);
-                expect(statuses).toEqual(expect.arrayContaining(["prepared", "reconciled_not_delivered"]));
-                expect(statuses).not.toContain("reconciled_delivered");
-                expect(statuses).not.toContain("accepted");
+                expect(statuses).toEqual(["accepted", "reconciled_delivered"]);
             }
         });
 
@@ -1535,11 +1533,6 @@ describe("SbEformsignDocumentJobRepository", () => {
             queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
             await repository.listForBranch(branchId, new Date(0));
             const statement = queryRaw.mock.calls[2][0] as Prisma.Sql;
-            const pattern = statement.text.match(/u\.provider_document_id ~ U&'([^']+)'/)?.[1];
-            expect(pattern).toBeDefined();
-            // Decode PostgreSQL U& four-digit escapes from the actual Prisma SQL text.
-            const sqlBlank = new RegExp((pattern ?? "").replace(/\\([0-9a-f]{4})/gi,
-                (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16))), "u");
             const trimCodePoints = [
                 0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680,
                 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
@@ -1549,8 +1542,18 @@ describe("SbEformsignDocumentJobRepository", () => {
             const receipts = ["", ...trimCodePoints.map(code => String.fromCodePoint(code)), whitespace,
                 "prior-accepted-normal-id", `${whitespace}prior-accepted-normal-id${whitespace}`,
                 "\u0000", "\u0085", "\u180e", "\u200b", "\uffff"];
-            for (const receipt of receipts) {
-                expect({ receipt, blank: sqlBlank.test(receipt) }).toEqual({ receipt, blank: receipt.trim() === "" });
+            const [cancellable, retryable] = statement.text.split(/AS cancellable|AS retryable/);
+            for (const action of [cancellable!, retryable!]) {
+                const patterns = [...action.matchAll(/u\.provider_document_id ~ U&'([^']+)'/g)];
+                expect(patterns).toHaveLength(2);
+                for (const [, pattern] of patterns) {
+                    // Decode PostgreSQL U& four-digit escapes from the actual Prisma SQL text.
+                    const sqlBlank = new RegExp(pattern!.replace(/\\([0-9a-f]{4})/gi,
+                        (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16))), "u");
+                    for (const receipt of receipts) {
+                        expect({ receipt, blank: sqlBlank.test(receipt) }).toEqual({ receipt, blank: receipt.trim() === "" });
+                    }
+                }
             }
         });
 
