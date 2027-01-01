@@ -786,13 +786,19 @@ test('backend auth E2E projection rejects changes to the parallel step', () => {
 function mobileUnitOwnershipAtBase(text) {
   const job = jobText(text, 'mobile-unit');
   assert.ok(job, 'mobile-unit: expected job');
-  const currentFallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
   const historicalFallback = "        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}";
   const changes = [
+    ['Jest resolver imports', [
+      "          import { spawnSync } from 'node:child_process';",
+      "          import { appendFileSync } from 'node:fs';",
+    ], ["          import { appendFileSync } from 'node:fs';"]],
     ['Jest owner decision', [
-      "          const devPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev';",
+      '          const base = process.env.PR_BASE_REF;',
+      "          const shardedPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' &&",
+      "            (base === 'dev' || base === 'preview' || (base?.startsWith('fix/') &&",
+      "              spawnSync('git', ['check-ref-format', 'refs/heads/' + base], { stdio: 'ignore' }).status === 0));",
       "          const devPush = process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/dev';",
-      "          const owner = devPullRequest || devPush ? 'mobile-ci' : 'standalone';",
+      "          const owner = shardedPullRequest || devPush ? 'mobile-ci' : 'standalone';",
     ], [
       "          const owner = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev'",
       "            ? 'mobile-ci'",
@@ -801,15 +807,23 @@ function mobileUnitOwnershipAtBase(text) {
     ['Jest owner report', [
       '      - name: Report Mobile CI Jest ownership',
       "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
-      `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+      `        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
     ], [
       '      - name: Report Jest coverage by required Mobile CI',
       "        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}",
       `        run: echo 'The required Mobile CI runs mobile Jest for dev pull requests.' >> "$GITHUB_STEP_SUMMARY"`,
     ]],
-    ...['Setup pnpm', 'Set up pnpm cache', 'Install dependencies', 'Unit tests'].map(name => {
+    ...[
+      ['Setup pnpm',
+        '        # Run fallback even on resolver failure, which still fails this job.',
+        "        if: ${{ !cancelled() && (steps.jest-owner.outcome == 'failure' || (success() && steps.jest-owner.outputs.owner != 'mobile-ci')) }}",
+        '        id: fallback-pnpm'],
+      ['Set up pnpm cache', "        if: ${{ !cancelled() && steps.fallback-pnpm.outcome == 'success' }}", '        id: fallback-cache'],
+      ['Install dependencies', "        if: ${{ !cancelled() && steps.fallback-cache.outcome == 'success' }}", '        id: fallback-install'],
+      ['Unit tests', "        if: ${{ !cancelled() && steps.fallback-install.outcome == 'success' }}"],
+    ].map(([name, ...conditions]) => {
       const step = `      - name: ${name}`;
-      return [name, [step, currentFallback], [step, historicalFallback]];
+      return [name, [step, ...conditions], [step, historicalFallback]];
     }),
   ];
   const projected = changes.reduce((workflowJob, [label, current, historical]) => {
@@ -863,8 +877,11 @@ for (const [file, ids] of Object.entries({
   if (file === 'mobile-unit-ci.yml') {
     for (const [line, replacement, error] of [
       ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],
+      ["base === 'preview'", "base?.startsWith('preview')", /expected Jest owner decision change/],
+      ["base?.startsWith('fix/')", "base?.toLowerCase().startsWith('fix/')", /expected Jest owner decision change/],
+      ["spawnSync('git', ['check-ref-format', 'refs/heads/' + base], { stdio: 'ignore' }).status === 0", 'true', /expected Jest owner decision change/],
       ['Mobile CI owns both mobile Jest shards', 'Mobile CI passed both mobile Jest shards', /expected Jest owner report change/],
-      ["steps.jest-owner.outcome != 'success' || ", '', /expected Setup pnpm change/],
+      ["steps.jest-owner.outcome == 'failure' || ", '', /expected Setup pnpm change/],
       ['      - name: Workflow contract tests\n', '      - name: Workflow contract tests\n        if: false\n', /workflow snapshot/],
       ['run: pnpm --filter ./mobile test\n', 'run: pnpm --filter ./mobile test --shard=1/2\n', /workflow snapshot/],
     ]) {

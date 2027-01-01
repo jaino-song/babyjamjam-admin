@@ -248,7 +248,7 @@ function assertUnconditionalStep(step, description) {
     assert.doesNotMatch(step.join("\n"), /^\s*(?:-\s+)?if:/m, description);
 }
 
-test("standalone mobile Jest delegates only exact dev pull requests and branch pushes", async (t) => {
+test("standalone mobile Jest delegates dev, preview and fix PRs and exact dev pushes", async (t) => {
     const fileName = "mobile-unit-ci.yml";
     const steps = stepBlocks(mobileUnitJob(await readWorkflow(fileName)), "mobile-unit", fileName);
     const route = steps.find((step) => step.includes("        id: jest-owner"));
@@ -277,17 +277,29 @@ test("standalone mobile Jest delegates only exact dev pull requests and branch p
     for (const [label, event, base, head, ref, owner] of [
         ["dev PR", "pull_request", "dev", "feature/mobile", "refs/pull/42/merge", "mobile-ci"],
         ["main PR from a dev head", "pull_request", "main", "dev", "refs/pull/42/merge", "standalone"],
-        ["preview PR", "pull_request", "preview", "feature/mobile", "refs/pull/42/merge", "standalone"],
+        ["preview PR", "pull_request", "preview", "feature/mobile", "refs/pull/42/merge", "mobile-ci"],
         ["feature PR", "pull_request", "feature/mobile", "dev", "refs/pull/42/merge", "standalone"],
-        ["fix PR", "pull_request", "fix/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["fix PR", "pull_request", "fix/mobile", "dev", "refs/pull/42/merge", "mobile-ci"],
+        ["nested fix PR", "pull_request", "fix/mobile/jest", "dev", "refs/pull/42/merge", "mobile-ci"],
         ["CI PR", "pull_request", "ci/mobile", "dev", "refs/pull/42/merge", "standalone"],
         ["case-variant base", "pull_request", "Dev", "dev", "refs/pull/42/merge", "standalone"],
+        ["case-variant preview base", "pull_request", "Preview", "dev", "refs/pull/42/merge", "standalone"],
+        ["case-variant fix prefix", "pull_request", "Fix/mobile", "dev", "refs/pull/42/merge", "standalone"],
         ["prefixed dev base", "pull_request", devRef, "dev", "refs/pull/42/merge", "standalone"],
+        ["prefixed preview base", "pull_request", "refs/heads/preview", "dev", "refs/pull/42/merge", "standalone"],
+        ["prefixed fix base", "pull_request", "refs/heads/fix/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["preview lookalike", "pull_request", "preview/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["fix lookalike", "pull_request", "fixes/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["bare fix", "pull_request", "fix", "dev", "refs/pull/42/merge", "standalone"],
+        ["empty fix suffix", "pull_request", "fix/", "dev", "refs/pull/42/merge", "standalone"],
+        ["empty fix path segment", "pull_request", "fix//mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["invalid fix ref", "pull_request", "fix/mobile.lock", "dev", "refs/pull/42/merge", "standalone"],
         ["empty base", "pull_request", "", "dev", devRef, "standalone"],
         ["missing base", "pull_request", undefined, "dev", devRef, "standalone"],
         ["dev push", "push", undefined, "", devRef, "mobile-ci"],
         ["main push", "push", "dev", "dev", "refs/heads/main", "standalone"],
-        ["preview push", "push", "dev", "dev", "refs/heads/preview", "standalone"],
+        ["preview push", "push", "preview", "dev", "refs/heads/preview", "standalone"],
+        ["fix push", "push", "fix/mobile", "dev", "refs/heads/fix/mobile", "standalone"],
         ["case-variant branch", "push", "dev", "dev", "refs/heads/Dev", "standalone"],
         ["case-variant ref prefix", "push", "dev", "dev", "refs/Heads/dev", "standalone"],
         ["branch under dev", "push", "dev", "dev", "refs/heads/dev/mobile", "standalone"],
@@ -306,7 +318,7 @@ test("standalone mobile Jest delegates only exact dev pull requests and branch p
     ]) {
         const output = resolve(directory, "output");
         await writeFile(output, "");
-        const env = { GITHUB_OUTPUT: output, GITHUB_HEAD_REF: head };
+        const env = { PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_HEAD_REF: head };
         if (event !== undefined) env.GITHUB_EVENT_NAME = event;
         if (base !== undefined) env.PR_BASE_REF = base;
         if (ref !== undefined) env.GITHUB_REF = ref;
@@ -359,13 +371,18 @@ function assertMobileUnitFallback(workflow) {
     const cachedNode = steps.find((step) => step.includes("          cache: 'pnpm'"));
     const install = steps.find((step) => stepName(step) === "Install dependencies");
     const jest = steps.find((step) => stepName(step) === "Unit tests");
-    // With GitHub's implicit success check, missing ownership runs each fallback and a failed resolver fails the job.
-    const fallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
     const route = steps.find((step) => step.includes("        id: jest-owner"));
     let previousIndex = steps.indexOf(route);
     assert.notEqual(previousIndex, -1, "ownership resolver must exist");
-    for (const [name, step] of [["pnpm", pnpm], ["cache", cachedNode], ["install", install], ["Jest", jest]]) {
-        assert.ok(step?.includes(fallback), name + " must run unless Mobile CI owns Jest");
+    const prerequisites = [
+        ["pnpm", pnpm, "(steps.jest-owner.outcome == 'failure' || (success() && steps.jest-owner.outputs.owner != 'mobile-ci'))", "fallback-pnpm"],
+        ["cache", cachedNode, "steps.fallback-pnpm.outcome == 'success'", "fallback-cache"],
+        ["install", install, "steps.fallback-cache.outcome == 'success'", "fallback-install"],
+        ["Jest", jest, "steps.fallback-install.outcome == 'success'"],
+    ];
+    for (const [name, step, prerequisite, id] of prerequisites) {
+        assert.ok(step?.includes(`        if: \${{ !cancelled() && ${prerequisite} }}`), name + " must preserve standalone fallback routing");
+        if (id) assert.ok(step.includes(`        id: ${id}`), name + " must provide its outcome to the next step");
         assert.ok(steps.indexOf(step) > previousIndex, name + " must run in order after ownership resolution");
         previousIndex = steps.indexOf(step);
     }
@@ -381,7 +398,7 @@ function assertMobileUnitFallback(workflow) {
     assert.deepEqual(report?.filter(Boolean), [
         "      - name: Report Mobile CI Jest ownership",
         "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
-        `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+        `        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
     ], "report ownership only after successful delegation");
 }
 
@@ -397,7 +414,9 @@ test("standalone mobile contract rejects weakening ownership and fallback checks
     for (const [label, mutated, failure] of [
         ["ignore resolver failure", workflow.replace("        id: jest-owner", "        id: jest-owner\n        continue-on-error: true"), /only the first checkout may continue on error/],
         ["drop resolver", workflow.replace(route, ""), /ownership resolver must exist/],
-        ["skip fallback with missing output", workflow.replace("owner != 'mobile-ci'", "owner == 'standalone'"), /pnpm must run unless Mobile CI owns Jest/],
+        ["skip fallback with missing output", workflow.replace("owner != 'mobile-ci'", "owner == 'standalone'"), /pnpm must preserve standalone fallback routing/],
+        ["skip fallback on resolver failure", workflow.replace("steps.jest-owner.outcome == 'failure' || ", ""), /pnpm must preserve standalone fallback routing/],
+        ["run Jest after failed install", workflow.replace("steps.fallback-install.outcome == 'success'", "true"), /Jest must preserve standalone fallback routing/],
         ["report ownership with a failed resolver", workflow.replace("steps.jest-owner.outcome == 'success' && ", ""), /report ownership only after successful delegation/],
     ]) {
         await t.test(label, () => {
@@ -407,14 +426,9 @@ test("standalone mobile contract rejects weakening ownership and fallback checks
     }
 });
 
-test("Mobile CI runs two parallel lanes with both Jest shards for selected dev PRs and pushes", async () => {
+test("Mobile CI runs two parallel lanes with both Jest shards when selected", async () => {
     const fileName = "mobile-ci.yml";
     const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
-    const prTrigger = triggerBlock(workflow, "pull_request", fileName);
-    const branches = prTrigger.match(/^    branches: \[([^\n]+)\]$/m);
-    assert.ok(branches?.[1].split(",").map((branch) => branch.trim()).includes("dev"));
-    assert.doesNotMatch(prTrigger, /^    (?:paths(?:-ignore)?|branches-ignore|types):/m);
-
     const impact = jobBlock(workflow, "impact", fileName).join("\n");
     assert.match(impact, /^    uses: \.\/\.github\/workflows\/ci-impact\.yml$/m);
     assert.match(impact, /^      component: mobile$/m);
@@ -493,6 +507,52 @@ test("Mobile CI runs two parallel lanes with both Jest shards for selected dev P
     assert.ok(verify.includes("          CHECKS_RESULT: ${{ needs.checks.result }}"));
 });
 
+function mobilePrBranches(workflow, fileName) {
+    const [, branches, ...filters] = triggerBlock(workflow, "pull_request", fileName)
+        .split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+    const branchList = branches?.match(/^    branches: \[([^\n]+)\]$/);
+    assert.ok(branchList, `${fileName} must define a PR branch list`);
+    if (fileName === "mobile-ci.yml") {
+        assert.deepEqual(filters, [], "Mobile CI must listen on every PR event and path for its branches");
+    }
+    return branchList[1].split(",").map((pattern) => {
+        const branch = pattern.trim().replace(/^(["'])(.*)\1$/, "$2");
+        assert.match(branch, /^[\w/-]+(?:\/\*\*)?$/, `${fileName} must use positive PR branch filters`);
+        return branch;
+    });
+}
+
+function assertMobilePrCoverage(unitWorkflow, ownerWorkflow) {
+    for (const [fileName, workflow] of [["mobile-unit-ci.yml", unitWorkflow], ["mobile-ci.yml", ownerWorkflow]]) {
+        const branches = mobilePrBranches(workflow, fileName);
+        for (const branch of ["dev", "preview", "fix/**"]) {
+            assert.ok(branches.includes(branch), `${fileName} must listen on the delegated PR base ${branch}`);
+        }
+    }
+}
+
+test("Mobile CI and Mobile Unit CI listen on every delegated PR base", async (t) => {
+    const [unitWorkflow, ownerWorkflow] = await Promise.all([readWorkflow("mobile-unit-ci.yml"), readWorkflow("mobile-ci.yml")]);
+    assertMobilePrCoverage(unitWorkflow, ownerWorkflow);
+
+    const trigger = "  pull_request:\n    branches: [ main, dev, preview, \"feature/**\", \"fix/**\" ]";
+    for (const [label, replacement, failure] of [
+        ["drop dev", trigger.replace("dev, ", ""), /delegated PR base dev/],
+        ["drop preview", trigger.replace("preview, ", ""), /delegated PR base preview/],
+        ["limit fix to one level", trigger.replace("fix/**", "fix/*"), /positive PR branch filters/],
+        ["change fix case", trigger.replace("fix/**", "Fix/**"), /delegated PR base fix/],
+        ["exclude some fix bases", trigger.replace('"fix/**"', '"fix/**", "!fix/private/**"'), /positive PR branch filters/],
+        ["filter paths", trigger + "\n    paths: [ 'mobile/src/**' ]", /listen on every PR event and path/],
+        ["filter activities", trigger + "\n    types: [ opened ]", /listen on every PR event and path/],
+    ]) {
+        await t.test(label, () => {
+            const mutated = ownerWorkflow.replace(trigger, replacement);
+            assert.notEqual(mutated, ownerWorkflow);
+            assert.throws(() => assertMobilePrCoverage(unitWorkflow, mutated), failure);
+        });
+    }
+});
+
 test("mobile impact selects every standalone unit trigger path family", async () => {
     const fileName = "mobile-unit-ci.yml";
     const workflow = await readWorkflow(fileName);
@@ -500,7 +560,7 @@ test("mobile impact selects every standalone unit trigger path family", async ()
         ["mobile/src/**", ["mobile/src/app/page.tsx", "mobile/src/AGENTS.md", "mobile/src/README.md"]],
         ["mobile/tests/**", ["mobile/tests/example.spec.ts", "mobile/tests/README.md"]],
         ["mobile/scripts/**", ["mobile/scripts/check.mjs", "mobile/scripts/README.md"]],
-        ["mobile/*.config.*", ["mobile/jest.config.js"]],
+        ["mobile/*.config.*", ["mobile/jest.config.js", "mobile/next.config.mjs"]],
         ["mobile/*config*", ["mobile/tsconfig.json", "mobile/.editorconfig"]],
         ["mobile/*.json", ["mobile/app.json"]],
         ["mobile/package.json", ["mobile/package.json"]],
@@ -523,6 +583,7 @@ test("mobile impact selects every standalone unit trigger path family", async ()
             assert.equal(classifyPaths([path]).selected.mobile, true, path);
         }
     }
+    assert.equal(classifyPaths(["docs/guide.md", "mobile/docs/guide.md"]).selected.mobile, false);
 });
 
 function mobilePushPaths(workflow, fileName) {
