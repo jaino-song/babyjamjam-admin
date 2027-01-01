@@ -8,6 +8,8 @@ import {
   type DocumentJobsStatMode,
 } from "@/components/app/contracts/DocumentJobsStatMini";
 import { useDragScroll } from "@/hooks/use-drag-scroll";
+import { useScrollEdges } from "@/hooks/use-scroll-edges";
+import { cn } from "@/lib/utils";
 import { StatMini, type StatMiniDensity } from "./StatMini";
 
 export interface StatsBarItem {
@@ -34,6 +36,38 @@ interface StatsBarProps {
   overflow?: "wrap" | "scroll";
 }
 
+const EDGE_BLUR =
+  "pointer-events-none absolute inset-y-0 w-[calc(56px*var(--glint-ui-scale,1))] backdrop-blur-[3px] transition-opacity duration-200 motion-reduce:transition-none";
+
+/** One sideways-sliding line of cards. An end that hides more cards is blurred and faded. */
+function StatsBarScrollRow({ name, children }: { name: string; children: React.ReactNode }) {
+  const { ref, onPointerDown } = useDragScroll<HTMLDivElement>();
+  const edges = useScrollEdges(ref);
+
+  return (
+    // The row's padding, cancelled by this margin, leaves room for the card shadows that a scroll box would cut off.
+    <div className="relative -mx-[calc(16px*var(--glint-ui-scale,1))] -my-[calc(24px*var(--glint-ui-scale,1))]">
+      <div
+        ref={ref}
+        onPointerDown={onPointerDown}
+        data-component={`${name}_stats_scroll`}
+        data-slot="stats-bar-scroll"
+        data-more-start={edges.start}
+        data-more-end={edges.end}
+        className={cn(
+          "flex gap-[calc(16px*var(--glint-ui-scale,1))] overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-px-[calc(56px*var(--glint-ui-scale,1))] px-[calc(16px*var(--glint-ui-scale,1))] py-[calc(24px*var(--glint-ui-scale,1))] scrollbar-hide [&>*]:shrink-0",
+          edges.start && "mask-l-from-[calc(100%-56px*var(--glint-ui-scale,1))]",
+          edges.end && "mask-r-from-[calc(100%-56px*var(--glint-ui-scale,1))]",
+        )}
+      >
+        {children}
+      </div>
+      <div aria-hidden="true" className={cn(EDGE_BLUR, "left-0 mask-r-from-0%", edges.start ? "opacity-100" : "opacity-0")} />
+      <div aria-hidden="true" className={cn(EDGE_BLUR, "right-0 mask-l-from-0%", edges.end ? "opacity-100" : "opacity-0")} />
+    </div>
+  );
+}
+
 export function StatsBar({
   items,
   isLoading = false,
@@ -43,7 +77,6 @@ export function StatsBar({
   trailing,
   overflow = "wrap",
 }: StatsBarProps) {
-  const dragScroll = useDragScroll<HTMLDivElement>();
   const documentJobsVisible = useDocumentJobsStatVisible(showDocumentJobs);
 
   // No items and no jobs card would leave an empty flex row (and its gap) on the page.
@@ -75,15 +108,7 @@ export function StatsBar({
   if (isScroll) {
     return (
       <div data-component={`${name}_stats`} data-slot="stats-bar" data-source-component="StatsBar" className="flex min-w-0 shrink-0 flex-col gap-[calc(16px*var(--glint-ui-scale,1))]">
-        {/* The padding, cancelled by the margin, leaves room for the card shadows that a scroll box would cut off. */}
-        <div
-          {...dragScroll}
-          data-component={`${name}_stats_scroll`}
-          data-slot="stats-bar-scroll"
-          className="-mx-[calc(16px*var(--glint-ui-scale,1))] -my-[calc(24px*var(--glint-ui-scale,1))] flex gap-[calc(16px*var(--glint-ui-scale,1))] overflow-x-auto overflow-y-hidden overscroll-x-contain px-[calc(16px*var(--glint-ui-scale,1))] py-[calc(24px*var(--glint-ui-scale,1))] scrollbar-hide [&>*]:shrink-0"
-        >
-          {cards}
-        </div>
+        <StatsBarScrollRow name={name}>{cards}</StatsBarScrollRow>
         {showDocumentJobs ? <DocumentJobsSummaryAlert mode={showDocumentJobs} name={name} /> : null}
       </div>
     );

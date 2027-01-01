@@ -354,6 +354,22 @@ describe("StatsBar overflow=\"scroll\"", () => {
     expect(row.scrollLeft).toBe(120);
   });
 
+  it("marks only the ends that still hide cards", () => {
+    const { row } = renderRow();
+    const scrollTo = (left: number) => {
+      row.scrollLeft = left;
+      fireEvent.scroll(row);
+      return [row.dataset.moreStart, row.dataset.moreEnd];
+    };
+
+    expect(scrollTo(0)).toEqual(["false", "true"]);
+    expect(scrollTo(200)).toEqual(["true", "true"]);
+    expect(scrollTo(500)).toEqual(["true", "false"]);
+
+    Object.defineProperty(row, "scrollWidth", { configurable: true, value: 400 });
+    expect(scrollTo(0)).toEqual(["false", "false"]);
+  });
+
   it("keeps a plain click on a card", () => {
     const { row, onClick, button } = renderRow();
 
