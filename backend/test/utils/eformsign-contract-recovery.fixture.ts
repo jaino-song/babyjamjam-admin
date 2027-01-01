@@ -36,7 +36,10 @@ export function runtimeFixture() {
     const emptyJob = structuredClone(state.jobs[0]);
     const normalize = (value: any) => value === Prisma.DbNull || value === Prisma.JsonNull ? null : value;
     const change = (row: any, values: any) => { for (const [key, value] of Object.entries(values)) row[key] = value && typeof value === "object" && "increment" in value ? row[key] + value.increment : normalize(value); };
-    const rows = (table: string, where: any = {}) => state[table].filter((row: any) => where.branchId_clientId ? row.branchId === where.branchId_clientId.branchId && row.clientId === where.branchId_clientId.clientId : matchesWhere(row, where));
+    const rows = (table: string, where: any = {}) => {
+        if (table === "intents" && where.providerReceipt?.equals === Prisma.AnyNull) where = { ...where, providerReceipt: null };
+        return state[table].filter((row: any) => where.branchId_clientId ? row.branchId === where.branchId_clientId.branchId && row.clientId === where.branchId_clientId.clientId : matchesWhere(row, where));
+    };
     const model = (table: string) => ({
         findUnique: jest.fn(async ({ where }) => structuredClone(rows(table, where)[0] ?? null)),
         findFirst: jest.fn(async ({ where = {} }) => structuredClone(rows(table, where).sort((a: any, b: any) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null)),

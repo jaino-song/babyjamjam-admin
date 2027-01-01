@@ -16,6 +16,15 @@ describeReal("contract end date sync queue (real PostgreSQL)", () => {
     let clientId: number;
     const documentId = `throwaway-end-date-sync-${Date.now()}`;
 
+    const newerId = `${documentId}-newer`;
+    const createContract = (id: string, createdDate: Date, data: { statusType?: string; stepType?: string; voidedAt?: Date } = {}) =>
+        prisma.eformsign_doc.create({ data: {
+            branchId, clientId, documentId: id, documentKind: "contract", statusType: "070", stepType: "06",
+            statusDetail: "", stepIndex: "3",
+            stepName: "제공기관 확인", stepRecipientType: "", stepRecipientName: "", stepRecipientSms: "",
+            createdDate, updatedDate: createdDate, expiredDate: new Date("9999-12-31T00:00:00Z"), ...data,
+        } });
+
     beforeAll(async () => {
         const url = process.env["DATABASE_URL"];
         if (!url || url !== process.env["DIRECT_URL"] || !THROWAWAY_URL.test(url)) {
@@ -27,12 +36,7 @@ describeReal("contract end date sync queue (real PostgreSQL)", () => {
         clientId = (await prisma.client.create({
             data: { branchId, name: "테스트", voucherClient: true, startDate: day("2026-12-01"), endDate: day("2026-12-28") },
         })).id;
-        await prisma.eformsign_doc.create({ data: {
-            branchId, clientId, documentId, documentKind: "contract", statusType: "070", stepType: "06",
-            statusDetail: "", stepIndex: "3",
-            stepName: "제공기관 확인", stepRecipientType: "", stepRecipientName: "", stepRecipientSms: "",
-            createdDate: new Date(), updatedDate: new Date(), expiredDate: new Date("9999-12-31T00:00:00Z"),
-        } });
+        await createContract(documentId, new Date("2026-12-01T00:00:00Z"));
         await prisma.client.update({ where: { id: clientId }, data: { eDocId: documentId } });
     });
 
@@ -51,6 +55,7 @@ describeReal("contract end date sync queue (real PostgreSQL)", () => {
 
     beforeEach(async () => {
         await prisma.eformsign_document_job.deleteMany({ where: { branchId } });
+        await prisma.eformsign_doc.deleteMany({ where: { documentId: newerId } });
         await prisma.eformsign_doc.updateMany({ where: { documentId }, data: { statusType: "070", stepType: "06", voidedAt: null } });
         await prisma.client.update({ where: { id: clientId }, data: { endDate: day("2026-12-28") } });
     });
@@ -127,6 +132,21 @@ describeReal("contract end date sync queue (real PostgreSQL)", () => {
         }],
     ])("queues nothing when %s", async (_name, change) => {
         await change();
+        expect(await jobs()).toEqual([]);
+    });
+
+    it("queues the newest contract while the client still points at an older one", async () => {
+        await createContract(newerId, new Date("2026-12-10T00:00:00Z"));
+        await moveEndDate("2026-12-28", "2026-12-26");
+        expect((await jobs()).map((job) => job.documentId)).toEqual([newerId]);
+    });
+
+    it.each([
+        ["was voided", { voidedAt: new Date() }],
+        ["is not signed yet", { statusType: "060", stepType: "05" }],
+    ])("leaves the older contract alone when the newest %s", async (_name, data) => {
+        await createContract(newerId, new Date("2026-12-10T00:00:00Z"), data);
+        await moveEndDate("2026-12-28", "2026-12-26");
         expect(await jobs()).toEqual([]);
     });
 

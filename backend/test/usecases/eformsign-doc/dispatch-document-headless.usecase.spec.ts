@@ -62,6 +62,57 @@ function legacyUsecase(...args: ConstructorParameters<typeof DispatchDocumentHea
 }
 
 describe("DispatchDocumentHeadlessUsecase", () => {
+    it.each(["idle", "stale CAS", "possible submit", "callback"] as const)(
+        "keeps worker creation fail-closed unless the idle outcome is persisted (%s)", async scenario => {
+            const worker = { jobId: "job", leaseToken: "lease", contractGeneration: "generation" };
+            const intent = { id: "intent", attemptCount: 1, branchId: "branch-1" };
+            const release = jest.fn().mockResolvedValue(undefined);
+            if (scenario === "stale CAS") release.mockRejectedValue(new Error("RECOVERY_STALE"));
+            const boundary = {
+                claim: jest.fn().mockResolvedValue({ intent, disposition: "claimed" }),
+                releaseIdleContractCreation: release,
+                markUncertain: jest.fn().mockResolvedValue(null),
+                releaseBeforeSend: jest.fn(),
+            };
+            const dispatchCreation = jest.fn(async ({ onProgress }) => {
+                await onProgress("client-started");
+                if (scenario === "possible submit") await onProgress("creating");
+                return { ok: false, durationMs: 10, reason: "headless creation dispatch failed (timeout)",
+                    ...(scenario === "idle" || scenario === "stale CAS" ? { noSendProof: "contract_gate_idle_before_click" } : {}) };
+            });
+            const usecase = legacyUsecase(
+                { generateDispatchOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
+                { dispatchCreation } as never,
+                { findByArea: jest.fn() } as never,
+                createCredentialBoundary() as never,
+                { execute: jest.fn() } as never,
+                { execute: jest.fn() } as never,
+                { emit: jest.fn() } as never,
+                { findById: jest.fn() } as never,
+                { assertLiveAssignedProvider: jest.fn().mockResolvedValue({ scheduleId: 1 }) } as never,
+                { findByClientId: jest.fn().mockResolvedValue([]) } as never,
+                { execute: jest.fn() } as never,
+                createWorkflowClient() as never,
+                undefined,
+                boundary as never,
+            );
+            const result = await usecase.execute("branch-1", { clientId: 7, contractData: {
+                customerContact: CUSTOMER_PHONE, caretaker1Contact: "010-1111-2222",
+            } as never }, { branchId: "branch-1", source: "worker" }, worker);
+            expect(dispatchCreation).toHaveBeenCalledTimes(1);
+            expect(boundary.releaseBeforeSend).not.toHaveBeenCalled();
+            if (scenario === "idle" || scenario === "stale CAS") expect(release).toHaveBeenCalledWith(worker, intent);
+            else expect(release).not.toHaveBeenCalled();
+            if (scenario === "idle") {
+                expect(result).toMatchObject({ ok: false, idleCreationReleased: true });
+                expect(boundary.markUncertain).not.toHaveBeenCalled();
+            } else {
+                expect(result).not.toHaveProperty("idleCreationReleased");
+                expect(boundary.markUncertain).toHaveBeenCalledWith(intent, "contract_creation_unverified", ...(scenario === "stale CAS" ? [] : [undefined]));
+            }
+        },
+    );
+
     it("rejects a malformed customer contact before assignment or headless provider work", async () => {
         const assignmentGuard = { assertLiveAssignedProvider: jest.fn() };
         const headless = { dispatchCreation: jest.fn() };

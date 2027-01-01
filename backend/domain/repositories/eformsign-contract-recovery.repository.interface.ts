@@ -4,6 +4,9 @@ import type { PrepareEformsignDispatchIntentInput } from "./eformsign-dispatch-i
 
 export const EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY = "EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY";
 export const EFORMSIGN_CONTRACT_DRAFT_DISPATCH = "EFORMSIGN_CONTRACT_DRAFT_DISPATCH";
+export const CONTRACT_GATE_IDLE_BEFORE_CLICK = "contract_gate_idle_before_click";
+export const DOCUMENT_JOB_STALE_LEASE_MS = 5 * 60_000;
+
 export interface ContractWorkerContext { jobId: string; leaseToken: string; contractGeneration: string }
 export interface ContractRecoveryClaim { jobId: string; branchId: string; userId: string; claimEpoch: bigint }
 export interface ContractRecoveryState {
@@ -37,6 +40,7 @@ export interface IEformsignContractRecoveryRepository {
     claimProvider(input: PrepareEformsignDispatchIntentInput): Promise<{ intent: EformsignDispatchIntentEntity; disposition: "claimed" | "already_accepted" | "uncertain" }>;
     readWorker(worker: ContractWorkerContext): Promise<ContractRecoveryState>;
     completeAutomatic(worker: ContractWorkerContext, evidence: ContractDocumentEvidence): Promise<void>;
+    releaseIdleCreation(worker: ContractWorkerContext, intent: EformsignDispatchIntentEntity): Promise<void>;
     markAutomaticUncertain(worker: ContractWorkerContext): Promise<void>;
     recoverBeforeCreation(worker: ContractWorkerContext, nextAttemptAt: Date | null, errorCode: string): Promise<"retry" | "failed" | null>;
     open(jobId: string, branchId: string, userId: string): Promise<ContractRecoveryState>;

@@ -10,14 +10,16 @@ import { normalizePhone } from "application/utils/normalize-phone";
 import { encodeEformsignStepRecipientTypes } from "domain/value-objects/eformsign-step-recipient-types";
 import { buildEformsignDispatchBusinessKey } from "application/services/eformsign-dispatch-boundary.service";
 import { EformsignDispatchIntentEntity, type EformsignDispatchAction, type EformsignDispatchIntentStatus } from "domain/entities/eformsign-dispatch-intent.entity";
-import { ContractRecoveryError, type ContractWorkerContext, type ContractRecoveryClaim, type ContractRecoveryState,
+import { CONTRACT_GATE_IDLE_BEFORE_CLICK, DOCUMENT_JOB_STALE_LEASE_MS, ContractRecoveryError, type ContractWorkerContext, type ContractRecoveryClaim, type ContractRecoveryState,
     type ContractDocumentEvidence, type IEformsignContractRecoveryRepository } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import type { PrepareEformsignDispatchIntentInput } from "domain/repositories/eformsign-dispatch-intent.repository.interface";
 import { lockAuthorityScope, compareAndSetAuthority, type AuthorityState, type AuthorityPatch } from "../utils/eformsign-contract-authority";
 
-import { assertLinkedIntent, intentIdentityWhere, linkedIntents, normalizeVerifiedAuthority } from "../utils/eformsign-contract-authority-release";
+import { assertLinkedIntent, intentIdentityWhere, linkedIntents, normalizeVerifiedAuthority, provenNoEffect } from "../utils/eformsign-contract-authority-release";
 import { saveContractCopaymentDate } from "../utils/save-contract-copayment-date";
 import { appendDocumentJobFailureEvent } from "../utils/document-job-failure-event";
+import { CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE } from "domain/value-objects/eformsign-job-error-code";
+import { parseManualClaim } from "domain/entities/eformsign-document-job.entity";
 import { failureEventEligibleSql } from "./sb.eformsign-document-job.repository";
 
 type Job = Prisma.eformsign_document_jobGetPayload<Record<string, never>>;
@@ -146,7 +148,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             claimEpoch: a.claimEpoch, claimUserId: a.claimUserId, claimExpiresAt: a.claimExpiresAt,
             creationIntent: await read(a.creationIntentId), draftIntent: await read(a.draftIntentId) };
     }
-    private async startIntent(tx: Prisma.TransactionClient, input: PrepareEformsignDispatchIntentInput, copaymentReceivedDate?: Date) {
+    private async startIntent(tx: Prisma.TransactionClient, input: PrepareEformsignDispatchIntentInput, copaymentReceivedDate?: Date, workerCreation = false) {
         const existing = await tx.eformsign_dispatch_intent.findUnique({ where: { businessKey: input.businessKey } });
         let row = existing ?? await tx.eformsign_dispatch_intent.create({ data: { ...input, status: "prepared" } });
         // A finalize intent released before any send (`prepared`) is a refused
@@ -169,17 +171,22 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             row = { ...row, providerDocumentId: input.providerDocumentId };
         }
         if (["accepted", "reconciled_delivered"].includes(row.status)) return { intent: intentEntity(row), disposition: "already_accepted" as const };
-        if (["started", "uncertain"].includes(row.status)) return { intent: intentEntity(row), disposition: "uncertain" as const };
+        if (["started", "uncertain"].includes(row.status)
+            || (workerCreation && row.status === "prepared" && !provenNoEffect(row, true))) {
+            return { intent: intentEntity(row), disposition: "uncertain" as const };
+        }
+        // The idle proof applies only to the previous attempt.
+        const clearIdleProof = row.reconciliationReason === CONTRACT_GATE_IDLE_BEFORE_CLICK ? { reconciliationReason: null } : {};
         const updated = await tx.eformsign_dispatch_intent.updateMany({
             where: { id: row.id, status: row.status, attemptCount: row.attemptCount, ...(takesNewFingerprint ? { fingerprint: row.fingerprint } : {}) },
             data: { status: "started", attemptCount: { increment: 1 }, startedAt: new Date(), uncertainAt: null, uncertainReason: null,
-                ...(takesNewFingerprint ? { fingerprint: input.fingerprint } : {}) } });
+                ...clearIdleProof, ...(takesNewFingerprint ? { fingerprint: input.fingerprint } : {}) } });
         if (updated.count !== 1) fail();
         if (takesNewFingerprint) row = { ...row, fingerprint: input.fingerprint };
         if (!existing && copaymentReceivedDate && input.clientId != null) {
             await saveContractCopaymentDate(tx, input.branchId, input.clientId, copaymentReceivedDate);
         }
-        return { intent: intentEntity({ ...row, status: "started", attemptCount: row.attemptCount + 1, startedAt: new Date() }), disposition: "claimed" as const };
+        return { intent: intentEntity({ ...row, ...clearIdleProof, status: "started", attemptCount: row.attemptCount + 1, startedAt: new Date() }), disposition: "claimed" as const };
     }
     async claimCreation(input: PrepareEformsignDispatchIntentInput, worker: ContractWorkerContext, effect: { contractData: unknown; force?: boolean; workflow?: unknown }) {
         return this.prisma.$transaction(async tx => {
@@ -197,7 +204,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             const identity = { branchId: input.branchId, clientId: state.job.clientId, localDocumentId: local?.id ?? null, assignmentId: schedule.id, templateId: templateId ?? null, action: "create" as const, generation, fingerprint };
             if (input.businessKey !== buildEformsignDispatchBusinessKey(identity) || input.fingerprint !== fingerprint || input.generation !== generation
                 || input.clientId !== identity.clientId || (input.templateId ?? null) !== identity.templateId || (input.localDocumentId ?? null) !== identity.localDocumentId || input.assignmentId !== schedule.id) fail();
-            const result = await this.startIntent(tx, input);
+            const result = await this.startIntent(tx, input, undefined, true);
             if (state.authority.creationIntentId && state.authority.creationIntentId !== result.intent.id) fail();
             const effectiveTemplateId = this.options.resolveEffectiveTemplateId(templateId);
             const savedIdentity = { ...identity, effectiveTemplateId, ...this.configuration(data, effectiveTemplateId, effect.workflow) };
@@ -247,6 +254,42 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             data: { status: "uncertain", uncertainAt: new Date(), uncertainReason: reason } });
         if (result.count !== 1) fail();
         return true;
+    }
+    async releaseIdleCreation(worker: ContractWorkerContext, attempt: EformsignDispatchIntentEntity): Promise<void> {
+        await this.prisma.$transaction(async tx => {
+            const state = await this.load(tx, worker.jobId, attempt.branchId);
+            this.worker(state, worker);
+            const { authority, job } = state;
+            const now = new Date();
+            if (job.status !== "processing" || job.documentId !== null || authority.phase !== "creation_pending"
+                || authority.creationIntentId !== attempt.id || authority.providerDocumentId !== null
+                || authority.draftIntentId || authority.humanIntentId || authority.claimUserId
+                || parseManualClaim(job.progressStep)
+                || [job.progressStep, job.progressDetail].some(step => step === "creating" || step === "sent")
+                || (job.heartbeatAt ?? job.updatedAt).getTime() < now.getTime() - DOCUMENT_JOB_STALE_LEASE_MS
+                || !record(record(job.payload)?.["contractDispatch"]) || !record(record(job.payload)?.["contractData"])) fail();
+
+            const intent = await tx.eformsign_dispatch_intent.findUnique({ where: { id: attempt.id } });
+            if (!intent || intent.status !== "started" || intent.attemptCount !== attempt.attemptCount
+                || intent.attemptCount < 1 || !intent.startedAt || intent.providerDocumentId !== null
+                || intent.providerAcceptedAt !== null || intent.providerReceipt !== null) fail();
+            assertLinkedIntent(authority, job, intent, "create");
+            const released = await tx.eformsign_dispatch_intent.updateMany({
+                where: { ...intentIdentityWhere(intent), startedAt: intent.startedAt, providerAcceptedAt: null,
+                    providerReceipt: { equals: Prisma.AnyNull } },
+                data: { status: "prepared", startedAt: null, reconciliationReason: CONTRACT_GATE_IDLE_BEFORE_CLICK },
+            });
+            if (released.count !== 1) fail();
+            await this.change(tx, state, { phase: "creation_uncertain" });
+            const failed = await tx.eformsign_document_job.updateMany({
+                where: { id: job.id, branchId: job.branchId, clientId: job.clientId, contractGeneration: worker.contractGeneration,
+                    payloadFingerprint: authority.fingerprint, status: "processing", leaseToken: worker.leaseToken, documentId: null },
+                data: { status: "failed", completedAt: now, leaseToken: null, heartbeatAt: null, activeKey: null,
+                    lastErrorCode: CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE },
+            });
+            if (failed.count !== 1) fail();
+            await appendDocumentJobFailureEvent(tx, { id: job.id, branchId: job.branchId }, failureEventEligibleSql("failed", false));
+        });
     }
     async markAutomaticUncertain(worker: ContractWorkerContext) { await this.prisma.$transaction(async tx => {
         const state = await this.load(tx, worker.jobId); this.worker(state, worker);
