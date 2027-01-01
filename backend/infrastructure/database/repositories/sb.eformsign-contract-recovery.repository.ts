@@ -143,8 +143,10 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         let verificationOnly: ContractRecoveryState["verificationOnly"];
         if (!settled && expired) {
             const refs = await linkedIntents(tx, a, state.job);
-            // An unverified embedded delivery still needs the original, retained customer data.
-            if (embeddedDraft(state) || refs.some(row => row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED)) {
+            // After contact retention, only operator reconciliation can supply the embedded document ID.
+            const exposedDraft = refs.find(row => row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED);
+            if (exposedDraft && (!exposedDraft.providerDocumentId || exposedDraft.status !== "reconciled_delivered"
+                || exposedDraft.reconciledOutcome !== "delivered" || !exposedDraft.reconciledAt || !exposedDraft.reconciledByUserId)) {
                 throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
             }
             const candidates = [...new Set([a.providerDocumentId, ...refs.map(row => row.providerDocumentId)].filter((id): id is string => !!id))];
@@ -635,8 +637,11 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         await this.prisma.$transaction(async tx => {
             const state = await this.load(tx, claim.jobId, claim.branchId, evidence.documentId); this.claimed(state, claim);
             if (state.authority.phase !== "closed") {
-                if (embeddedIntentId !== undefined) await this.recordEmbeddedCandidate(tx, state, embeddedIntentId, evidence);
-                else if (embeddedDraft(state)) fail();
+                const payloadRetained = !!state.job.payload && Date.now() <= payloadExpiryTime(state.job);
+                if (embeddedIntentId !== undefined) {
+                    if (!payloadRetained) throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
+                    await this.recordEmbeddedCandidate(tx, state, embeddedIntentId, evidence);
+                } else if (payloadRetained && embeddedDraft(state)) fail();
             }
             await this.complete(tx, state, evidence, false);
         });

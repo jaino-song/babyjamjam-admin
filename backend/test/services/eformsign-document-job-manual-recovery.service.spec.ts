@@ -296,19 +296,50 @@ describe("one-shot embedded contract creation", () => {
         expect(f.state).toEqual(before);
     });
 
-    it.each([false, true])("refuses to verify an operator-bound delivery after retention (purged=%s)", async purged => {
+    it.each([false, true])("verifies the operator-bound delivery after retention (purged=%s)", async purged => {
         const f = freshManualFixture();
         await f.service.open(J, principal, true);
         const { intent } = providerCandidate(f);
         await bindOperatorCandidate(f, intent.id, "bound-doc");
-        f.state.docs.push({ ...f.state.docs[0], id: 22, documentId: "bound-doc", documentKind: "contract", templateId: "template_ABC" });
+        const reconciled = structuredClone(f.state.intents[1]);
+        const mirror = { ...f.state.docs[0], id: 22, documentId: "bound-doc", documentKind: "contract", templateId: "template_ABC",
+            customerName: "Stored name", customerPhone: "stored-phone" };
+        f.state.docs.push(mirror);
+        f.state.jobs[0].completedAt = new Date(Date.now() - retentionMs - 1);
+        if (purged) f.state.jobs[0].payload = null;
+        f.options.generateDocumentOptions.mockClear();
+        f.provider.getTemplateWorkflowConfig.mockClear();
+
+        await expect(f.service.open(J, principal, true)).resolves.toEqual({
+            kind: "verify_only", jobId: J, claimEpoch: "2", claimExpiresAt: expect.any(String),
+        });
+        await expect(f.service.verify(J, principal, 2n)).resolves.toMatchObject({ kind: "verified" });
+        expect(f.provider.getTemplateWorkflowConfig).toHaveBeenCalledWith("PRIVATE_ACCESS", "template_ABC");
+        expect(f.provider.getDocument).toHaveBeenCalledTimes(1);
+        expect(f.provider.getDocument).toHaveBeenCalledWith("PRIVATE_ACCESS", "bound-doc");
+        expect(f.provider.findDocumentsByTitle).not.toHaveBeenCalled();
+        expect(f.options.generateDocumentOptions).not.toHaveBeenCalled();
+        expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
+        expect(f.state.intents[1]).toEqual(reconciled);
+        expect(f.state.authorities[0]).toMatchObject({ phase: "closed", providerDocumentId: "bound-doc" });
+        expect(f.state.jobs[0]).toMatchObject({ status: "completed", documentId: "bound-doc", payload: null });
+        expect(f.state.clients[0].eDocId).toBe("bound-doc");
+        expect(mirror).toMatchObject({ customerName: "Stored name", customerPhone: "stored-phone" });
+    });
+
+    it.each([false, true])("refuses an unbound embedded draft after retention (purged=%s)", async purged => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
         f.state.jobs[0].completedAt = new Date(Date.now() - retentionMs - 1);
         if (purged) f.state.jobs[0].payload = null;
         const before = structuredClone(f.state);
 
-        await expect(f.service.open(J, principal, true)).rejects.toMatchObject({ status: 410 });
+        await expect(f.service.open(J, principal, true)).rejects.toMatchObject({ code: "RECOVERY_PAYLOAD_EXPIRED", status: 410 });
         expect(f.state).toEqual(before);
+        expect(f.provider.findDocumentsByTitle).not.toHaveBeenCalled();
         expect(f.provider.getDocument).not.toHaveBeenCalled();
+        expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
     });
 
     it.each(["063", "064", "062"])("verifies status %s with the exact current customer recipient", async statusType => {
