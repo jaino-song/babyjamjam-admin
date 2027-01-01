@@ -91,7 +91,13 @@ export function runtimeFixture() {
             const documents = query.values.filter(value => typeof value === "string" && value !== query.values[0]);
             return [{ conflict: state.authorities.some((row: any) => row.branchId !== query.values[0] && documents.includes(row.providerDocumentId)) || state.clients.some((row: any) => row.branchId !== query.values[0] && documents.includes(row.eDocId)) || state.docs.some((row: any) => row.branchId !== null && row.branchId !== query.values[0] && documents.includes(row.documentId)) }];
         }
-        if (text.includes("SELECT EXISTS") && text.includes("e_doc_id")) return [{ conflict: state.clients.some((row: any) => row.eDocId === query.values[0] && (row.id !== query.values[1] || row.branchId !== query.values[2])) || state.authorities.some((row: any) => row.providerDocumentId === query.values[0] && row.branchId !== query.values[2]) }];
+        if (text.includes("SELECT EXISTS") && text.includes("e_doc_id")) {
+            const [documentId, clientId, branchId] = query.values;
+            const checksAuthorityClient = text.includes("AND (client_id");
+            return [{ conflict: state.clients.some((row: any) => row.eDocId === documentId && (row.id !== clientId || row.branchId !== branchId))
+                || state.authorities.some((row: any) => row.providerDocumentId === documentId && (row.branchId !== branchId
+                    || (checksAuthorityClient && row.clientId !== clientId))) }];
+        }
         if (/FROM client\b/.test(text)) return state.clients.filter((row: any) => !ids.length || ids.includes(row.id)).sort((a: any, b: any) => a.id - b.id).map((row: any) => ({ id: row.id, e_doc_id: row.eDocId }));
         if (/FROM eformsign_contract_authority/.test(text)) return state.authorities.filter((row: any) => !ids.length || ids.includes(row.clientId)).map(snake);
         if (/FROM eformsign_document_job/.test(text) && /request_key|active_key/.test(text)) return state.jobs.filter((row: any) => query.values.includes(row.requestKey) || query.values.includes(row.activeKey)).map(snake);

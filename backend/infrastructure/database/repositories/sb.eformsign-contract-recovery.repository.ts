@@ -11,7 +11,8 @@ import { encodeEformsignStepRecipientTypes } from "domain/value-objects/eformsig
 import { buildEformsignDispatchBusinessKey } from "application/services/eformsign-dispatch-boundary.service";
 import { EformsignDispatchIntentEntity, type EformsignDispatchAction, type EformsignDispatchIntentStatus } from "domain/entities/eformsign-dispatch-intent.entity";
 import { CONTRACT_GATE_IDLE_BEFORE_CLICK, DOCUMENT_JOB_STALE_LEASE_MS, EMBEDDED_CONTRACT_CREATE_EXPOSED,
-    assertEmbeddedContractCreateWindow, ContractRecoveryError, type ContractWorkerContext, type ContractRecoveryClaim, type ContractRecoveryState,
+    assertEmbeddedContractCreateWindow, embeddedContractTitleSuffix, matchesEmbeddedContractExposure, ContractRecoveryError,
+    type ContractWorkerContext, type ContractRecoveryClaim, type ContractRecoveryState,
     type ContractDocumentEvidence, type IEformsignContractRecoveryRepository } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import type { PrepareEformsignDispatchIntentInput } from "domain/repositories/eformsign-dispatch-intent.repository.interface";
 import { lockAuthorityScope, compareAndSetAuthority, type AuthorityState, type AuthorityPatch } from "../utils/eformsign-contract-authority";
@@ -113,7 +114,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
     private async unresolvedCreation(tx: Prisma.TransactionClient, state: Locked) {
         return tx.eformsign_dispatch_intent.findFirst({ where: { branchId: state.job.branchId, clientId: state.job.clientId, action: "create", status: { in: ["started", "uncertain"] } }, select: { id: true } });
     }
-    private configuration(data: Record<string, unknown>, templateId: string, value: unknown, embeddedTitle?: string) {
+    private configuration(data: Record<string, unknown>, templateId: string, value: unknown, embedded?: { title: string; jobId: string }) {
         const workflow = record(value);
         if (!workflow || workflow["templateId"] !== templateId || !Array.isArray(workflow["steps"]) || !Array.isArray(workflow["recipients"])) fail();
         const plan = { templateId, steps: workflow["steps"].map(step => { const row = record(step); if (!row) fail(); return { seq: row["seq"], type: row["type"], stepGroup: row["stepGroup"] }; }),
@@ -121,11 +122,9 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         const options = this.options.generateDocumentOptions(data as unknown as ContractDataDto, "", "", templateId, plan as EformsignTemplateWorkflow);
         const companyId = options.company.id, creatorId = options.user.id;
         if (!companyId || !creatorId) fail();
-        if (embeddedTitle !== undefined) {
-            const prefix = options.prefill.document_name;
+        if (embedded) {
             const qa = typeof data["customerName"] === "string" && data["customerName"].startsWith("QA-");
-            const base = `${qa ? "QA-" : ""}${prefix}`;
-            if (!embeddedTitle.startsWith(base) || !/^ \[[0-9a-f]{32}\]$/.test(embeddedTitle.slice(base.length)) || !embeddedTitle.endsWith("]")) fail();
+            if (embedded.title !== `${qa ? "QA-" : ""}${options.prefill.document_name}${embeddedContractTitleSuffix(embedded.jobId)}`) fail();
         }
         return { companyId, creatorId, workflow: plan };
     }
@@ -145,9 +144,15 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             const refs = await linkedIntents(tx, a, state.job);
             // After contact retention, only operator reconciliation can supply the embedded document ID.
             const exposedDraft = refs.find(row => row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED);
-            if (exposedDraft && (!exposedDraft.providerDocumentId || exposedDraft.status !== "reconciled_delivered"
-                || exposedDraft.reconciledOutcome !== "delivered" || !exposedDraft.reconciledAt || !exposedDraft.reconciledByUserId)) {
-                throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
+            let embeddedExposure: NonNullable<ContractRecoveryState["verificationOnly"]>["embeddedExposure"];
+            if (exposedDraft) {
+                if (!exposedDraft.providerDocumentId || exposedDraft.status !== "reconciled_delivered"
+                    || exposedDraft.reconciledOutcome !== "delivered" || !exposedDraft.reconciledAt || !exposedDraft.reconciledByUserId
+                    || !exposedDraft.uncertainAt || exposedDraft.attemptCount !== 1) {
+                    throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
+                }
+                if (a.phase !== "creation_uncertain" || refs.length !== 1) fail("REQUEST_CONFLICT", "document_mismatch");
+                embeddedExposure = { intentId: exposedDraft.id, exposedAt: exposedDraft.uncertainAt };
             }
             const candidates = [...new Set([a.providerDocumentId, ...refs.map(row => row.providerDocumentId)].filter((id): id is string => !!id))];
             if (candidates.length === 0) throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
@@ -158,10 +163,12 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             await tx.$queryRaw(Prisma.sql`SELECT id FROM eformsign_doc WHERE document_id = ${id} FOR UPDATE`);
             const [owner] = await tx.$queryRaw<Array<{ conflict: boolean }>>(Prisma.sql`SELECT EXISTS (SELECT 1 FROM client WHERE e_doc_id = ${id}
                 AND (id <> ${a.clientId} OR branch_id IS DISTINCT FROM ${a.branchId}::uuid))
-                OR EXISTS (SELECT 1 FROM eformsign_contract_authority WHERE provider_document_id = ${id} AND branch_id <> ${a.branchId}::uuid) AS conflict`);
+                OR EXISTS (SELECT 1 FROM eformsign_contract_authority WHERE provider_document_id = ${id}
+                    AND (client_id <> ${a.clientId} OR branch_id <> ${a.branchId}::uuid)) AS conflict`);
             if (!owner || owner.conflict) fail("REQUEST_CONFLICT", "document_mismatch");
             const doc = await tx.eformsign_doc.findUnique({ where: { documentId: id } });
-            if (!doc || doc.branchId !== a.branchId || (doc.clientId !== a.clientId && !(doc.clientId === null && a.providerDocumentId === id)) || doc.documentKind !== "contract" || !doc.templateId
+            const canVerifyUnassigned = a.providerDocumentId === id || exposedDraft?.providerDocumentId === id;
+            if (!doc || doc.branchId !== a.branchId || (doc.clientId !== a.clientId && !(doc.clientId === null && canVerifyUnassigned)) || doc.documentKind !== "contract" || !doc.templateId
                 || doc.permanentPurgeRequestedAt || doc.voidedAt || doc.serviceRecordCaseId || doc.revisionId || ["047", "049", "099"].includes(doc.statusType)) fail("REQUEST_CONFLICT", "document_mismatch");
             const effects = refs.filter(row => row.providerDocumentId === id);
             if (!effects.length || effects.some(row => !["started", "uncertain", "accepted", "reconciled_delivered"].includes(row.status)
@@ -169,6 +176,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             const frozen = record(record(state.job.payload)?.[a.draftIntentId ? "contractDraft" : "contractDispatch"]);
             if (frozen && (frozen["effectiveTemplateId"] ?? frozen["templateId"]) !== doc.templateId) fail("REQUEST_CONFLICT");
             verificationOnly = { documentId: id, templateId: doc.templateId,
+                ...(embeddedExposure ? { embeddedExposure } : {}),
                 ...(typeof frozen?.["companyId"] === "string" ? { companyId: frozen["companyId"] } : {}),
                 ...(typeof frozen?.["creatorId"] === "string" ? { creatorId: frozen["creatorId"] } : {}),
                 ...(frozen?.["workflow"] ? { workflow: frozen["workflow"] } : {}) };
@@ -400,7 +408,8 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             await this.liveAssignment(tx, state, data);
             const template = typeof data["area"] === "string" && data["area"] ? await tx.doc_template.findFirst({ where: { areaId: data["area"], area: { branchId: claim.branchId } } }) : null;
             if (this.options.resolveEffectiveTemplateId(template?.templateId) !== templateId) fail();
-            const savedIdentity = this.configuration(data, templateId, identity.workflow, embeddedTitle);
+            const savedIdentity = this.configuration(data, templateId, identity.workflow,
+                embeddedTitle === undefined ? undefined : { title: embeddedTitle, jobId: state.job.id });
             if (identity.companyId !== savedIdentity.companyId || identity.creatorId !== savedIdentity.creatorId) fail();
             if (embeddedTitle !== undefined) assertEmbeddedContractCreateWindow(snapshot.payloadExpiresAt, snapshot.claimExpiresAt);
             const result = await this.startIntent(tx, { branchId: claim.branchId, clientId: snapshot.clientId, action: "create_draft", generation: snapshot.generation,
@@ -491,7 +500,8 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             if (!ref || !["reserved", "creation_pending", "creation_uncertain", "document_ready"].includes(a.phase) || a.humanIntentId
                 || (draftIntentId && a.draftIntentId !== draftIntentId) || (a.providerDocumentId && a.providerDocumentId !== evidence.documentId)) fail();
             const intent = await tx.eformsign_dispatch_intent.findUnique({ where: { id: ref } });
-            if (!intent || intent.branchId !== a.branchId || intent.clientId !== a.clientId || intent.action !== (draftIntentId ? "create_draft" : "create")
+            if (!intent || intent.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED
+                || intent.branchId !== a.branchId || intent.clientId !== a.clientId || intent.action !== (draftIntentId ? "create_draft" : "create")
                 || (draftIntentId && (intent.generation !== a.generation || intent.templateId !== evidence.templateId)) || (intent.providerDocumentId && intent.providerDocumentId !== evidence.documentId)
                 || intent.providerDocumentId !== evidence.documentId || !["accepted", "reconciled_delivered", "uncertain", "started"].includes(intent.status)) fail();
             await this.document(tx, state, evidence);
@@ -534,12 +544,25 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             if (bumped.count !== 1) fail();
         });
     }
-    private async complete(tx: Prisma.TransactionClient, state: Locked, evidence: ContractDocumentEvidence, automatic: boolean) {
+    private async complete(tx: Prisma.TransactionClient, state: Locked, evidence: ContractDocumentEvidence, automatic: boolean, embeddedIntentId?: string) {
         const a = state.authority;
         if (!evidence.confirmed || (a.providerDocumentId && a.providerDocumentId !== evidence.documentId)) fail();
         if (!automatic && a.phase === "closed" && state.job.status === "completed" && state.job.documentId === evidence.documentId
             && state.pointer === evidence.documentId && a.providerDocumentId === evidence.documentId) return;
         if (automatic ? !["creation_pending", "document_ready"].includes(a.phase) || a.humanIntentId !== null : !["human_exposed", "document_ready", "creation_uncertain", "verified"].includes(a.phase)) fail();
+        const retentionExpired = !state.job.payload || Date.now() > payloadExpiryTime(state.job);
+        let bindEmbedded = false;
+        if (retentionExpired) {
+            const context = (await this.snapshot(tx, state)).verificationOnly;
+            if (!context || context.documentId !== evidence.documentId || context.templateId !== evidence.templateId) fail();
+            const exposure = context.embeddedExposure;
+            if (exposure) {
+                const identity = this.options.getConfiguredContractIdentity();
+                if (embeddedIntentId !== exposure.intentId || evidence.companyId !== identity.companyId || evidence.creatorId !== identity.creatorId
+                    || !matchesEmbeddedContractExposure(state.job.id, exposure.exposedAt, evidence)) fail("REQUEST_CONFLICT", "document_mismatch");
+                bindEmbedded = a.providerDocumentId === null;
+            } else if (embeddedIntentId !== undefined) fail();
+        }
         const ref = automatic ? a.creationIntentId : a.humanIntentId ?? a.draftIntentId ?? a.creationIntentId;
         const intent = ref ? await tx.eformsign_dispatch_intent.findUnique({ where: { id: ref } }) : null;
         if (!intent || intent.branchId !== a.branchId || intent.clientId !== a.clientId || intent.providerDocumentId !== evidence.documentId
@@ -550,7 +573,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         const verifyCreationIdentity = (creation: Intent) => {
             const frozen = record(record(state.job.payload)?.["contractDispatch"]);
             if (!frozen) {
-                if (!state.job.payload || Date.now() > payloadExpiryTime(state.job)) {
+                if (retentionExpired) {
                     assertLinkedIntent(a, state.job, creation, "create");
                     if (creation.providerDocumentId !== evidence.documentId || (creation.templateId && creation.templateId !== evidence.templateId)) fail();
                     return;
@@ -576,11 +599,6 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             if (settled.count !== 1) fail();
         };
         const refs = await linkedIntents(tx, a, state.job);
-        const retentionExpired = !state.job.payload || Date.now() > payloadExpiryTime(state.job);
-        if (retentionExpired) {
-            const context = (await this.snapshot(tx, state)).verificationOnly;
-            if (!context || context.documentId !== evidence.documentId || context.templateId !== evidence.templateId) fail();
-        }
         if (intent.action === "create") verifyCreationIdentity(intent);
         await settleDelivered(intent);
         for (const row of refs) {
@@ -590,6 +608,8 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             await settleDelivered(row);
         }
         const doc = await this.document(tx, state, evidence);
+        // Keep binding and the ownership-sensitive writes in the same locked transaction.
+        if (bindEmbedded) await this.change(tx, state, { providerDocumentId: evidence.documentId });
         const data = retentionExpired ? null : record(record(state.job.payload)?.["contractData"]);
         if (!retentionExpired && !data) fail();
         await this.change(tx, state, { providerDocumentId: evidence.documentId, phase: "closed" });
@@ -640,12 +660,12 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             const state = await this.load(tx, claim.jobId, claim.branchId, evidence.documentId); this.claimed(state, claim);
             if (state.authority.phase !== "closed") {
                 const payloadRetained = !!state.job.payload && Date.now() <= payloadExpiryTime(state.job);
-                if (embeddedIntentId !== undefined) {
-                    if (!payloadRetained) throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
-                    await this.recordEmbeddedCandidate(tx, state, embeddedIntentId, evidence);
-                } else if (payloadRetained && embeddedDraft(state)) fail();
+                if (payloadRetained) {
+                    if (embeddedIntentId !== undefined) await this.recordEmbeddedCandidate(tx, state, embeddedIntentId, evidence);
+                    else if (embeddedDraft(state)) fail();
+                }
             }
-            await this.complete(tx, state, evidence, false);
+            await this.complete(tx, state, evidence, false, embeddedIntentId);
         });
     }
 }
