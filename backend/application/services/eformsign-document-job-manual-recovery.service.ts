@@ -8,7 +8,7 @@ import { EformsignCredentialBoundary, assertEformsignProviderCapability, type Ef
 import { parseEformsignTemplateWorkflow, type EformsignTemplateWorkflow } from "application/utils/eformsign-template-workflow";
 import type { ContractDataDto, EmbeddedContractPrefill } from "application/dto/contract.dto";
 import { EFORMSIGN_CLIENT_REPOSITORY, type EformsignApiDocumentResponse, type IEformsignClientRepository } from "domain/repositories/eformsign.client.interface";
-import { EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, EFORMSIGN_CONTRACT_DRAFT_DISPATCH, EMBEDDED_CONTRACT_CREATE_EXPOSED, ContractRecoveryError,
+import { EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, EFORMSIGN_CONTRACT_DRAFT_DISPATCH, EMBEDDED_CONTRACT_CREATE_EXPOSED, assertEmbeddedContractCreateWindow, ContractRecoveryError,
     type IEformsignContractRecoveryRepository, type ContractDraftDispatch, type ContractRecoveryState,
     type ContractRecoveryClaim, type ContractWorkerContext, type ContractDocumentEvidence } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { eformsignExpiryDateFromRemainingDays } from "domain/utils/eformsign-expiry-date";
@@ -193,13 +193,14 @@ export class EformsignDocumentJobManualRecoveryService {
         const embedded = state.embeddedCreate, intent = state.draftIntent;
         if (!embedded || !intent || embedded.intentId !== intent.id) unsupported();
         if (intent.status === "started" && state.phase === "creation_pending") return false;
-        if (state.phase !== "creation_uncertain" || intent.status !== "uncertain" || !intent.uncertainAt
+        const operatorBound = intent.status === "reconciled_delivered" && intent.providerDocumentId;
+        if (state.phase !== "creation_uncertain" || (intent.status !== "uncertain" && !operatorBound) || !intent.uncertainAt
             || intent.uncertainReason !== EMBEDDED_CONTRACT_CREATE_EXPOSED || !this.provider.findDocumentsByTitle) return false;
         const matches = (await this.provider.findDocumentsByTitle(credentials.accessToken, embedded.title))
             .filter(doc => doc.document_name === embedded.title);
         fresh();
         if (!matches.length) return false;
-        if (matches.length !== 1 || matches[0]!.id === state.priorDocumentId) unsupported();
+        if (matches.length !== 1 || matches[0]!.id === state.priorDocumentId || (operatorBound && matches[0]!.id !== operatorBound)) unsupported();
 
         const context = await this.context(state, credentials, fresh);
         const { evidence, doc } = await this.evidence(credentials, context, matches[0]!.id, fresh);
@@ -221,7 +222,7 @@ export class EformsignDocumentJobManualRecoveryService {
             if (!matchesCurrentRecipient) unsupported();
         } else {
             const customerAccepted = isCustomerStep && evidence.statusType === "062";
-            const pastCustomer = (evidence.stepType === "06" && ["070", "072"].includes(evidence.statusType))
+            const pastCustomer = (evidence.stepType === "06" && ["070", "072"].includes(resolveReviewStageStatusCode(evidence.statusType, evidence.stepType)))
                 || (evidence.stepType === "01" && evidence.statusType === "003");
             if (!customerAccepted && !pastCustomer) unsupported();
             if (customerAccepted && recipients?.length && !matchesCurrentRecipient) unsupported();
@@ -278,8 +279,9 @@ export class EformsignDocumentJobManualRecoveryService {
                 let draftIntentId: string | undefined;
                 if (!id) {
                     const identity = { companyId: context.companyId, creatorId: context.creatorId, workflow: context.workflow };
-                    if (embeddedCreate && state.phase === "reserved" && !state.creationIntent && !state.draftIntent
+                    if (embeddedCreate && state.phase === "reserved" && !state.creationIntent && !state.draftIntent && !state.hasReleasedDraft
                         && context.workflow.recipients.map(recipient => recipient.type).join(",") === "participant,reviewer") {
+                        assertEmbeddedContractCreateWindow(state.payloadExpiresAt, state.claimExpiresAt);
                         const customerName = object(state.payload["contractData"])?.["customerName"];
                         if (!this.provider.findDocumentsByTitle || typeof customerName !== "string" || !customerName) unsupported("draft_unavailable");
                         const prefill = embeddedPrefill(context, customerName);
@@ -294,6 +296,7 @@ export class EformsignDocumentJobManualRecoveryService {
                         const allowed = await this.repository.beforeDraftOpen(claim, intent.id, prefill.document_name);
                         fresh();
                         if (!allowed) unsupported("draft_unavailable");
+                        assertEmbeddedContractCreateWindow(state.payloadExpiresAt, state.claimExpiresAt);
                         return { kind: "compose" as const, ...response, document: { companyId: context.companyId, templateId: context.templateId, prefill } };
                     }
                     const intent = await this.repository.beginDraft(claim, context.templateId, identity);

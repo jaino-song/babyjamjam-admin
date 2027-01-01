@@ -14,6 +14,8 @@ export interface ContractRecoveryState {
     jobId: string; branchId: string; clientId: number; generation: string; fingerprint: string;
     payload: EformsignDocumentJobPayload; phase: string; priorDocumentId: string | null; providerDocumentId: string | null;
     claimEpoch: bigint; claimUserId: string | null; claimExpiresAt: Date | null;
+    payloadExpiresAt: number;
+    hasReleasedDraft?: true;
     /** Internal provider-read context only; never returned in a response DTO. Contains no contact payload. */
     verificationOnly?: { documentId: string; templateId: string; companyId?: string; creatorId?: string; workflow?: unknown };
     embeddedCreate?: { intentId: string; title: string };
@@ -33,6 +35,12 @@ export interface ContractDraftDispatch {
 }
 export class ContractRecoveryError extends Error {
     constructor(readonly code: string, readonly status = 409, readonly reason?: string, readonly expiresAt?: Date) { super(code); }
+}
+export function assertEmbeddedContractCreateWindow(payloadExpiresAt: number, claimExpiresAt: Date | null): void {
+    const now = Date.now();
+    if (now >= payloadExpiresAt) throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
+    if (!claimExpiresAt || now >= claimExpiresAt.getTime()) throw new ContractRecoveryError("RECOVERY_STALE", 409);
+    if (claimExpiresAt.getTime() > payloadExpiresAt) throw new ContractRecoveryError("RECOVERY_UNSUPPORTED", 409, "draft_unavailable");
 }
 export interface IEformsignContractRecoveryRepository {
     claimCreation(input: PrepareEformsignDispatchIntentInput, worker: ContractWorkerContext, effect: { contractData: unknown; force?: boolean; workflow?: unknown }): Promise<{
