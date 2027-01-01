@@ -102,6 +102,12 @@ The attempt replays model increases of 5.7 s and 8.3 s in the first two samples
 and a reduction of 17.6 s in the third. They assume the moved suite keeps its
 measured duration. Confirm the effect on job time with a hosted candidate run.
 
+For each baseline and candidate attempt, use the GitHub Actions `Initialize
+containers` logs to record PostgreSQL service initialization time, including the
+health check wait, separately for the `static` and `integration` lanes.
+In the candidate's `integration` job log, verify that `Migrations drift guard`
+ran and passed.
+
 ## Shallow PR checkouts
 
 Backend unit and real-database shards, backend auth E2E, all four backend
