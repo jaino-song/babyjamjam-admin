@@ -9,6 +9,7 @@ import { selectShard } from './backend-shard.cjs';
 const phone = 'test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts';
 const receipt = 'test/integrity/sms/receipt-recovery.real-db.spec.ts';
 const record = 'test/integrity/sms/service-record-link-recovery.real-db.spec.ts';
+const standaloneReceipt = 'test/prisma/standalone-receipt-issue.real-db.spec.ts';
 
 function filesAt(t, entries) {
   const root = mkdtempSync(join(tmpdir(), 'backend shard '));
@@ -83,23 +84,59 @@ test('unit sharding caps the file-size contribution at 24 KiB and breaks ties de
   ]);
 });
 
-test('database sharding balances the faster replay and record recovery opposite receipt recovery', t => {
-  const other = Array.from({length: 55}, (_, index) => `test/integrity/fixture-${index}.spec.ts`);
-  const names = [phone, receipt, record, ...other];
+test('database sharding moves only standalone receipt and preserves fixture separation', t => {
+  const bundleAccess = 'test/integrity/sms/service-record-bundle-access.real-db.spec.ts';
+  const bundle = 'test/integrity/sms/service-record-bundle.real-db.spec.ts';
+  const membership = 'test/integrity/users/membership-removal.real-db.spec.ts';
+  const early = Array.from({length: 14}, (_, index) => `test/integrity/fixture-${index}.spec.ts`);
+  // At weight 3 per file, these first 14 paths bring shard 2 from 69 to 111.
+  // From there the baseline alternates between shards in path order.
+  const alternating = [
+    [bundleAccess, 'test/integrity/sms/service-record-bundle-access.zz.spec.ts'],
+    [bundle, 'test/integrity/sms/service-record-bundle.zz.spec.ts'],
+    [membership, 'test/integrity/users/membership-removal.zz.spec.ts'],
+    ['test/prisma/New suite.spec.ts', standaloneReceipt],
+  ];
+  const baseline = [
+    [receipt, ...alternating.map(([first]) => first)],
+    [phone, record, ...early, ...alternating.map(([, second]) => second)],
+  ];
+  const names = baseline.flat();
   const root = filesAt(t, []);
   const shards = getShards('real-database', names, root);
-  const expectedSeconds = new Map([[phone, 35], [receipt, 110], [record, 34]]);
-  const weight = name => expectedSeconds.get(name) ?? 3;
-  const [receipts, rest] = shards;
-  assert.ok(receipts.includes(receipt));
-  assert.ok(rest.includes(record) && rest.includes(phone));
-  const [firstLoad, secondLoad] = loads(shards, weight);
-  assert.ok(Math.abs(firstLoad - secondLoad) <= 3);
-  assert.ok(Math.max(firstLoad, secondLoad) < Math.max(...loads(legacyShards(names, 2), weight)));
-  assert.deepEqual(shards.flat().sort(), [...names].sort());
-  assert.deepEqual(getShards('real-database', [...names].reverse(), filesAt(t, [])), shards);
-  assert.deepEqual(getShards('real-database', other, root).flat().sort(), [...other].sort(),
-    'all weighted paths may be absent from Jest discovery');
+  assert.deepEqual(shards, [
+    [...baseline[0], standaloneReceipt].sort(),
+    baseline[1].filter(name => name !== standaloneReceipt).sort(),
+  ]);
+  assert.deepEqual(getShards('real-database', names.toReversed(), filesAt(t, [])), shards);
+
+  // Sum of the hosted per-suite medians, in milliseconds. The totals before
+  // adding standalone receipt are 146906 and 162235.
+  const modeledMs = groups => [146906, 162235].map((rest, index) =>
+    rest + (groups[index].includes(standaloneReceipt) ? 15644 : 0));
+  assert.deepEqual(modeledMs(baseline), [146906, 177879]);
+  assert.deepEqual(modeledMs(shards), [162550, 162235]);
+});
+
+test('database sharding keeps standalone receipt on shard 2 if moving it would empty the shard', t => {
+  assert.deepEqual(getShards('real-database', [standaloneReceipt, receipt], filesAt(t, [])), [
+    [receipt],
+    [standaloneReceipt],
+  ]);
+});
+
+test('database sharding handles discovery with no timed paths', t => {
+  const names = [
+    'test/integrity/new.spec.ts',
+    'test/integrity/renamed spec.spec.ts',
+    'test/prisma/b.spec.ts',
+    'test/prisma/c.spec.ts',
+    'test/prisma/d.spec.ts',
+  ];
+  assert.deepEqual(getShards('real-database', names.toReversed(), filesAt(t, [])), [
+    [names[0], names[2], names[4]],
+    [names[1], names[3]],
+  ]);
 });
 
 test('shard selection rejects invalid modes, indices, duplicates and empty assignments', t => {
