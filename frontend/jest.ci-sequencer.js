@@ -14,8 +14,8 @@ const DefaultSequencer = requireFromJestConfig('@jest/test-sequencer').default;
 // Group by frontend-relative path with forward slashes and take the median of the PASS
 // durations present for each suite (the mean for two values). A PASS without a printed
 // duration counts as 1 second. Round to two decimals and omit 1s and undiscovered suites.
-// The post-optimization profile uses runs 52718849965 (#1257), 52728571046 (dev merge),
-// and 52728674185 (#1256 after dev sync, with the previous weights), filtered to edec1f68.
+// The current profile uses nine successful hosted pairs, with 726 suites per run.
+// See the frontend timing comparison in scripts/ci/README.md for the run IDs.
 // Check that the two CI=true --shard=1/2 and --shard=2/2 --listTests runs have a
 // disjoint union matching the unsharded --listTests run, and compare estimated loads.
 const millisecondsBySuite = new Map(
