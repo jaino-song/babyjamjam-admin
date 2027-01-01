@@ -138,12 +138,18 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
         expect(createAndSend.execute).not.toHaveBeenCalled();
     });
 
-    it("exposes only dispatch and keeps a complete approval snapshot without contact", async () => {
+    it.each([
+        "2027-12-31T23:59:59.999Z",
+        "2028-01-01T00:00:00.000Z",
+    ])("exposes only dispatch and keeps a complete approval snapshot without contact at %s", async (inspectionTime) => {
         const { provider } = setup();
         const capabilities = provider.getCapabilities();
         expect(capabilities.map((entry) => entry.meta.name)).toEqual(["contracts.dispatch"]);
 
-        const { inspection } = await inspectDispatch(provider);
+        jest.useFakeTimers({ now: new Date(inspectionTime) });
+        const { inspection } = await inspectDispatch(provider).finally(() => {
+            jest.useRealTimers();
+        });
         expect(inspection.targetSnapshot).toEqual({
             clientId: 7,
             areaId: "area-1",
@@ -155,7 +161,7 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
             fullPrice: "100000",
             grant: "50000",
             actualPrice: "50000",
-            effectiveDate: expect.stringMatching(/^2026-/),
+            effectiveDate: inspectionTime,
             includesSensitiveFields: true,
         });
         expect(inspection.summary).toBe("김고객 고객에게 표준계약서 계약서를 발송합니다. 민감 필드를 포함해 전송합니다.");
