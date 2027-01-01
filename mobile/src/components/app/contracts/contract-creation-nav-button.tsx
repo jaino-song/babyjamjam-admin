@@ -16,6 +16,7 @@ export function ContractCreationNavButton({
   return (
     <button
       data-component={dataComponent}
+      data-source-component="ContractCreationNavButton"
       type="button"
       onClick={onClick}
       className={styles.navbarIconButton}

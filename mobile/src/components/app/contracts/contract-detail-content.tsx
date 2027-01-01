@@ -14,7 +14,12 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
-import { isMutationFailureMessage, resolveProblemPresentation } from "@babyjamjam/shared";
+import {
+  CONTRACT_REVIEW_EDIT_COPY,
+  isContractReviewEditStep,
+  isMutationFailureMessage,
+  resolveProblemPresentation,
+} from "@babyjamjam/shared";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useToast } from "@/hooks/use-toast";
@@ -128,6 +133,7 @@ export function ContractDetailContent({
   onRefreshMutationOutcome,
   onSendReceiptLink: sendReceiptLink,
   onFocusFinalizeDate,
+  onEditValues,
 }: {
   doc: EformsignDocument;
   metadata?: EformsignDocClientSummary;
@@ -145,6 +151,8 @@ export function ContractDetailContent({
   onRefreshMutationOutcome: (documentId: string) => void;
   onSendReceiptLink: (doc: EformsignDocument) => void | Promise<void>;
   onFocusFinalizeDate: (documentId: string) => void;
+  /** Passed only to roles that manage the branch. */
+  onEditValues?: (doc: EformsignDocument) => void;
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -194,6 +202,15 @@ export function ContractDetailContent({
   const receiptOperation = mutationOutcomes.find((record) => record.operation === "receipt");
   const isReceiptSendBlocked = receiptOperation?.state === "blocked"
     || receiptOperation?.state === "in-flight";
+  const canEditValues = Boolean(onEditValues)
+    && !isServiceRecord
+    && reviewNeeded
+    && isContractReviewEditStep(doc.current_status?.status_type, doc.current_status?.step_type)
+    && !doc.voided_at;
+  const finalizeOperation = mutationOutcomes.find((record) => record.operation === "finalize");
+  // Completion and an edit of the same document must not run together. A completion that
+  // has ended no longer blocks: the server's lock and live status check cover what is left.
+  const isEditValuesBlocked = finalizeOperation?.state === "in-flight";
   const mutationOutcomeBase = "mobile_contracts_detail-sheet_stack_detail-page_content_mutation-outcome";
   useEffect(() => {
     const downloadControllers = downloadControllersRef.current;
@@ -349,6 +366,7 @@ export function ContractDetailContent({
                 className="flex-shrink-0 rounded-xl text-v3-text-muted transition-colors hover:bg-v3-dim-white [&_svg]:pointer-events-none [&_svg]:size-5"
                 aria-label="계약 옵션"
                 data-component="mobile_contracts_detail-sheet_stack_detail-page_content_header_menu-trigger"
+                data-slot="contract-options-trigger"
               >
                 <MoreVertical size={20} strokeWidth={2} />
               </Button>
@@ -398,6 +416,8 @@ export function ContractDetailContent({
       {!isPreviewOpen || (reviewNeeded && onFinalize) ? (
         <MobileDetailActions data-component="mobile_contracts_detail-sheet_stack_detail-page_actions"
           name="contracts"
+          // With 문서 수정 there are three or four actions; the class keeps their labels uncut.
+          className={canEditValues && !isPreviewOpen ? "detail-actions-with-edit" : undefined}
           actions={[
             ...(!isPreviewOpen
               ? [
@@ -407,6 +427,18 @@ export function ContractDetailContent({
                     onClick: () => setPreviewDocumentId(doc.id),
                     dataComponent: "mobile_contracts_detail-sheet_stack_detail-page_actions_preview",
                   },
+                  ...(canEditValues
+                    ? [
+                        {
+                          label: CONTRACT_REVIEW_EDIT_COPY.action,
+                          variant: "secondary" as const,
+                          onClick: () => onEditValues?.(doc),
+                          disabled: isEditValuesBlocked,
+                          dataComponent: "mobile_contracts_detail-sheet_stack_detail-page_actions_edit",
+                          dataSlot: "contract-edit-values-action",
+                        },
+                      ]
+                    : []),
                   // 영수증 문자 sends the service-end receipt link — this ContractDetailContent
                   // is shared with the 제공기록지 (service-record) detail, which has no receipt
                   // to send, so the action is gated to contracts only (isServiceRecord).

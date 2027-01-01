@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createPortal } from "react-dom";
 import { useState } from "react";
@@ -965,4 +965,243 @@ it.each([1, 2, 3])("uses exact grid tracks only for a two-action horizontal deta
 it("preserves an explicitly vertical two-action detail layout", () => {
   render(<MobileDetailActions data-component="mobile_clients_detail_actions" name="clients" className="flex-col" actions={[{ label: "취소", onClick: jest.fn() }, { label: "확인", onClick: jest.fn() }]} />);
   expect(screen.getByRole("button", { name: "취소" }).parentElement).not.toHaveClass("grid");
+});
+
+describe("MobileDetailSheet while its content holds it", () => {
+  const sheet = (props: { closeDisabled?: boolean; onEscape?: () => void; onClose: () => void }) => (
+    <MobileDetailSheet
+      data-component="mobile_tests_held_detail-sheet"
+      name="tests"
+      isOpen
+      list={<div />}
+      detail={<button type="button">안쪽</button>}
+      {...props}
+    />
+  );
+  const pressEscape = () => fireEvent.keyDown(screen.getByRole("button", { name: "안쪽" }), { key: "Escape" });
+  const closeButtons = () => screen.getAllByRole("button", { name: "상세 닫기", hidden: true });
+
+  it("ignores X, the scrim and Escape when closing is disabled", () => {
+    const onClose = jest.fn();
+    const onEscape = jest.fn();
+    render(sheet({ closeDisabled: true, onEscape, onClose }));
+
+    for (const button of closeButtons()) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    pressEscape();
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onEscape).not.toHaveBeenCalled();
+  });
+
+  it("gives Escape to the content that asks for it, and leaves X closing the sheet", () => {
+    const onClose = jest.fn();
+    const onEscape = jest.fn();
+    const { rerender } = render(sheet({ onEscape, onClose }));
+
+    pressEscape();
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(closeButtons().at(-1)!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(sheet({ onClose }));
+    pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("MobileDetailSheet with a back control in its header", () => {
+  const HEADER = "mobile_tests_level_detail-sheet_stack_detail-page_header";
+
+  function Sheet({ level, isOpen = true, closeDisabled, onBack = () => undefined, onClose = () => undefined }: {
+    level: boolean;
+    isOpen?: boolean;
+    closeDisabled?: boolean;
+    onBack?: () => void;
+    onClose?: () => void;
+  }) {
+    return (
+      <MobileDetailSheet
+        data-component="mobile_tests_level_detail-sheet"
+        name="tests"
+        isOpen={isOpen}
+        closeDisabled={closeDisabled}
+        onClose={onClose}
+        headerBack={level
+          ? { label: "돌아가기", ariaLabel: "계약 상세로 돌아가기", onClick: onBack }
+          : undefined}
+        list={<div />}
+        detail={<><h2>김가나</h2><button type="button">안쪽</button></>}
+      />
+    );
+  }
+  const header = () => document.querySelector<HTMLElement>(SHEET_HEADER_SELECTOR)!;
+  const backButton = () => document.querySelector<HTMLButtonElement>(`[data-component="${HEADER}_back"]`);
+  const close = () => document.querySelector<HTMLElement>(`[data-component="${HEADER}_close"]`)!;
+  const dialog = () => screen.getByRole("dialog");
+  const pastTheFade = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+
+  function drag(from: HTMLElement) {
+    const pointer = { button: 0, isPrimary: true, pointerId: 1 };
+    fireEvent.pointerDown(from, { ...pointer, clientY: 0 });
+    fireEvent.pointerMove(from, { ...pointer, clientY: 400 });
+    fireEvent.pointerUp(from, { ...pointer, clientY: 400 });
+  }
+
+  it("has only X, and the title it was given, without one", () => {
+    const { rerender } = render(<Sheet level={false} />);
+    expect(Array.from(header().children)).toEqual([close()]);
+
+    rerender(
+      <MobileDetailSheet
+        data-component="mobile_tests_level_detail-sheet"
+        name="tests"
+        isOpen
+        onClose={() => undefined}
+        sheetTitle="제목"
+        list={<div />}
+        detail={<div />}
+      />,
+    );
+    expect(Array.from(header().children).map((child) => child.className)).toEqual(["sheet-title", "sheet-close"]);
+  });
+
+  it("puts only the back control before X, focuses it and leaves the sheet's name alone", () => {
+    const onBack = jest.fn();
+    const { rerender } = render(<Sheet level={false} onBack={onBack} />);
+
+    rerender(<Sheet level onBack={onBack} />);
+
+    expect(within(header()).getAllByRole("button")).toEqual([backButton(), close()]);
+    expect(header().querySelector("h1, h2, h3, [role='heading']")).toBeNull();
+    expect(header()).toHaveTextContent(/^돌아가기$/);
+    expect(backButton()).toHaveAccessibleName("계약 상세로 돌아가기");
+    expect(backButton()).toHaveFocus();
+    expect(dialog()).toHaveAccessibleName("김가나");
+
+    fireEvent.click(backButton()!);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("fades out inert, then leaves the header exactly as it was", async () => {
+    const onBack = jest.fn();
+    const { rerender } = render(<Sheet level={false} onBack={onBack} />);
+    const plain = header().outerHTML;
+    rerender(<Sheet level onBack={onBack} />);
+
+    rerender(<Sheet level={false} onBack={onBack} />);
+
+    const leaving = backButton()!.closest('[data-slot="sheet-level"]');
+    expect(leaving).toHaveAttribute("inert");
+    expect(leaving).toHaveAttribute("aria-hidden", "true");
+    expect(leaving).toHaveClass("is-leaving");
+    expect(dialog()).toHaveAccessibleName("김가나");
+    fireEvent.click(backButton()!);
+    expect(onBack).not.toHaveBeenCalled();
+
+    await pastTheFade();
+    expect(header().outerHTML).toBe(plain);
+  });
+
+  it("drops it as soon as the fade animation ends, and comes back when asked during the fade", () => {
+    const { rerender } = render(<Sheet level />);
+    rerender(<Sheet level={false} />);
+
+    rerender(<Sheet level />);
+    const level = backButton()!.closest('[data-slot="sheet-level"]')!;
+    expect(level).not.toHaveAttribute("inert");
+    expect(level).not.toHaveClass("is-leaving");
+
+    rerender(<Sheet level={false} />);
+    fireEvent.animationEnd(backButton()!.closest('[data-slot="sheet-level"]')!);
+    expect(backButton()).toBeNull();
+  });
+
+  it("goes down with the sheet instead of fading first, and a reopened sheet starts plain", async () => {
+    const { rerender } = render(<Sheet level />);
+
+    rerender(<Sheet level={false} isOpen={false} />);
+    await pastTheFade();
+    expect(backButton()!.closest('[data-slot="sheet-level"]')).not.toHaveClass("is-leaving");
+
+    rerender(<Sheet level={false} />);
+    expect(Array.from(header().children)).toEqual([close()]);
+    expect(dialog()).toHaveAccessibleName("김가나");
+  });
+
+  it("holds the back control with X while closing is disabled", () => {
+    const onBack = jest.fn();
+    render(<Sheet level closeDisabled onBack={onBack} />);
+
+    expect(backButton()).toBeDisabled();
+    expect(close()).toBeDisabled();
+    fireEvent.click(backButton()!);
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it("drags the sheet closed from the header beside the back control, never from the control", () => {
+    const onClose = jest.fn();
+    render(<Sheet level onClose={onClose} />);
+    const page = document.querySelector<HTMLElement>(DETAIL_PAGE_SELECTOR)!;
+    jest.spyOn(page, "getBoundingClientRect").mockReturnValue({ height: 600 } as DOMRect);
+
+    drag(backButton()!);
+    expect(onClose).not.toHaveBeenCalled();
+
+    drag(header());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("styles a 44px back control over the header row, still without motion", () => {
+    const css = readFileSync(join(__dirname, "../redesign.css"), "utf8");
+    const rule = (selector: string) =>
+      css.match(new RegExp(`\\n${selector.replace(/[.]/g, "\\.")}\\s*\\{[^}]+\\}`))?.[0];
+
+    expect(rule(".sheet-level")).toContain("position: absolute");
+    expect(rule(".sheet-level")).toContain("pointer-events: none");
+    expect(rule(".sheet-level-back")).toContain("height: 44px");
+    expect(rule(".sheet-level-back")).toContain("pointer-events: auto");
+    expect(css).not.toContain("sheet-level-title");
+    expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.sheet-level,\s*\.sheet-level\.is-leaving\s*\{\s*animation-duration: 0\.01ms/);
+  });
+});
+
+describe("the name of a MobileDetailSheet with inert content", () => {
+  const sheet = (inert: "first" | "second" | "both") => (
+    <MobileDetailSheet
+      data-component="mobile_tests_named_detail-sheet"
+      name="tests"
+      isOpen
+      onClose={() => undefined}
+      list={<div />}
+      detail={
+        <>
+          <div inert={inert !== "second" || undefined}><h2>첫 화면</h2></div>
+          <div inert={inert !== "first" || undefined}><h2>둘째 화면</h2></div>
+        </>
+      }
+    />
+  );
+
+  it("comes from the heading that is not inert, following changes of inert alone", async () => {
+    const { rerender } = render(sheet("second"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName("첫 화면");
+
+    rerender(sheet("first"));
+    await waitFor(() => expect(dialog).toHaveAccessibleName("둘째 화면"));
+
+    rerender(sheet("second"));
+    await waitFor(() => expect(dialog).toHaveAccessibleName("첫 화면"));
+  });
+
+  it("stays with the first heading when every heading is inert", () => {
+    render(sheet("both"));
+
+    expect(screen.getByRole("dialog", { hidden: true })).toHaveAccessibleName("첫 화면");
+  });
 });

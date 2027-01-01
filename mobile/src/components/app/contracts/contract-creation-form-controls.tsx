@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 export function ContractFormInput(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={styles.formInput} {...props} />;
+  return <input data-source-component="ContractFormInput" className={styles.formInput} {...props} />;
 }
 
 export function ContractFormSelect({
@@ -17,6 +17,7 @@ export function ContractFormSelect({
 }) {
   return (
     <div
+      data-source-component="ContractFormSelect"
       className={cn(
         styles.selectWrap,
         state === "loading" && styles.loadingSelect,
@@ -46,7 +47,7 @@ export function ContractPriceInput({
   ariaDescribedBy: string | undefined;
 }) {
   return (
-    <div className={styles.priceInput}>
+    <div data-source-component="ContractPriceInput" className={styles.priceInput}>
       <input
         data-component={dataComponent}
         className={styles.formInput}

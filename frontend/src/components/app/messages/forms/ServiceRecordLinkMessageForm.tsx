@@ -507,6 +507,7 @@ export const ServiceRecordLinkMessageForm = ({
       messageCard={messageCard}
       deliveryMode={mode}
       serviceRecordLinkPreparation={mode === "service-feedback-link" ? approvedPreparation : undefined}
+      onServiceRecordLinkRejected={record.retry}
       receiptLinkPreparation={mode === "receipt-link" ? currentReceiptPreparation : undefined}
       templateReady={templateReady}
       renderLayout={renderLayout}

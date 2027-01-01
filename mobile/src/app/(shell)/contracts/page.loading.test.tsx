@@ -4,7 +4,7 @@ import vm from "node:vm";
 import * as React from "react";
 import ts from "typescript";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { MoreVertical, X } from "lucide-react";
+import { MoreVertical } from "lucide-react";
 
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
@@ -13,6 +13,7 @@ import { ActionRow } from "@/components/ui/action-row";
 import { Button } from "@/components/ui/button";
 import { MobileDetailActions, type DetailAction } from "@/components/app/mobile-redesign/detail-sheet";
 import { ContractFinalizeEndDateField } from "@/components/app/contracts/contract-finalize-end-date-field";
+import { ContractStaffIframeModal } from "@/components/app/contracts/contract-staff-iframe-modal";
 import { cn } from "@/lib/utils";
 
 // The route's authored markup lives in the page and in the contract view components it
@@ -20,7 +21,6 @@ import { cn } from "@/lib/utils";
 const ROUTE_SOURCE_PATHS = [
   require.resolve("./page"),
   path.join(process.cwd(), "src/components/app/contracts/contract-detail-content.tsx"),
-  path.join(process.cwd(), "src/components/app/contracts/contract-staff-iframe-modal.tsx"),
 ];
 const sources = ROUTE_SOURCE_PATHS.map((file) =>
   ts.createSourceFile(path.basename(file), readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
@@ -46,7 +46,7 @@ function evaluate<T>(node: ts.Node, scope: Record<string, unknown>): T {
   const script = ts.transpileModule(`(${node.getText()})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
   }).outputText;
-  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, MobileTwoButtonModal, ContractFinalizeEndDateField, ...modalLook, MoreVertical, X, ...scope }) as T;
+  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, MobileTwoButtonModal, ContractFinalizeEndDateField, ContractStaffIframeModal, ...modalLook, MoreVertical, ...scope }) as T;
 }
 
 function findSurface(component: string) {
@@ -147,13 +147,36 @@ it.each([false, true])("passes the idle re-request label and accessible busyLabe
   }
 });
 
-it.each(["계약 옵션", "닫기"])("renders %s as a 32px icon control with a 44px touch area", (label) => {
-  const node = findNode((node) => ts.isJsxElement(node)
-    && node.openingElement.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
-      && prop.name.getText() === "aria-label" && prop.initializer?.getText() === JSON.stringify(label)));
-  render(evaluate<React.ReactElement>(node, { closeStaffIframe: jest.fn(), onClose: jest.fn() }));
+function expectIconControl(label: string) {
   const button = screen.getByRole("button", { name: label });
   expect(button).toHaveClass("relative", "h-8", "w-8", "after:absolute", "after:-inset-1.5", "after:content-['']");
   expect(button).not.toHaveClass("h-[44px]", "w-[44px]");
   expect(button).toHaveClass("[&_svg]:size-5");
+}
+
+it("renders 계약 옵션 as a 32px icon control with a 44px touch area", () => {
+  const node = findNode((node) => ts.isJsxElement(node)
+    && node.openingElement.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
+      && prop.name.getText() === "aria-label" && prop.initializer?.getText() === JSON.stringify("계약 옵션")));
+  render(evaluate<React.ReactElement>(node, {}));
+  expectIconControl("계약 옵션");
+});
+
+// The close control is the extracted modal's, reached through the route's own conditional so
+// that disconnecting the modal from the route fails here.
+it("renders the staff iframe close control, wired by the route, as a 32px icon control with a 44px touch area", () => {
+  const route = sources[0];
+  let conditional: ts.Node | undefined;
+  (function visit(node: ts.Node) {
+    if (ts.isConditionalExpression(node) && node.condition.getText() === "isStaffIframeOpen") conditional = node;
+    if (!conditional) ts.forEachChild(node, visit);
+  })(route);
+  if (!conditional) throw new Error("Route staff iframe conditional not found");
+  const closeStaffIframe = jest.fn();
+  render(evaluate<React.ReactElement>(conditional, {
+    isStaffIframeOpen: true, STAFF_COMPLETION_IFRAME_ID: "staff-iframe", closeStaffIframe,
+  }));
+  expectIconControl("닫기");
+  fireEvent.click(screen.getByRole("button", { name: "닫기" }));
+  expect(closeStaffIframe).toHaveBeenCalledTimes(1);
 });

@@ -13,6 +13,7 @@ const helper = join(root, 'scripts/ci/isolate-git-env.mjs');
 
 // Every test file that runs git, each with one of its tests that does.
 const suites = {
+  'scripts/agent/packet.test.mjs': 'classic-only final evidence is ready and private',
   'scripts/ci/backend-test-scope.test.mjs': 'only changed backend sources reach Jest and the CLI preserves a path with spaces',
   'scripts/ci/impact-git.test.mjs': 'real divergent PR compares merge-base; rebased head and empty PR remain correct',
   'scripts/ci/impact-qa-handoff.test.mjs': 'isolated UI handoff preserves every case/viewport and emits inert lifecycle argv',
