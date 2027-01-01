@@ -178,7 +178,19 @@ jobs:
             backend/deploy/fallback-server/ci/ci-deployer-contract.test.sh
             bash backend/deploy/fallback-server/ci/ci-deployer.behavior.test.sh
             backend/deploy/ci/wait-database-patches.test.sh
-            node --test backend/deploy/ci/*.test.mjs backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
+            # The static lane owns exactly one file from the deployment glob.
+            shopt -s failglob
+            deployment_tests=()
+            for test_file in backend/deploy/ci/*.test.mjs; do
+              if [[ "$test_file" != backend/deploy/ci/eformsign-backup-raster-mirror-static.test.mjs ]]; then
+                deployment_tests+=("$test_file")
+              fi
+            done
+            if (( ${#deployment_tests[@]} == 0 )); then
+              echo '::error::No integration deployment tests found in backend/deploy/ci'
+              exit 1
+            fi
+            node --test "${deployment_tests[@]}" backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
           ) &
           contracts_pid=$!
 
@@ -273,6 +285,18 @@ jobs:
           --to-schema-datamodel prisma/schema.prisma
           --shadow-database-url "postgresql://postgres@localhost:5432/postgres"
           --exit-code
+
+      - name: Install rclone for static raster mirror contracts
+        if: matrix.lane == 'static'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rclone
+          /usr/bin/rclone version
+
+      - name: Run static raster mirror contracts
+        if: matrix.lane == 'static'
+        run: node --test backend/deploy/ci/eformsign-backup-raster-mirror-static.test.mjs
 
   unit:
     name: backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/2', matrix.shard) }}
