@@ -8,6 +8,7 @@ import {
     IsObject,
     IsOptional,
     IsString,
+    IsUUID,
     Matches,
     MaxLength,
     Min,
@@ -187,6 +188,15 @@ export type FinalizeHeadlessResponseDto = {
 export class ReconcileEformsignDispatchIntentDto {
     @IsIn(["delivered", "not_delivered"])
     outcome!: "delivered" | "not_delivered";
+
+    @IsOptional()
+    @IsUUID()
+    jobId?: string;
+
+    @IsOptional()
+    @IsInt()
+    @Min(1)
+    attemptCount?: number;
 
     @IsString()
     @IsNotEmpty()

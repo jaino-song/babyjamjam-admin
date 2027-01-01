@@ -126,9 +126,70 @@ jobs:
         if: matrix.lane == 'integration'
         run: node --test scripts/ci/migration-idempotency.test.mjs
 
-      - name: Service-record patch replay on disposable PostgreSQL
+      # The authority harness invokes Jest directly and does not run backend pretest.
+      # Finish generating the client before either branch starts.
+      - name: Generate Prisma Client for PostgreSQL authority tests
         if: matrix.lane == 'integration'
-        run: PG_BIN=/usr/lib/postgresql/16/bin backend/scripts/replay-service-record-patch.test.sh
+        run: pnpm --filter ./backend exec prisma generate
+
+      - name: Run deployment contracts and PostgreSQL gates in parallel
+        if: matrix.lane == 'integration'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Give each branch its own process group for runner cancellation.
+          set -m
+          cancel() {
+            trap '' INT TERM
+            local pid
+            while IFS= read -r pid; do
+              kill -TERM -- "-$pid" 2>/dev/null || true
+            done < <(jobs -p)
+            wait -f || true
+            exit "$1"
+          }
+          trap 'cancel 130' INT
+          trap 'cancel 143' TERM
+
+          # Contracts use stubbed services and scratch fixtures. Replay and
+          # authority use separate disposable clusters and read the checkout.
+          (
+            trap 'exit 143' TERM # Let the foreground test finish its cleanup.
+            trap 'printf "::error::Deployment automation contract failed: %s\n" "$BASH_COMMAND" >&2' ERR
+            echo 'Running backend deployment automation contracts'
+            backend/deploy/lightsail/ci-automation-contract.test.sh
+            backend/deploy/lightsail/lightsail-cli.test.sh
+            backend/deploy/fallback-server/contract.test.sh
+            backend/deploy/fallback-server/production-db-identity.test.sh
+            bash backend/deploy/fallback-server/controller/contract.test.sh
+            bash backend/deploy/fallback-server/controller/test-all.sh
+            backend/deploy/fallback-server/ci/workflow-contract.test.sh
+            backend/deploy/fallback-server/ci/ci-deployer-contract.test.sh
+            bash backend/deploy/fallback-server/ci/ci-deployer.behavior.test.sh
+            backend/deploy/ci/wait-database-patches.test.sh
+            node --test backend/deploy/ci/*.test.mjs backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
+          ) &
+          contracts_pid=$!
+
+          (
+            trap 'exit 143' TERM # Let the foreground harness stop its cluster.
+            echo 'Running service-record patch replay on disposable PostgreSQL'
+            PG_BIN=/usr/lib/postgresql/16/bin backend/scripts/replay-service-record-patch.test.sh
+            echo 'Running Eformsign authority and retention PostgreSQL gate'
+            node backend/scripts/run-eformsign-contract-authority-pg.mjs
+          ) &
+          database_pid=$!
+
+          # Handle failures at wait, so errexit stays active inside both branches.
+          contracts_status=0
+          database_status=0
+          wait -f "$contracts_pid" || contracts_status=$?
+          wait -f "$database_pid" || database_status=$?
+          printf 'Integration exit codes: deployment contracts=%s, PostgreSQL gates=%s\n' "$contracts_status" "$database_status"
+          if (( contracts_status != 0 )); then
+            exit "$contracts_status"
+          fi
+          exit "$database_status"
 
       - name: Verify vendored shared runtime
         if: matrix.lane == 'static'
@@ -179,21 +240,6 @@ jobs:
         if: matrix.lane == 'static'
         run: pnpm --filter ./backend run lint
 
-      - name: Verify backend deployment automation contracts
-        if: matrix.lane == 'integration'
-        run: |
-          backend/deploy/lightsail/ci-automation-contract.test.sh
-          backend/deploy/lightsail/lightsail-cli.test.sh
-          backend/deploy/fallback-server/contract.test.sh
-          backend/deploy/fallback-server/production-db-identity.test.sh
-          bash backend/deploy/fallback-server/controller/contract.test.sh
-          bash backend/deploy/fallback-server/controller/test-all.sh
-          backend/deploy/fallback-server/ci/workflow-contract.test.sh
-          backend/deploy/fallback-server/ci/ci-deployer-contract.test.sh
-          bash backend/deploy/fallback-server/ci/ci-deployer.behavior.test.sh
-          backend/deploy/ci/wait-database-patches.test.sh
-          node --test backend/deploy/ci/*.test.mjs backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
-
       # pdfjs-dist is ESM-only and its Jest VM import can outlive a neighboring
       # CommonJS test environment when both suites share a worker. Keep the
       # strict installed-pdf proof in its own Jest process; the regular unit
@@ -204,16 +250,6 @@ jobs:
         run: pnpm --filter ./backend test --runTestsByPath test/services/receipt-pdf-verifier.service.spec.ts --runInBand
         env:
           CI: true
-
-      # The authority harness invokes Jest directly, so it does not run the
-      # backend pretest script. Generate the client on this runner before the gate.
-      - name: Generate Prisma Client for PostgreSQL authority tests
-        if: matrix.lane == 'integration'
-        run: pnpm --filter ./backend exec prisma generate
-
-      - name: Eformsign authority and retention PostgreSQL gate
-        if: matrix.lane == 'integration'
-        run: node backend/scripts/run-eformsign-contract-authority-pg.mjs
 
       # Fails when schema.prisma changed without a corresponding migration.
       # Replays prisma/migrations into the throwaway shadow DB and diffs the

@@ -91,6 +91,7 @@ function world(days = [day(1, "2026-11-06")]) {
         });
     const tx = {
         admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
+        eformsign_doc: { findMany: jest.fn().mockResolvedValue([]) },
         $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
             const text = sql.strings.join("");
             const table = text.match(/FROM "([^"]+)"/)?.[1] ?? "unknown";

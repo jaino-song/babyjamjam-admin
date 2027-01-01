@@ -291,6 +291,34 @@ describe("EformsignDocumentJobWorkerService", () => {
         );
     });
 
+    it("drains later claims after a persisted idle failure while processing a mixed batch", async () => {
+        const idle = job({ contractGeneration: "00000000-0000-0000-0000-000000000011" });
+        const review = job({ id: "00000000-0000-0000-0000-000000000003", jobType: "finalize_document",
+            documentId: "doc-3", payload: { documentId: "doc-3" } });
+        const next = job({ id: "00000000-0000-0000-0000-000000000012" });
+        const claimDue = jest.fn().mockResolvedValueOnce([idle, review]).mockResolvedValueOnce([next]).mockResolvedValue([]);
+        const contractRecovery = { recoverBeforeCreation: jest.fn() };
+        const { worker, repository, dispatch, finalize } = buildWorker({
+            repository: { claimDue },
+            contractRecovery,
+            dispatch: { execute: jest.fn()
+                .mockResolvedValueOnce({ ok: false, idleCreationReleased: true, reason: "contract_gate_timeout", durationMs: 10 })
+                .mockResolvedValueOnce({ ok: true, documentId: "next-contract", durationMs: 10 }) },
+            finalize: { execute: jest.fn().mockResolvedValue({ ok: true, completed: true, documentId: review.documentId, durationMs: 10 }) },
+        });
+
+        await worker.processDueJobs();
+        await worker.processDueJobs();
+        await worker.processDueJobs();
+
+        expect(claimDue.mock.calls).toEqual([[3], [3], [3]]);
+        expect(dispatch.execute).toHaveBeenCalledTimes(2);
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(contractRecovery.recoverBeforeCreation).not.toHaveBeenCalled();
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+        expect(repository.markCompleted).toHaveBeenCalledWith(next.id, next.leaseToken, "next-contract");
+    });
+
     it("retries a pre-send provider failure after authorization: the dispatch_authorized marker is not send evidence", async () => {
         const claimed = job();
         const { worker, repository, dispatch } = buildWorker({
@@ -3673,6 +3701,18 @@ describe("document-job worker Sentry coverage", () => {
                 expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(attempts === 4 ? 1 : 0);
             },
         );
+
+        it("tells the branch about a refusal that follows a waiting notice", async () => {
+            const waiting = await run(jest.fn().mockRejectedValue(problem("DEPENDENCY_UNAVAILABLE")), syncJob(4));
+            const failed = await run(jest.fn().mockRejectedValue(problem("VALIDATION_FAILED")), syncJob(5));
+            const [first, second] = [waiting, failed].map(({ notificationService }) =>
+                notificationService.sendToBranchUsers.mock.calls[0]!);
+            expect(first[1]).toContain("반영 대기");
+            expect(second[1]).toContain("반영 실패");
+            // Same job, so only the outcome keeps the second notice from being dropped as a repeat.
+            expect(waiting.claimed.id).toBe(failed.claimed.id);
+            expect(second[4].dedupe.documentId).not.toBe(first[4].dedupe.documentId);
+        });
 
         it("retries an unexpected error too", async () => {
             const { repository } = await run(jest.fn().mockRejectedValue(new Error("boom")));

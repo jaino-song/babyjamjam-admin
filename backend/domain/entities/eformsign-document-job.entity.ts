@@ -1,3 +1,8 @@
+export interface ContractNonDeliveryConfirmation {
+    intentId: string;
+    attemptCount: number;
+}
+
 export const EFORMSIGN_DOCUMENT_JOB_TYPES = ["create_document", "finalize_document"] as const;
 export const EFORMSIGN_DOCUMENT_JOB_SOURCES = ["staff", "auto_finalize"] as const;
 export const EFORMSIGN_DOCUMENT_JOB_STATUSES = [
@@ -23,6 +28,7 @@ export interface EformsignDocumentJobProps {
     /** Read-only eligibility hint; cancellation rechecks the locked proof. */
     cancellable?: boolean;
     retryable?: boolean;
+    nonDeliveryConfirmation?: ContractNonDeliveryConfirmation;
     contractGeneration?: string | null;
     id: string;
     branchId: string;
@@ -61,6 +67,7 @@ export class EformsignDocumentJobEntity implements EformsignDocumentJobProps {
 
     declare readonly cancellable?: boolean;
     declare readonly retryable?: boolean;
+    declare readonly nonDeliveryConfirmation?: ContractNonDeliveryConfirmation;
     readonly contractGeneration?: string | null;
 
     declare readonly id: string;
