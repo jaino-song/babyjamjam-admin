@@ -142,8 +142,6 @@ For elapsed time, group workflows by PR and tested revision. Measure from
 the earliest workflow creation through the last required check, then through
 the last workflow. Compare revisions with the same selected jobs. A faster
 unit job can leave both times unchanged when another job finishes last.
-For hosted timing comparisons, keep the workload identical across revisions
-by matching the workflows, jobs and test selection.
 
 ## Comparing frontend Jest and backend auth E2E
 
