@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { buildEformsignDispatchBusinessKey } from "application/services/eformsign-dispatch-boundary.service";
-import { CONTRACT_GATE_IDLE_BEFORE_CLICK, ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { CONTRACT_GATE_IDLE_BEFORE_CLICK, ContractRecoveryError, EMBEDDED_CONTRACT_CREATE_EXPOSED } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { CANCELLED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, parseManualClaim } from "domain/entities/eformsign-document-job.entity";
 import { compareAndSetAuthority, type AuthorityState, type AuthorityPatch } from "./eformsign-contract-authority";
 import { isReviewerTempSave } from "domain/utils/eformsign-status-code";
@@ -51,8 +51,18 @@ export async function linkedIntents(tx: Prisma.TransactionClient, a: AuthoritySt
     }
     return rows;
 }
+export function isExposedDraft(row: Pick<Intent, "action" | "uncertainReason">): boolean {
+    return row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED;
+}
+// Exposure outlives the authority and any earlier negative attestation.
+export const unresolvedExposedDraftWhere = {
+    action: "create_draft",
+    uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED,
+    status: { in: ["prepared", "started", "uncertain", "reconciled_not_delivered"] },
+} satisfies Prisma.eformsign_dispatch_intentWhereInput;
+
 export function provenNoEffect(row: Intent, allowIdleCreation = false): boolean {
-    return row.providerDocumentId === null && ((row.status === "prepared" && (row.attemptCount === 0
+    return !isExposedDraft(row) && row.providerDocumentId === null && ((row.status === "prepared" && (row.attemptCount === 0
         || (row.startedAt === null && row.action === "create_draft" && row.reconciliationReason === "draft_released_before_open")
         || (allowIdleCreation && row.startedAt === null && row.attemptCount > 0 && row.action === "create"
             && row.providerAcceptedAt === null && row.providerReceipt === null
@@ -100,7 +110,10 @@ export async function retireProvenNoEffect(tx: Prisma.TransactionClient, a: Auth
     // documents older than the latest pointer. Current refs/draft passed strict
     // no-effect proof above; this classification cannot exempt a current effect.
     const unresolved = await tx.eformsign_dispatch_intent.findFirst({ where: { branchId: a.branchId, clientId: a.clientId,
-        action: { in: ["create", "create_draft"] }, status: { in: ["started", "uncertain"] } }, select: { id: true } });
+        action: { in: ["create", "create_draft"] }, OR: [
+            { status: { in: ["started", "uncertain"] } },
+            unresolvedExposedDraftWhere,
+        ] }, select: { id: true } });
     if (unresolved) return false;
     // Examine every accepted receipt, so an earlier resolved row cannot hide a malformed one.
     const accepted = await tx.eformsign_dispatch_intent.findMany({ where: { branchId: a.branchId, clientId: a.clientId,

@@ -17,9 +17,9 @@ import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { PrismaService } from "infrastructure/database/prisma.service";
 
 import { CANCELLED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, parseManualClaim } from "domain/entities/eformsign-document-job.entity";
-import { ContractRecoveryError, EMBEDDED_CONTRACT_CREATE_EXPOSED } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { lockAuthorityScope } from "../utils/eformsign-contract-authority";
-import { assertLinkedIntent, lockedAuthorityJob } from "../utils/eformsign-contract-authority-release";
+import { assertLinkedIntent, isExposedDraft, lockedAuthorityJob } from "../utils/eformsign-contract-authority-release";
 
 type IntentRow = Prisma.eformsign_dispatch_intentGetPayload<Record<string, never>>;
 
@@ -30,19 +30,6 @@ const sameNullable = <T>(left: T | null | undefined, right: T | null | undefined
     (left ?? null) === (right ?? null);
 
 const reconciliationConflict = () => new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
-
-function isExposedDraft(row: IntentRow): boolean {
-    return row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED;
-}
-
-function hasPostClaimInvestigation(reason: string | null, claimEnd: number, recordedAt: number): boolean {
-    // The existing operator reason carries the UTC timestamp and provider-console findings.
-    const timestamp = /^investigated_at=(\S+)\s+\S/.exec(reason?.trim() ?? "")?.[1];
-    if (!timestamp) return false;
-    const investigatedAt = Date.parse(timestamp);
-    return investigatedAt > claimEnd && investigatedAt <= recordedAt
-        && new Date(investigatedAt).toISOString() === timestamp;
-}
 
 @Injectable()
 export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIntentRepository {
@@ -91,6 +78,8 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
             where: { id: intentId, branchId },
         });
         if (!current) return null;
+        // A pre-fix non-delivery record must not let a new claim erase the exposure.
+        if (isExposedDraft(current)) return { intent: this.toDomain(current), claimed: false };
 
         const nextAttemptCount = current.attemptCount + 1;
         const claimed = await this.prisma.eformsign_dispatch_intent.updateMany({
@@ -98,6 +87,7 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
                 id: intentId,
                 branchId,
                 attemptCount: current.attemptCount,
+                ...(current.action === "create_draft" ? { uncertainReason: current.uncertainReason } : {}),
                 status: {
                     in: [
                         EFORMSIGN_DISPATCH_INTENT_STATUS.PREPARED,
@@ -283,16 +273,12 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
 
     async reconcileForOperator(input: OperatorDispatchIntentReconciliation): Promise<EformsignDispatchIntentEntity | null> {
         if (input.outcome === "delivered" && !input.jobId) return this.reconcile(input);
-        const requestedAt = Date.now();
         try {
             return await this.prisma.$transaction(async tx => {
                 const peek = await tx.eformsign_dispatch_intent.findFirst({
                     where: { id: input.intentId, branchId: input.branchId },
                 });
                 if (!peek) return null;
-                if (input.outcome === "not_delivered" && isExposedDraft(peek)) {
-                    return this.reconcileExposedDraft(tx, input, peek, requestedAt);
-                }
                 if (peek.action !== "create" || peek.clientId === null) {
                     if (input.jobId) throw reconciliationConflict();
                     return this.reconcileIntent(tx, input);
@@ -332,53 +318,15 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
         }
     }
 
-    private async reconcileExposedDraft(
-        tx: Prisma.TransactionClient, input: OperatorDispatchIntentReconciliation, peek: IntentRow, requestedAt: number,
-    ): Promise<EformsignDispatchIntentEntity | null> {
-        if (peek.clientId === null || input.providerDocumentId) throw reconciliationConflict();
-
-        // Use the same client -> authority -> job -> intent order as recovery and retirement.
-        const [authority] = await lockAuthorityScope(tx, input.branchId, [peek.clientId]);
-        if (!authority || authority.draftIntentId !== peek.id
-            || (input.jobId !== undefined && input.jobId !== authority.creationJobId)) throw reconciliationConflict();
-        const job = await lockedAuthorityJob(tx, authority);
-        await tx.$queryRaw(Prisma.sql`SELECT id FROM eformsign_dispatch_intent
-            WHERE id = ${peek.id}::uuid AND branch_id = ${input.branchId}::uuid FOR UPDATE`);
-        const intent = await tx.eformsign_dispatch_intent.findFirst({ where: { id: peek.id, branchId: input.branchId } });
-        if (!intent || !isExposedDraft(intent)) throw reconciliationConflict();
-        assertLinkedIntent(authority, job, intent, "create_draft");
-
-        const claimEnd = authority.claimExpiresAt?.getTime();
-        if (claimEnd === undefined || !intent.uncertainAt
-            || intent.uncertainAt.getTime() >= claimEnd) throw reconciliationConflict();
-        if (claimEnd > requestedAt) {
-            throw new ConflictException(codeOnlyProblemBody("DOCUMENT_DISPATCH_IN_PROGRESS"));
-        }
-        const reason = input.reason.trim().slice(0, 500);
-        if (authority.phase !== "creation_uncertain" || authority.providerDocumentId !== null
-            || authority.humanIntentId !== null || !["failed", "requires_attention"].includes(job.status)
-            || job.leaseToken !== null || job.documentId !== null || parseManualClaim(job.progressStep)
-            || [CANCELLED_PROGRESS_STEP, SUPERSEDED_PROGRESS_STEP, MANUAL_RESOLVED_PROGRESS_STEP].includes(job.progressStep ?? "")
-            || intent.attemptCount !== 1 || input.attemptCount !== intent.attemptCount
-            || !["uncertain", "reconciled_not_delivered"].includes(intent.status)
-            || intent.providerDocumentId !== null || intent.providerAcceptedAt !== null || intent.providerReceipt !== null
-            || !hasPostClaimInvestigation(reason, claimEnd, requestedAt)) throw reconciliationConflict();
-
-        if (intent.status === "reconciled_not_delivered" && intent.reconciledAt && intent.reconciledByUserId
-            && hasPostClaimInvestigation(intent.reconciliationReason, claimEnd, intent.reconciledAt.getTime())) {
-            return this.toDomain(intent);
-        }
-        return this.reconcileIntent(tx, { ...input, reason }, intent);
-    }
-
     private async reconcileIntent(
-        tx: Prisma.TransactionClient, input: ReconcileEformsignDispatchIntentInput, lockedExposedDraft?: IntentRow,
+        tx: Prisma.TransactionClient, input: ReconcileEformsignDispatchIntentInput,
     ): Promise<EformsignDispatchIntentEntity | null> {
-        const row = lockedExposedDraft ?? await tx.eformsign_dispatch_intent.findFirst({
+        const row = await tx.eformsign_dispatch_intent.findFirst({
             where: { id: input.intentId, branchId: input.branchId },
         });
         if (!row) return null;
-        if (input.outcome === "not_delivered" && isExposedDraft(row) && !lockedExposedDraft) throw reconciliationConflict();
+        // The provider editor can still submit after the local claim expires.
+        if (input.outcome === "not_delivered" && isExposedDraft(row)) throw reconciliationConflict();
 
         if (
             input.providerDocumentId
@@ -415,7 +363,6 @@ export class SbEformsignDispatchIntentRepository implements IEformsignDispatchIn
             || (
                 input.outcome === "not_delivered"
                 && row.status === EFORMSIGN_DISPATCH_INTENT_STATUS.RECONCILED_NOT_DELIVERED
-                && !lockedExposedDraft
             )
         ) {
             return this.toDomain(row);

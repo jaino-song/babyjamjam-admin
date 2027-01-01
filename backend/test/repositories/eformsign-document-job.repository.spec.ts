@@ -4,7 +4,7 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
 }));
 import type { Prisma } from "@prisma/client";
 import { ConflictException, HttpException } from "@nestjs/common";
-import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { ContractRecoveryError, EMBEDDED_CONTRACT_CREATE_EXPOSED } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { runtimeFixture, B, J, U, F, data, worker, intentInput, workflowPlan } from "../utils/eformsign-contract-recovery.fixture";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { isEntityChangeHintsSuppressed } from "infrastructure/database/entity-change-suppression";
@@ -1365,14 +1365,15 @@ describe("SbEformsignDocumentJobRepository", () => {
 
             expect(jobs).toHaveLength(1);
             expect(jobs[0]?.clientName).toBe("김산모");
-            const call = queryRaw.mock.calls[0][0];
+            const call = queryRaw.mock.calls[0][0] as Prisma.Sql;
             const statement = sqlText(call);
             expect(statement).toContain(CONTRACT_FRAGMENT_J);
             expect(statement).toContain("j.status IN ('failed', 'requires_attention')");
             expect(statement).toContain("j.completed_at >= ");
             expect(statement).toContain("ORDER BY j.completed_at");
             expect(statement).toContain("LEFT JOIN \"client\" c ON c.id = j.client_id");
-            expect((call as { values: unknown[] }).values).toEqual([since]);
+            const cutoff = call.text.match(/j\.completed_at >= \$(\d+)/);
+            expect(call.values[Number(cutoff?.[1]) - 1]).toEqual(since);
         });
     });
 
@@ -1476,10 +1477,11 @@ describe("SbEformsignDocumentJobRepository", () => {
             ]);
             const list = await repository.listForBranch(branchId, new Date(0));
             expect(list.requiresAttention).toEqual([]); expect(list.recent[0]?.status).toBe("failed");
-            expect(queryRaw.mock.calls[2][0]).toMatchObject({
-                text: expect.stringContaining("j.progress_step IS DISTINCT FROM $3"),
-                values: ["contract_gate_idle_before_click", branchId, "superseded", 50],
-            });
+            const attention = queryRaw.mock.calls[2][0] as Prisma.Sql;
+            const marker = attention.text.match(/j\.progress_step IS DISTINCT FROM \$(\d+)/);
+            expect(attention.values[Number(marker?.[1]) - 1]).toBe("superseded");
+            expect(attention.values).toContain("contract_gate_idle_before_click");
+            expect(attention.values.slice(-3)).toEqual([branchId, "superseded", 50]);
             expect(queryRaw.mock.calls[3][0]).toMatchObject({
                 text: expect.stringContaining("OR j.progress_step = $3"),
                 values: [branchId, new Date(0), "superseded", 50],
@@ -1510,6 +1512,23 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(retryableSql).not.toContain("PRE_SEND_RETRY_EXHAUSTED");
             expect((queryRaw.mock.calls[1][0] as Prisma.Sql).text).toContain("false AS retryable");
             expect(recent.text).toContain("false AS retryable");
+        });
+
+        it("vetoes linked and historical draft exposures in both list actions", async () => {
+            queryRaw.mockResolvedValue([]);
+            await repository.listForBranch(branchId, new Date(0));
+            const statement = queryRaw.mock.calls[2][0] as Prisma.Sql;
+            const [cancellable, retryable] = statement.text.split(/AS cancellable|AS retryable/);
+            for (const action of [cancellable!, retryable!]) {
+                const linked = action.match(/i\.uncertain_reason IS DISTINCT FROM \$(\d+)/);
+                const historical = action.match(/u\.uncertain_reason = \$(\d+)\s+AND u\.status IN \(([^)]+)\)/);
+                expect(statement.values[Number(linked?.[1]) - 1]).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
+                expect(statement.values[Number(historical?.[1]) - 1]).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
+                const statuses = historical?.[2]?.match(/\d+/g)?.map(index => statement.values[Number(index) - 1]);
+                expect(statuses).toEqual(expect.arrayContaining(["prepared", "reconciled_not_delivered"]));
+                expect(statuses).not.toContain("reconciled_delivered");
+                expect(statuses).not.toContain("accepted");
+            }
         });
 
         it("matches the SQL receipt character class to ECMAScript trim whitespace", async () => {

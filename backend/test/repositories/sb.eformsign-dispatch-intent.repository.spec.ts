@@ -1,4 +1,5 @@
 import { ConflictException } from "@nestjs/common";
+import { EMBEDDED_CONTRACT_CREATE_EXPOSED } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { SbEformsignDispatchIntentRepository } from "infrastructure/database/repositories/sb.eformsign-dispatch-intent.repository";
 import { freshManualFixture, B, J, U, principal, workflowPlan } from "../utils/eformsign-contract-recovery.fixture";
 
@@ -61,93 +62,66 @@ describe("operator reconciliation of contract drafts", () => {
             reason: "Provider console showed no document",
         };
         const repository = new SbEformsignDispatchIntentRepository(f.prisma);
-        const reasonAt = (offset: number) =>
-            `investigated_at=${new Date(expiresAt + offset).toISOString()} Provider console showed no document`;
-        return { ...f, authority, draft, expiresAt, input, repository, reasonAt };
+        return { ...f, draft, expiresAt, input, repository };
     }
 
     it("blocks non-delivery while the embedded editor claim is live", async () => {
         const f = await exposeDraft();
         const before = structuredClone(f.state);
         await expect(f.repository.reconcileForOperator(f.input))
-            .rejects.toMatchObject({ response: { code: "DOCUMENT_DISPATCH_IN_PROGRESS" } });
+            .rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
         expect(f.state).toEqual(before);
     });
 
-    it.each([
-        ["missing", undefined],
-        ["before expiry", -1],
-        ["at expiry", 0],
-        ["in the future", 2_001],
-    ] as const)("rejects a provider investigation %s after the claim has ended", async (_label, offset) => {
+    it("blocks non-delivery even with a provider investigation after the claim expired", async () => {
         const f = await exposeDraft();
         jest.setSystemTime(f.expiresAt + 2_000);
+        f.state.jobs[0].payload = null;
         const before = structuredClone(f.state);
         await expect(f.repository.reconcileForOperator({
             ...f.input,
-            reason: offset === undefined ? f.input.reason : f.reasonAt(offset),
-        })).rejects.toBeInstanceOf(ConflictException);
+            jobId: J,
+            reason: `investigated_at=${new Date(f.expiresAt + 1_000).toISOString()} ${f.input.reason}`,
+        })).rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
         expect(f.state).toEqual(before);
-    });
-
-    it("stores post-expiry investigation proof under the authority and intent locks after payload purge", async () => {
-        const f = await exposeDraft();
-        const reconciledAt = new Date(f.expiresAt + 2_000);
-        jest.setSystemTime(reconciledAt);
-        f.state.jobs[0].payload = null;
-        f.sql.length = 0;
-        const input = { ...f.input, jobId: J, reason: f.reasonAt(1_000) };
-        const proof = {
-            status: "reconciled_not_delivered",
-            reconciledOutcome: "not_delivered",
-            reconciledByUserId: U,
-            reconciliationReason: input.reason,
-            reconciledAt,
-        };
-
-        await expect(f.repository.reconcileForOperator(input)).resolves.toMatchObject(proof);
-        expect(f.state.intents.find((row: { id: string }) => row.id === input.intentId)).toMatchObject(proof);
-        expect(f.sql.filter(query => query.text.includes("FOR UPDATE"))
-            .map(query => query.text.match(/FROM (\w+)/)?.[1])).toEqual([
-            "client", "eformsign_contract_authority", "eformsign_document_job", "eformsign_dispatch_intent",
-        ]);
-        jest.setSystemTime(f.expiresAt + 3_000);
-        await expect(f.repository.reconcileForOperator(input)).resolves.toMatchObject(proof);
     });
 
     it("keeps the generic reconciliation path from bypassing the embedded guard", async () => {
         const f = await exposeDraft();
-        await expect(f.repository.reconcile(f.input)).rejects.toBeInstanceOf(ConflictException);
-    });
-
-    it("rechecks the claim under lock when recovery renews it after the initial intent read", async () => {
-        const f = await exposeDraft();
         jest.setSystemTime(f.expiresAt + 2_000);
-        f.prisma.eformsign_dispatch_intent.findFirst.mockImplementationOnce(async () => {
-            f.authority.claimExpiresAt = new Date(f.expiresAt + 600_000);
-            return structuredClone(f.draft);
-        });
-
-        await expect(f.repository.reconcileForOperator({ ...f.input, reason: f.reasonAt(1_000) }))
-            .rejects.toMatchObject({ response: { code: "DOCUMENT_DISPATCH_IN_PROGRESS" } });
-        expect(f.state.intents.find((row: { id: string }) => row.id === f.input.intentId))
-            .toMatchObject({ status: "uncertain", reconciledAt: null });
+        const before = structuredClone(f.state);
+        await expect(f.repository.reconcile(f.input))
+            .rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+        expect(f.state).toEqual(before);
     });
 
-    it("requires the investigated attempt and refreshes an earlier non-delivery without timely proof", async () => {
+    it("fences exposure that appears after the generic reconciliation read", async () => {
+        const f = await exposeDraft();
+        f.prisma.eformsign_dispatch_intent.findFirst.mockResolvedValueOnce({ ...f.draft, uncertainReason: null });
+        const before = structuredClone(f.state);
+        await expect(f.repository.reconcile(f.input))
+            .rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+        expect(f.state).toEqual(before);
+    });
+
+    it("holds a pre-fix non-delivery record until the operator confirms delivery", async () => {
         const f = await exposeDraft();
         Object.assign(f.draft, {
             status: "reconciled_not_delivered", reconciledOutcome: "not_delivered",
             reconciledByUserId: U, reconciledAt: new Date(f.expiresAt - 1), reconciliationReason: f.input.reason,
         });
-        const recordedAt = new Date(f.expiresAt + 2_000);
-        jest.setSystemTime(recordedAt);
-        const input = { ...f.input, reason: f.reasonAt(1_000) };
-        await expect(f.repository.reconcileForOperator({ ...input, attemptCount: 2 }))
-            .rejects.toBeInstanceOf(ConflictException);
-        await expect(f.repository.reconcileForOperator(input)).resolves.toMatchObject({
-            reconciledAt: recordedAt,
-            reconciliationReason: input.reason,
+        jest.setSystemTime(f.expiresAt + 2_000);
+        const before = structuredClone(f.state);
+        await expect(f.repository.reconcileForOperator(f.input))
+            .rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+        await expect(f.repository.claim(f.input.intentId, B)).resolves.toMatchObject({ claimed: false });
+        expect(f.state).toEqual(before);
+
+        await expect(f.repository.reconcileForOperator({
+            ...f.input, outcome: "delivered", providerDocumentId: "confirmed-provider-document",
+        })).resolves.toMatchObject({
+            status: "reconciled_delivered", providerDocumentId: "confirmed-provider-document",
+            uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED,
         });
     });
 
