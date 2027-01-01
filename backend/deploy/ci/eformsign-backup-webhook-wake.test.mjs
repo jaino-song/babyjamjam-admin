@@ -39,9 +39,9 @@ function observeDaemon(f, now) {
     const delivered = () => reports.reduce((count, { readyEvents }) => count + (readyEvents?.delivered ?? 0), 0);
     createInterface({ input: child.stdout }).on('line', (line) => reports.push(JSON.parse(line)));
     child.stderr.on('data', (chunk) => stderr.push(String(chunk)));
-    return { reports, delivered, async stop() {
+    return { reports, delivered, async stop({ exitTimeout = 3_000, socketTimeout = 1_000 } = {}) {
         const signalled = child.kill('SIGTERM');
-        const exit = await bounded(stopped, 3_000);
+        const exit = await bounded(stopped, exitTimeout);
         if (!exit) {
             child.kill('SIGKILL');
             assert.ok(await bounded(stopped, 2_000), 'could not reap fixture daemon after SIGKILL');
@@ -49,7 +49,7 @@ function observeDaemon(f, now) {
         }
         assert.equal(signalled, true, 'fixture daemon exited before SIGTERM');
         assert.deepEqual([...exit, stderr], [0, null, []]);
-        await eventually(() => f.wake.connections === 0, 'notification socket close', 1_000);
+        await eventually(() => f.wake.connections === 0, 'notification socket close', socketTimeout);
     } };
 }
 
@@ -73,12 +73,23 @@ test('the installed daemon turns an in-flight wake into targeted signed-original
     const f = await fixture(t);
     await appendFile(join(f.root, 'clock.mjs'), '\nAbortSignal.any = undefined;\n');
     const daemon = observeDaemon(f);
+    const deliveryTimeout = 60_000;
+    const inspection = { timeout: 15_000 };
+    let heartbeat;
+    let failure;
     try {
         await eventually(() => f.wake.connections === 1, 'notification connection');
         f.wake.send('heartbeat');
         assert.deepEqual(f.calls, []);
         f.wake.send('ready');
-        await eventually(() => f.calls.some(([route]) => route === 'ready-events'), 'startup catch-up');
+        await eventually(async () => {
+            const checkpoint = await f.queue().catch((error) => {
+                if (error.code !== 'ENOENT') throw error;
+            });
+            return checkpoint?.watermark === baseTime;
+        }, 'startup catch-up checkpoint');
+        // Keep the subscribed stream alive while the real tools process both pairs.
+        heartbeat = setInterval(() => f.wake.send('heartbeat'), 5_000);
         const alpha = 'First synthetic document';
         const beta = 'Second synthetic document';
         f.targets.set('first', f.target(v1, f.doc('first', [101, 102], { title: alpha })));
@@ -92,10 +103,11 @@ test('the installed daemon turns an in-flight wake into targeted signed-original
             f.wake.send('wake');
         };
         f.wake.send('wake');
-        await eventually(() => daemon.delivered() === 2,
-            'both targeted deliveries without a third wake');
-        await f.checkCopies(pair('기타', alpha), [[101], [102]]);
-        await f.checkCopies(pair('기타', beta), [[103], [104]]);
+        await eventually(() => daemon.delivered() >= 1, 'first targeted delivery', deliveryTimeout);
+        await eventually(() => daemon.delivered() >= 2, 'both targeted deliveries without a third wake', deliveryTimeout);
+        assert.equal(daemon.delivered(), 2);
+        await f.checkCopies(pair('기타', alpha), [[101], [102]], inspection);
+        await f.checkCopies(pair('기타', beta), [[103], [104]], inspection);
         assert.deepEqual(f.calls.filter(([route]) => route === 'file').map(([, id]) => id),
             ['first-0-101', 'first-1-102', 'second-0-103', 'second-1-104']);
         assert.ok(f.calls.every(([route]) => ['cutoff', 'ready-events', 'ready-documents', 'file'].includes(route)));
@@ -104,14 +116,24 @@ test('the installed daemon turns an in-flight wake into targeted signed-original
         f.event(503, 'second', true, v1, f.wake.cutoff);
         f.wake.cutoff++;
         f.wake.send('wake');
-        await eventually(() => daemon.delivered() === 3,
-            'duplicate processing');
+        await eventually(() => daemon.delivered() >= 3, 'duplicate processing', deliveryTimeout);
+        assert.equal(daemon.delivered(), 3);
         assert.equal(await f.remoteUploads(), before);
         assert.equal(f.calls.filter(([route]) => route === 'file').length, 4);
-        await exec('/usr/bin/flock', ['-n', f.lock, '/usr/bin/true']);
+        await exec('/usr/bin/flock', ['-n', f.lock, '/usr/bin/true'], inspection);
         assert.equal(f.wake.connections, 1);
+        assert.equal(f.wake.openings, 1);
+    } catch (error) {
+        failure = error;
+        throw error;
     } finally {
-        await daemon.stop();
+        clearInterval(heartbeat);
+        try {
+            await daemon.stop({ exitTimeout: 10_000, socketTimeout: 5_000 });
+        } catch (error) {
+            if (!failure) throw error;
+            t.diagnostic(`Daemon cleanup also failed: ${error}`);
+        }
     }
 });
 

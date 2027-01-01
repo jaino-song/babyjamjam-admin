@@ -2,13 +2,12 @@
 
 
 import { redirect, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Calendar, File, Send, User } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
 
 const ALL_FILTER = "전체";
-const DASHBOARD_ROUTE_BODY_CLASS = "mobile-dashboard-route";
 
 import { formatDashboardDueLabel, type DashboardDueGroup } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { dashboardQueryKeys, useDashboardDue } from "@/hooks/useDashboardDue";
@@ -35,6 +34,7 @@ import type {
 import { getMobileClientBadges } from "@/lib/client/badges";
 import { useIssueContract } from "@/hooks/useIssueContract";
 import { compactDashboardBadges, type DashboardStatusBadge } from "./dashboard-badges";
+import { useDashboardRouteBody } from "@/components/app/dashboard/use-dashboard-route-body";
 import "@/components/app/mobile-redesign/redesign.css";
 
 const AVATAR_TONES: NonNullable<ListRow["avatarTone"]>[] = [
@@ -88,12 +88,7 @@ export default function DashboardPage() {
   const user = useInitialUser();
   const [activeFilter, setActiveFilter] = useState<string>(ALL_FILTER);
 
-  useEffect(() => {
-    document.body.classList.add(DASHBOARD_ROUTE_BODY_CLASS);
-    return () => {
-      document.body.classList.remove(DASHBOARD_ROUTE_BODY_CLASS);
-    };
-  }, []);
+  useDashboardRouteBody();
 
   const router = useRouter();
   const queryClient = useQueryClient();

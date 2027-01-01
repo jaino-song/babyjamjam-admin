@@ -449,7 +449,9 @@ fs.appendFileSync(process.env.TEST_EVENTS, JSON.stringify({ call: 'merge', stage
 fs.writeFileSync(args.at(-1), 'merged:' + payloads.join('|'));
 `;
 
-async function fixture(t, { explicit = false, remote = true, real = false, driveBackend = 'local' } = {}) {
+async function fixture(t, {
+    explicit = false, remote = true, real = false, driveBackend = 'local', runTimeout = real ? 45_000 : 12_000,
+} = {}) {
     const home = await fs.mkdtemp(join(tmpdir(), 'eformsign-raster-cli-'));
     t.after(() => fs.rm(home, { recursive: true, force: true }));
     const worker = join(home, 'worker');
@@ -541,7 +543,7 @@ async function fixture(t, { explicit = false, remote = true, real = false, drive
         const command = options.legacyLock ? '/usr/bin/flock' : process.execPath;
         const commandArgs = options.legacyLock ? ['-n', lock, process.execPath, ...nodeArgs] : nodeArgs;
         const result = await exec(command, commandArgs, {
-            timeout: real ? 45000 : 12000,
+            timeout: runTimeout,
             env: { PATH: process.env.PATH, HOME: home, TEST_TOKEN: tokenFile, TEST_DRIVE: drive, TEST_EVENTS: events,
                 TEST_LOCK: lock, TEST_RAW_DRIVE: rawLog, TEST_ORIGINALS: originals, TEST_FAIL: options.fail ?? '',
                 TEST_FAIL_LINK: options.interruptRaw ? 'yes' : '',
@@ -551,7 +553,13 @@ async function fixture(t, { explicit = false, remote = true, real = false, drive
                 TEST_AGGREGATE: JSON.stringify(options.aggregate ?? {}),
                 TEST_INSPECTION: options.inspection ? JSON.stringify(options.inspection) : '',
                 TEST_EXPLICIT: options.explicitRetry || args.includes('--raster-archive') && !args.includes('--rollback') ? 'yes' : '' },
-        }).catch((error) => error);
+        }).catch((error) => {
+            // execFile marks its own timeout kill, even if a handler then exits with a code.
+            if (error.killed) {
+                throw new Error(`Fixture raster CLI timed out after ${runTimeout} ms`);
+            }
+            return error;
+        });
         assert.equal(result.signal ?? result.code ?? 0, code, result.stdout + result.stderr);
         assert.equal(result.stderr, '');
         for (const value of [...SIGNED, TOKEN, originals, publicRoot, 'Synthetic Private Name']) {
@@ -1815,7 +1823,8 @@ test('old and prepared publication receipts each block all legacy operator modes
 
 for (const provider of [true, false]) {
     test('raster recovers a real first hardlink crash for ' + (provider ? 'provider' : 'generic') + ' PDFs before any mirror scan', async (t) => {
-        const f = await fixture(t);
+        // Recovery and invalid-state replay also run the worker's real filesystem checks.
+        const f = await fixture(t, { runTimeout: 45_000 });
         await stand(f, ['--apply'], 0);
         await f.token();
         const metadata = provider ? { providerContract: { signerName: 'Synthetic Private Name', signedDate: '2026-01-02' } } : {};

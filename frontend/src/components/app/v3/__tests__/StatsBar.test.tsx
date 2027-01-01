@@ -122,7 +122,8 @@ describe("StatsBar document jobs card", () => {
 
     const card = screen.getByRole("button", CARD);
     const label = within(card).getByText("전자문서 처리중");
-    expect(card).toHaveClass("[&_[data-slot=stat-mini-label]]:min-h-[calc(34px*var(--glint-ui-scale,1))]");
+    expect(label).toHaveClass("break-words", "leading-[calc(16.8px*var(--glint-ui-scale,1))]");
+    expect(card).not.toHaveClass("[&_[data-slot=stat-mini-label]]:min-h-[calc(34px*var(--glint-ui-scale,1))]");
     await act(async () => { resolveSummary(makeSummary({ unresolvedJobIds: ["job-failed"] })); });
 
     expect(await screen.findByRole("button", { name: "문서 처리 실패 작업 보기" })).toBe(card);

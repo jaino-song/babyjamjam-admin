@@ -4,15 +4,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Link2 } from "lucide-react";
-import { normalizeApiError, type NormalizedApiError, REGISTERABLE_ROLE_OPTIONS } from "@babyjamjam/shared";
+import { CheckCircle, Link2 } from "lucide-react";
+import { normalizeApiError, type NormalizedApiError } from "@babyjamjam/shared";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
 
 import { LinkVerificationStep } from "@/components/auth/link-verification-step";
-import { ActionRow } from "@/components/ui/action-row";
-import { LoadingState } from "@/components/app/ui/LoadingState";
-import { ButtonLoadingContent } from "@/components/ui/button";
-import { FieldLabelRow, fieldMessageId } from "@/components/app/ui/FieldLabelRow";
+import {
+  RegisterAccountStep,
+  RegisterApprovalStep,
+  RegisterProfileStep,
+  RegisterSuccessActions,
+  type RegisterFieldKey,
+} from "@/components/auth/register-steps";
+import { fieldMessageId } from "@/components/app/ui/FieldLabelRow";
 import { useFieldMessages } from "@/hooks/use-field-messages";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { authErrorSlot } from "@/lib/validations/auth-slot-copy";
@@ -193,7 +197,7 @@ export default function RegisterPage() {
 
   // One slot per field: field errors (zod / server) and the shared resolver's
   // message outrank informational status.
-  const slots: Record<AccountField | ProfileField | "role", SlotMessage | null> = {
+  const slots: Record<RegisterFieldKey, SlotMessage | null> = {
     email: pickSlotMessage(
       accountMessages.slot("email"),
       authErrorSlot("email", errors.email),
@@ -226,7 +230,7 @@ export default function RegisterPage() {
       { text: ROLE_HELPER_COPY, tone: "muted" },
     ),
   };
-  const fieldProps = (field: AccountField | ProfileField | "role", inputId: string) => ({
+  const fieldProps = (field: RegisterFieldKey, inputId: string) => ({
     "aria-invalid": slots[field]?.tone === "err" ? (true as const) : undefined,
     "aria-describedby": fieldMessageId(inputId),
   });
@@ -604,16 +608,10 @@ export default function RegisterPage() {
           </div>
         </div>
 
-        <div className="auth-actions auth-success-actions" data-component={`${REGISTER_BASE}_success-actions`}>
-          <button
-            type="button"
-            className="auth-btn full"
-            onClick={() => router.push("/login")}
-            data-component={`${REGISTER_BASE}_success-actions_login-button`}
-          >
-            로그인 페이지로 이동
-          </button>
-        </div>
+        <RegisterSuccessActions
+          data-component={`${REGISTER_BASE}_success-actions`}
+          onLogin={() => router.push("/login")}
+        />
       </div>
     );
   }
@@ -655,233 +653,56 @@ export default function RegisterPage() {
       )}
 
       {currentStep === 1 && (
-        <form className="auth-form auth-step-view active" onSubmit={handleAccountStepNext} data-component={`${REGISTER_ACCOUNT_FORM}`} noValidate>
-          <div className="auth-input-group" data-component={`${REGISTER_ACCOUNT_FORM}_email-field`}>
-            <div className="relative" data-component={`${REGISTER_ACCOUNT_FORM}_email-field_label-row`} data-slot="email-label-row">
-              <FieldLabelRow
-                data-component={`${REGISTER_ACCOUNT_FORM}_email-field`}
-                htmlFor="register-email"
-                label="이메일"
-                message={slots.email?.tone === "pending" ? null : slots.email}
-              />
-              {slots.email?.tone === "pending" ? (
-                <LoadingState
-                  inline
-                  size="sm"
-                  label="이메일 확인 중"
-                  className="absolute right-0 top-0"
-                  data-component={`${REGISTER_ACCOUNT_FORM}_email-field_loading`}
-                />
-              ) : null}
-            </div>
-            <div className="auth-input-wrap" data-component={`${REGISTER_ACCOUNT_FORM}_email-field_input-wrap`}>
-              <input
-                id="register-email"
-                className={`auth-input ${slots.email?.tone === "err" ? "error" : ""}`}
-                type="email"
-                placeholder="example@email.com"
-                autoComplete="email"
-                value={formData.email ?? ""}
-                onChange={handleChange("email")}
-                onFocus={accountMessages.bind("email").onFocus}
-                onBlur={() => {
-                  handleEmailBlur();
-                  accountMessages.bind("email").onBlur();
-                }}
-                disabled={isLoading}
-                {...fieldProps("email", "register-email")}
-              />
-            </div>
-            {isEmailDuplicate && <p role="note" data-component={`${REGISTER_ACCOUNT_FORM}_email-field_note`} data-slot="email-note">{errors.email === EMAIL_DUPLICATE_ERROR
+        <RegisterAccountStep
+          data-component={REGISTER_ACCOUNT_FORM}
+          slots={slots}
+          email={formData.email ?? ""}
+          name={formData.name ?? ""}
+          password={formData.password ?? ""}
+          confirmPassword={formData.confirmPassword ?? ""}
+          emailNote={isEmailDuplicate
+            ? (errors.email === EMAIL_DUPLICATE_ERROR
               ? "로그인하거나 비밀번호 찾기를 이용해 주세요."
-              : "이미 등록된 이메일이에요. 카카오로 가입한 계정이라면 계속 진행해 비밀번호 로그인을 추가할 수 있어요."}</p>}
-          </div>
-
-          <div className="auth-input-group" data-component={`${REGISTER_ACCOUNT_FORM}_name-field`}>
-            <FieldLabelRow
-              data-component={`${REGISTER_ACCOUNT_FORM}_name-field`}
-              htmlFor="register-name"
-              label="이름"
-              message={slots.name}
-            />
-            <input
-              id="register-name"
-              className={`auth-input ${slots.name?.tone === "err" ? "error" : ""}`}
-              type="text"
-              placeholder="이름 입력"
-              autoComplete="name"
-              value={formData.name ?? ""}
-              onChange={handleChange("name")}
-              {...accountMessages.bind("name")}
-              disabled={isLoading}
-              {...fieldProps("name", "register-name")}
-            />
-          </div>
-
-          <div className="auth-input-group" data-component={`${REGISTER_ACCOUNT_FORM}_password-field`}>
-            <FieldLabelRow
-              data-component={`${REGISTER_ACCOUNT_FORM}_password-field`}
-              htmlFor="register-password"
-              label="비밀번호"
-              message={slots.password}
-            />
-            <input
-              id="register-password"
-              className={`auth-input ${slots.password?.tone === "err" ? "error" : ""}`}
-              type="password"
-              placeholder="8자 이상"
-              autoComplete="new-password"
-              value={formData.password ?? ""}
-              onChange={handleChange("password")}
-              {...accountMessages.bind("password")}
-              disabled={isLoading}
-              {...fieldProps("password", "register-password")}
-            />
-          </div>
-
-          <div className="auth-input-group" data-component={`${REGISTER_ACCOUNT_FORM}_password-confirm-field`}>
-            <FieldLabelRow
-              data-component={`${REGISTER_ACCOUNT_FORM}_password-confirm-field`}
-              htmlFor="register-password-confirm"
-              label="비밀번호 확인"
-              message={slots.confirmPassword}
-            />
-            <input
-              id="register-password-confirm"
-              className={`auth-input ${slots.confirmPassword?.tone === "err" ? "error" : ""}`}
-              type="password"
-              placeholder="비밀번호 다시 입력"
-              autoComplete="new-password"
-              value={formData.confirmPassword ?? ""}
-              onChange={handleChange("confirmPassword")}
-              {...accountMessages.bind("confirmPassword")}
-              disabled={isLoading}
-              {...fieldProps("confirmPassword", "register-password-confirm")}
-            />
-          </div>
-
-          <div className="auth-actions" data-component={`${REGISTER_ACCOUNT_FORM}_actions`}>
-            <button
-              type="submit"
-              className="auth-btn full"
-              disabled={isLoading || isCheckingEmailDuplicate}
-              data-component={`${REGISTER_ACCOUNT_FORM}_actions_next-button`}
-            >
-              다음
-              <ChevronRight size={14} strokeWidth={2.5} />
-            </button>
-          </div>
-        </form>
+              : "이미 등록된 이메일이에요. 카카오로 가입한 계정이라면 계속 진행해 비밀번호 로그인을 추가할 수 있어요.")
+            : null}
+          isLoading={isLoading}
+          isCheckingEmailDuplicate={isCheckingEmailDuplicate}
+          bind={accountMessages.bind}
+          fieldProps={fieldProps}
+          onSubmit={handleAccountStepNext}
+          onFieldChange={handleChange}
+          onEmailBlur={handleEmailBlur}
+        />
       )}
 
       {currentStep === 2 && (
-        <form className="auth-form auth-step-view active" onSubmit={handleProfileStepNext} data-component={`${REGISTER_PROFILE_FORM}`} noValidate>
-          <div className="auth-input-group" data-component={`${REGISTER_PROFILE_FORM}_phone-field`}>
-            <FieldLabelRow
-              data-component={`${REGISTER_PROFILE_FORM}_phone-field`}
-              htmlFor="register-phone"
-              label="전화번호"
-              message={slots.phone}
-            />
-            <input
-              id="register-phone"
-              className={`auth-input ${slots.phone?.tone === "err" ? "error" : ""}`}
-              type="tel"
-              placeholder="010-1234-5678"
-              inputMode="numeric"
-              maxLength={13}
-              autoComplete="tel"
-              value={profileData.phone}
-              onChange={(e) => updateProfileField("phone", formatKoreanPhoneNumber(e.target.value))}
-              {...profileMessages.bind("phone")}
-              disabled={isLoading}
-              {...fieldProps("phone", "register-phone")}
-            />
-          </div>
-
-          <div className="auth-input-group" data-component={`${REGISTER_PROFILE_FORM}_birth-field`}>
-            <FieldLabelRow
-              data-component={`${REGISTER_PROFILE_FORM}_birth-field`}
-              htmlFor="register-birth"
-              label="생년월일"
-              message={slots.birthDate}
-            />
-            <input
-              id="register-birth"
-              className={`auth-input ${slots.birthDate?.tone === "err" ? "error" : ""}`}
-              type="text"
-              placeholder="1990-01-01"
-              inputMode="numeric"
-              maxLength={10}
-              autoComplete="bday"
-              value={profileData.birthDate}
-              onChange={(e) => updateProfileField("birthDate", formatIsoDateInput(e.target.value))}
-              {...profileMessages.bind("birthDate")}
-              disabled={isLoading}
-              {...fieldProps("birthDate", "register-birth")}
-            />
-          </div>
-
-          <ActionRow data-slot="auth-actions" className="auth-actions" data-component={`${REGISTER_PROFILE_FORM}_actions`}>
-            <button type="button" className="auth-btn secondary" onClick={handlePreviousStep} disabled={isLoading}>
-              <ChevronLeft size={14} strokeWidth={2.5} />
-              이전
-            </button>
-            <button type="submit" className="auth-btn" disabled={isLoading}>
-              다음
-              <ChevronRight size={14} strokeWidth={2.5} />
-            </button>
-          </ActionRow>
-        </form>
+        <RegisterProfileStep
+          data-component={REGISTER_PROFILE_FORM}
+          slots={slots}
+          phone={profileData.phone}
+          birthDate={profileData.birthDate}
+          isLoading={isLoading}
+          bind={profileMessages.bind}
+          fieldProps={fieldProps}
+          onSubmit={handleProfileStepNext}
+          onPhoneChange={(e) => updateProfileField("phone", formatKoreanPhoneNumber(e.target.value))}
+          onBirthDateChange={(e) => updateProfileField("birthDate", formatIsoDateInput(e.target.value))}
+          onPrevious={handlePreviousStep}
+        />
       )}
 
       {currentStep === 3 && (
-        <form className="auth-form auth-step-view active" onSubmit={handleSubmit} data-component={`${REGISTER_SUBMIT_FORM}`}>
-          <div className="auth-input-group" data-component={`${REGISTER_SUBMIT_FORM}_role-field`}>
-            <FieldLabelRow
-              data-component={`${REGISTER_SUBMIT_FORM}_role-field`}
-              htmlFor="register-role"
-              label="요청 권한"
-              message={slots.role}
-            />
-            <div className="auth-select-wrap" data-component={`${REGISTER_SUBMIT_FORM}_role-field_select-wrap`}>
-              <select
-                id="register-role"
-                className="auth-select"
-                value={profileData.role}
-                onChange={handleProfileChange("role")}
-                disabled={isLoading}
-                {...fieldProps("role", "register-role")}
-              >
-                <option value="">역할을 선택해주세요</option>
-                {REGISTERABLE_ROLE_OPTIONS.map((role) => (
-                  <option key={role.value} value={role.value}>
-                    {role.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="auth-select-chev" size={16} strokeWidth={2.5} aria-hidden="true" />
-            </div>
-          </div>
-
-          <ActionRow data-slot="auth-actions" className="auth-actions" data-component={`${REGISTER_SUBMIT_FORM}_actions`}>
-            <button type="button" className="auth-btn secondary" onClick={handlePreviousStep} disabled={isLoading}>
-              <ChevronLeft size={14} strokeWidth={2.5} />
-              이전
-            </button>
-            <button
-              type="submit"
-              className={`auth-btn${isLoading ? " relative" : ""}`}
-              aria-busy={isLoading || undefined}
-              data-loading={isLoading ? "" : undefined}
-              disabled={isLoading || isCheckingEmailDuplicate}
-              aria-label={isLoading ? "회원가입 처리 중" : "회원가입"}
-              data-component={`${REGISTER_SUBMIT_FORM}_actions_submit-button`}
-            >
-              <ButtonLoadingContent loading={isLoading} loadingLabel="처리 중">회원가입</ButtonLoadingContent>
-            </button>
-          </ActionRow>
-        </form>
+        <RegisterApprovalStep
+          data-component={REGISTER_SUBMIT_FORM}
+          slots={slots}
+          role={profileData.role}
+          isLoading={isLoading}
+          isCheckingEmailDuplicate={isCheckingEmailDuplicate}
+          fieldProps={fieldProps}
+          onSubmit={handleSubmit}
+          onRoleChange={handleProfileChange("role")}
+          onPrevious={handlePreviousStep}
+        />
       )}
 
       <div className="auth-footer-link" data-component={`${REGISTER_BASE}_footer-link`}>
