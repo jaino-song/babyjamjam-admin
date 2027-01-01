@@ -446,7 +446,14 @@ function backendChecksAtBase(job, before) {
     ...baseControls,
     name: 'backend application checks · ${{ matrix.lane }}',
     strategy: {'fail-fast': false, matrix: {lane: ['static', 'integration']}},
-  }, 'backend checks: exact job settings and lane matrix');
+    services: {
+      ...baseControls.services,
+      postgres: {
+        ...baseControls.services.postgres,
+        image: "${{ matrix.lane == 'integration' && '" + baseControls.services.postgres.image + "' || '' }}",
+      },
+    },
+  }, 'backend checks: exact job settings, lane matrix, and services');
 
   const deployment = baseSteps.find(step => step.name === standbyContractStep);
   const replay = baseSteps.find(step => step.name === replayPgStep.name);
@@ -474,7 +481,8 @@ function backendChecksBeforeMatrix() {
 }
 
 function backendStepsAtBase(jobs, previousSteps) {
-  const steps = structuredClone(backendChecksAtBase(jobs.checks, backendChecksBeforeMatrix()));
+  const beforeChecks = backendChecksBeforeMatrix();
+  const steps = structuredClone(backendChecksAtBase(jobs.checks, beforeChecks));
   const contracts = steps.findIndex(step => step.name === 'CI impact routing contracts');
   assert.deepEqual(steps[contracts], {
     name: 'CI impact routing contracts',
@@ -509,7 +517,7 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.deepEqual(stepsWithHistoricalNodePin(job.steps.slice(0, -1), `backend ${id}`), setup,
       'dedicated jobs use the same dependency setup');
   }
-  assert.deepEqual(database.services, jobs.checks.services, 'both jobs keep a dedicated ephemeral PostgreSQL service');
+  assert.deepEqual(database.services, beforeChecks.services, 'real-database keeps the historical ephemeral PostgreSQL service');
   const databaseStep = database.steps.at(-1);
   const { SHARD, ...databaseEnv } = databaseStep.env;
   assert.equal(SHARD, '${{ matrix.shard }}');
@@ -941,6 +949,26 @@ test('backend checks runner pin rejects latest, 26.04, missing and array values'
     assert.throws(()=>assertBackendChecksRunner(mutant.jobs.checks),/backend checks require the installed PG16 runner image/);
   }
 });
+test('backend checks start only the pinned PostgreSQL image on the integration lane', async t => {
+  const before = backendChecksBeforeMatrix();
+  const job = parse(read('backend-ci.yml')).jobs.checks;
+  backendChecksAtBase(job, before);
+
+  const pin = before.services.postgres.image;
+  for (const [label, image] of [
+    ['unconditional image', pin],
+    ['inverted lane', "${{ matrix.lane == 'static' && '" + pin + "' || '' }}"],
+    ['disabled integration', "${{ matrix.lane == 'integration' && '' || '' }}"],
+    ['changed digest', "${{ matrix.lane == 'integration' && 'postgres@sha256:" + '0'.repeat(64) + "' || '' }}"],
+  ]) {
+    await t.test(label, () => {
+      const mutant = structuredClone(job);
+      mutant.services.postgres.image = image;
+      assert.throws(() => backendChecksAtBase(mutant, before), /exact job settings, lane matrix, and services/);
+    });
+  }
+});
+
 test('backend application checks retain their historical contract across both lanes', async t => {
   const file = 'backend-ci.yml';
   const before = backendChecksBeforeMatrix();
