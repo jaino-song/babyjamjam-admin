@@ -86,27 +86,34 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref }}
         run: |
           node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process';
           import { appendFileSync } from 'node:fs';
 
           // Compare exact refs because GitHub expression string comparisons ignore case.
-          const devPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev';
+          const base = process.env.PR_BASE_REF;
+          const shardedPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' &&
+            (base === 'dev' || base === 'preview' || (base?.startsWith('fix/') &&
+              spawnSync('git', ['check-ref-format', 'refs/heads/' + base], { stdio: 'ignore' }).status === 0));
           const devPush = process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/dev';
-          const owner = devPullRequest || devPush ? 'mobile-ci' : 'standalone';
+          const owner = shardedPullRequest || devPush ? 'mobile-ci' : 'standalone';
           appendFileSync(process.env.GITHUB_OUTPUT, 'owner=' + owner + '\n');
           NODE
 
       - name: Report Mobile CI Jest ownership
         if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}
-        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Setup pnpm
-        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}
+        # Run fallback even on resolver failure, which still fails this job.
+        if: ${{ !cancelled() && (steps.jest-owner.outcome == 'failure' || (success() && steps.jest-owner.outputs.owner != 'mobile-ci')) }}
+        id: fallback-pnpm
         uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
         with:
           run_install: false
 
       - name: Set up pnpm cache
-        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}
+        if: ${{ !cancelled() && steps.fallback-pnpm.outcome == 'success' }}
+        id: fallback-cache
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
@@ -114,11 +121,12 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
-        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}
+        if: ${{ !cancelled() && steps.fallback-cache.outcome == 'success' }}
+        id: fallback-install
         run: pnpm install --frozen-lockfile
 
       - name: Unit tests
-        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}
+        if: ${{ !cancelled() && steps.fallback-install.outcome == 'success' }}
         run: pnpm --filter ./mobile test
         env:
           CI: true

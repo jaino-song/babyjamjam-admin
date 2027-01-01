@@ -110,6 +110,26 @@ Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
 stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
 action can retry the fetch. Total checkout time can exceed 20 seconds.
 
+## Mobile Jest measurements
+
+To verify duplicate mobile Jest execution, check the results of both Mobile CI
+Jest shard steps and confirm that the standalone Mobile Unit CI `Unit tests`
+step ran for the same tested SHA. Report queue wait and execution wall time
+separately.
+
+For PRs targeting `dev`, `preview`, or `fix/**` and for pushes to `dev`,
+Mobile CI owns Jest when Mobile Unit CI is triggered. The latter still runs
+the workflow contract gate. On the same tested SHA, expect its ownership
+summary, a skipped standalone `Unit tests` step, and both Mobile CI Jest
+shards (`1/2` and `2/2`) to run. Mobile CI listens on all PR paths for the
+delegated bases, and its protected impact helper selects mobile for every
+Mobile Unit CI PR path, including `mobile/tests`, `mobile/scripts`, and
+root-level mobile config files.
+
+Other events and missing or invalid ownership inputs use standalone Jest. If
+ownership resolution fails, the job still attempts standalone Jest and keeps
+the resolver failure visible in the result.
+
 ## PR runner scheduling
 
 The backend full-flow harness is eligible immediately. Message automation cron,
