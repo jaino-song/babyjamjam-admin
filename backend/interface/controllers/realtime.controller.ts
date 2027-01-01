@@ -5,7 +5,7 @@ import { EntityChangeEventBus, type EntityChangeKind } from "application/service
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { compareCursors, isValidCursor } from "infrastructure/realtime/entity-change-cursor";
 import { ENTITY_CHANGE_TRANSPORT } from "infrastructure/realtime/entity-change-transport";
-import type { DeliveredBatch, EntityChangeTransport, TransportSignal } from "infrastructure/realtime/entity-change-transport";
+import type { DeliveredBatch, EntityChangeTransport, ReplayBatch, TransportSignal } from "infrastructure/realtime/entity-change-transport";
 import { InProcessEntityChangeTransport } from "infrastructure/realtime/in-process-entity-change-transport";
 import { CurrentTenant, TenantGuard } from "infrastructure/tenant";
 
@@ -103,20 +103,27 @@ export class RealtimeController {
                 complete: () => subscriber.complete(),
             });
 
-            const open = (resumed: boolean, replay: DeliveredBatch[]): void => {
+            const open = (resumed: boolean, replay: ReplayBatch[]): void => {
                 ready = true;
                 subscriber.next({ id: idOfPosition(), type: "ready", data: { resumed } });
 
                 const entities = new Set<EntityChangeKind>();
                 let lastVisibleCursor: string | null = null;
+                let replaySettled = resumed;
                 for (const batch of replay) {
                     if (!canDeliverBatch(batch)) continue;
+                    replaySettled &&= batch.branchId !== null && batch.branchId !== "" && batch.replaySettled === true &&
+                        batch.entities.length === 1 && batch.entities[0] === "document";
                     for (const entity of batch.entities) entities.add(entity);
                     lastVisibleCursor = batch.cursor;
                 }
                 if (lastVisibleCursor !== null) {
                     setPosition(lastVisibleCursor);
-                    subscriber.next({ id: idOfPosition(), type: "entity-changed", data: { entities: [...entities] } });
+                    subscriber.next({
+                        id: idOfPosition(),
+                        type: "entity-changed",
+                        data: { entities: [...entities], ...(replaySettled ? { replaySettled: true } : {}) },
+                    });
                 }
 
                 // Live batches the replay already covered are dropped by cursor; the rest follow in order.

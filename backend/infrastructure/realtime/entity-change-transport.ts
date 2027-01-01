@@ -22,6 +22,11 @@ export interface TransportReset {
 
 export type TransportSignal = DeliveredBatch | TransportReset;
 
+export interface ReplayBatch extends DeliveredBatch {
+    /** The transport proved this row was at least 3000ms old when it read the replay. */
+    replaySettled?: true;
+}
+
 /**
  * A resume replays at most this many raw stream rows (all branches, before the controller filters
  * by branch). A client that missed more gets `resumed: false` and one full refetch instead of a
@@ -30,7 +35,7 @@ export type TransportSignal = DeliveredBatch | TransportReset;
  */
 export const REALTIME_REPLAY_LIMIT = 2000;
 
-export type ReplayResult = { honoured: true; batches: DeliveredBatch[] } | { honoured: false };
+export type ReplayResult = { honoured: true; batches: ReplayBatch[] } | { honoured: false };
 
 /**
  * Carries bus batches to every open SSE connection, on this instance and (for Valkey) on the

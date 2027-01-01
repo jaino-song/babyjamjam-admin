@@ -4,12 +4,14 @@ import { useEffect, useRef } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
+import { InvalidationTrackingQueryClient } from "@/lib/queryClient";
 import { isValidRealtimeCursor } from "@/lib/realtime/cursor";
 import {
   allEntityQueryRoots,
   parseEntityChangedKinds,
   queryRootsForKinds,
 } from "@/lib/realtime/entity-query-keys";
+import { isSettledDocumentReplay, observeSettledDocumentReplay } from "./settledDocumentReplay";
 
 const ENDPOINT = "/api/realtime/events";
 
@@ -120,6 +122,7 @@ export function useRealtimeInvalidation(identity: string | null): void {
     let readyTimer: number | null = null;
     // Roots from events still waiting for their follow-up pass.
     let pendingFollowUpRoots: QueryKey[] = [];
+    let replayProof: ReturnType<typeof observeSettledDocumentReplay> = null;
 
     const invalidateRoots = (roots: readonly QueryKey[]) => {
       for (const queryKey of roots) {
@@ -164,6 +167,8 @@ export function useRealtimeInvalidation(identity: string | null): void {
 
     const closeSource = () => {
       clearReadyTimer();
+      replayProof?.stop();
+      replayProof = null;
       if (source) {
         source.close();
         source = null;
@@ -210,7 +215,10 @@ export function useRealtimeInvalidation(identity: string | null): void {
         followUpTimer = null;
         const trailingRoots = pendingFollowUpRoots;
         pendingFollowUpRoots = [];
-        invalidateRoots(trailingRoots);
+        const proof = replayProof;
+        replayProof = null;
+        if (proof) proof.invalidateFollowUp(trailingRoots);
+        else invalidateRoots(trailingRoots);
       }, FOLLOW_UP_INVALIDATE_MS);
     };
 
@@ -252,6 +260,7 @@ export function useRealtimeInvalidation(identity: string | null): void {
         let sawMessage = false;
         let sawReady = false;
         let refreshedAll = false;
+        let replayReadyId: string | null = null;
 
         // At most one full refresh per reopen, however many reasons pile up.
         const refreshAllOnce = () => {
@@ -289,6 +298,7 @@ export function useRealtimeInvalidation(identity: string | null): void {
           resetHeartbeat();
           const isFirstMessage = !sawMessage;
           sawMessage = true;
+          replayReadyId = null;
           let refreshedByThis = false;
           if (isReopen && sentCursor !== null && isFirstMessage && type !== "ready" && !refreshedAll) {
             // A resuming connection that does not open with `ready` is an old
@@ -299,7 +309,12 @@ export function useRealtimeInvalidation(identity: string | null): void {
           if (type === "ready") {
             sawReady = true;
             clearReadyTimer();
-            const resumed = parseReadyResumed((event as MessageEvent).data);
+            const { data, lastEventId } = event as MessageEvent;
+            const resumed = parseReadyResumed(data);
+            if (isFirstMessage && isReopen && sentCursor !== null && !refreshedAll &&
+                resumed && isValidRealtimeCursor(lastEventId)) {
+              replayReadyId = lastEventId;
+            }
             if (isReopen && !resumed && !refreshedAll) {
               refreshAllOnce();
               refreshedByThis = true;
@@ -328,12 +343,23 @@ export function useRealtimeInvalidation(identity: string | null): void {
 
         next.addEventListener("entity-changed", (event) => {
           if (source !== next) return;
+          const readyId = replayReadyId;
           onMessage("entity-changed", event);
-          const roots = queryRootsForKinds(
-            parseEntityChangedKinds((event as MessageEvent).data),
-          );
+          const { data, lastEventId } = event as MessageEvent;
+          const roots = queryRootsForKinds(parseEntityChangedKinds(data));
           if (roots.length === 0) return;
-          invalidateRoots(roots);
+          const proof = readyId !== null && isValidRealtimeCursor(lastEventId) &&
+            lastEventId !== readyId && lastEventId !== sentCursor &&
+            isSettledDocumentReplay(data) && replayProof === null &&
+            queryClient instanceof InvalidationTrackingQueryClient
+            ? observeSettledDocumentReplay(queryClient, roots, pendingFollowUpRoots)
+            : null;
+          if (proof) {
+            replayProof = proof;
+            proof.invalidateImmediately();
+          } else {
+            invalidateRoots(roots);
+          }
           scheduleFollowUp(roots);
         });
 
