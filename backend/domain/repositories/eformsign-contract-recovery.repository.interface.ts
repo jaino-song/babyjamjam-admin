@@ -8,6 +8,9 @@ export const CONTRACT_GATE_IDLE_BEFORE_CLICK = "contract_gate_idle_before_click"
 export const DOCUMENT_JOB_STALE_LEASE_MS = 5 * 60_000;
 export const EMBEDDED_CONTRACT_CREATE_EXPOSED = "embedded_contract_create_exposed";
 
+// The final bracket keeps the compose DTO format compatible. The marker distinguishes legacy random suffixes.
+export const embeddedContractTitleSuffix = (jobId: string) => ` [job] [${jobId.replaceAll("-", "").toLowerCase()}]`;
+
 export interface ContractWorkerContext { jobId: string; leaseToken: string; contractGeneration: string }
 export interface ContractRecoveryClaim { jobId: string; branchId: string; userId: string; claimEpoch: bigint }
 export interface ContractRecoveryState {
@@ -17,7 +20,10 @@ export interface ContractRecoveryState {
     payloadExpiresAt: number;
     hasReleasedDraft?: true;
     /** Internal provider-read context only; never returned in a response DTO. Contains no contact payload. */
-    verificationOnly?: { documentId: string; templateId: string; companyId?: string; creatorId?: string; workflow?: unknown };
+    verificationOnly?: {
+        documentId: string; templateId: string; companyId?: string; creatorId?: string; workflow?: unknown;
+        embeddedExposure?: { intentId: string; exposedAt: Date };
+    };
     embeddedCreate?: { intentId: string; title: string };
     creationIntent: EformsignDispatchIntentEntity | null; draftIntent: EformsignDispatchIntentEntity | null;
 }
@@ -32,6 +38,10 @@ export interface ContractDraftDispatch {
     dispatchDraft(input: { documentOption: Record<string, unknown>; beforeOpen: () => Promise<boolean> }): Promise<
         { ok: true; candidateDocumentId: string; durationMs: number } | { ok: false; reason: string; uncertain: boolean; durationMs: number }
     >;
+}
+export function matchesEmbeddedContractExposure(jobId: string, exposedAt: Date, evidence: ContractDocumentEvidence): boolean {
+    return evidence.documentName?.endsWith(embeddedContractTitleSuffix(jobId)) === true
+        && evidence.createdAt >= exposedAt && evidence.updatedAt >= evidence.createdAt;
 }
 export class ContractRecoveryError extends Error {
     constructor(readonly code: string, readonly status = 409, readonly reason?: string, readonly expiresAt?: Date) { super(code); }

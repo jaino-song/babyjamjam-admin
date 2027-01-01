@@ -1,5 +1,4 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
-import { randomBytes } from "node:crypto";
 import { EformsignDocumentSnapshotService } from "./eformsign-document-snapshot.service";
 import { AreaTemplateService } from "./area-template.service";
 import { EformsignService } from "./eformsign.service";
@@ -8,7 +7,8 @@ import { EformsignCredentialBoundary, assertEformsignProviderCapability, type Ef
 import { parseEformsignTemplateWorkflow, type EformsignTemplateWorkflow } from "application/utils/eformsign-template-workflow";
 import type { ContractDataDto, EmbeddedContractPrefill } from "application/dto/contract.dto";
 import { EFORMSIGN_CLIENT_REPOSITORY, type EformsignApiDocumentResponse, type IEformsignClientRepository } from "domain/repositories/eformsign.client.interface";
-import { EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, EFORMSIGN_CONTRACT_DRAFT_DISPATCH, EMBEDDED_CONTRACT_CREATE_EXPOSED, assertEmbeddedContractCreateWindow, ContractRecoveryError,
+import { EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, EFORMSIGN_CONTRACT_DRAFT_DISPATCH, EMBEDDED_CONTRACT_CREATE_EXPOSED, assertEmbeddedContractCreateWindow,
+    embeddedContractTitleSuffix, matchesEmbeddedContractExposure, ContractRecoveryError,
     type IEformsignContractRecoveryRepository, type ContractDraftDispatch, type ContractRecoveryState,
     type ContractRecoveryClaim, type ContractWorkerContext, type ContractDocumentEvidence } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { eformsignExpiryDateFromRemainingDays } from "domain/utils/eformsign-expiry-date";
@@ -22,7 +22,7 @@ const publicId = (value: unknown): value is string => typeof value === "string" 
 function unsupported(reason = "document_mismatch"): never { throw new ContractRecoveryError("RECOVERY_UNSUPPORTED", 409, reason); }
 type Context = { options: Record<string, unknown>; companyId: string; creatorId: string; templateId: string; workflow: EformsignTemplateWorkflow };
 
-function embeddedPrefill(context: Context, customerName: string): EmbeddedContractPrefill {
+function embeddedPrefill(context: Context, customerName: string, jobId: string): EmbeddedContractPrefill {
     const prefill = object(context.options["prefill"]);
     const baseTitle = prefill?.["document_name"];
     if (typeof baseTitle !== "string" || !baseTitle || !Array.isArray(prefill?.["fields"]) || !Array.isArray(prefill["recipients"])) unsupported("draft_unavailable");
@@ -40,7 +40,7 @@ function embeddedPrefill(context: Context, customerName: string): EmbeddedContra
             || (sms !== undefined && typeof sms !== "string") || typeof use_sms !== "boolean" || (use_mail !== undefined && typeof use_mail !== "boolean")) unsupported("draft_unavailable");
         return { step_idx, step_type, name, id, use_sms, ...(sms === undefined ? {} : { sms }), ...(use_mail === undefined ? {} : { use_mail }) };
     });
-    const document_name = `${customerName.startsWith("QA-") ? "QA-" : ""}${baseTitle} [${randomBytes(16).toString("hex")}]`;
+    const document_name = `${customerName.startsWith("QA-") ? "QA-" : ""}${baseTitle}${embeddedContractTitleSuffix(jobId)}`;
     return { document_name, fields, recipients };
 }
 
@@ -212,7 +212,7 @@ export class EformsignDocumentJobManualRecoveryService {
         const customer = context.workflow.recipients.find(recipient => recipient.identity === "customer");
         const recipients = doc.current_status.step_recipients;
         const recipient = Array.isArray(recipients) && recipients.length === 1 ? recipients[0] : undefined;
-        if (typeof name !== "string" || !name || !customerPhone || !caretakerPhone || !customer || evidence.expired
+        if (typeof name !== "string" || !name || !customerPhone || !caretakerPhone || !customer
             || fieldValue(doc, "이용자 성명") !== name || contact(fieldValue(doc, "이용자 연락처")) !== customerPhone
             || contact(fieldValue(doc, "제공인력 1 연락처")) !== caretakerPhone) unsupported();
 
@@ -237,6 +237,23 @@ export class EformsignDocumentJobManualRecoveryService {
         this.invalidate(state.branchId);
         return true;
     }
+    private async verifyExpiredEmbedded(
+        state: ContractRecoveryState,
+        saved: NonNullable<ContractRecoveryState["verificationOnly"]>,
+        claim: ContractRecoveryClaim,
+        credentials: EformsignProviderCredentials,
+        fresh: () => void,
+    ): Promise<boolean> {
+        const exposure = saved.embeddedExposure;
+        if (!exposure) unsupported();
+        const context = await this.context(state, credentials, fresh);
+        const { evidence } = await this.evidence(credentials, context, saved.documentId, fresh);
+        if (!matchesEmbeddedContractExposure(state.jobId, exposure.exposedAt, evidence)) unsupported();
+        if (!evidence.confirmed) return false;
+        await this.repository.completeManual(claim, evidence, exposure.intentId);
+        this.invalidate(state.branchId);
+        return true;
+    }
     async open(jobId: string, principal: EformsignProviderPrincipal, embeddedCreate = false) {
         assertEformsignProviderCapability(principal, "contract.dispatch");
         if (!principal.userId) throw new ContractRecoveryError("AUTH_REQUIRED", 401);
@@ -247,6 +264,10 @@ export class EformsignDocumentJobManualRecoveryService {
             if (["verified", "closed"].includes(state.phase) || state.embeddedCreate) return { kind: "verify_only" as const, ...response };
             return this.withCredentials(principal, async credentials => {
                 if (state.verificationOnly) {
+                    if (state.verificationOnly.embeddedExposure) {
+                        await this.verifyExpiredEmbedded(state, state.verificationOnly, claim, credentials, fresh);
+                        return { kind: "verify_only" as const, ...response };
+                    }
                     const context = await this.context(state, credentials, fresh);
                     const { evidence } = await this.evidence(credentials, context, state.verificationOnly.documentId, fresh);
                     if (!state.providerDocumentId) state = await this.repository.bindDocument(claim, evidence, state.draftIntent?.providerDocumentId ? state.draftIntent.id : undefined);
@@ -284,7 +305,7 @@ export class EformsignDocumentJobManualRecoveryService {
                         assertEmbeddedContractCreateWindow(state.payloadExpiresAt, state.claimExpiresAt);
                         const customerName = object(state.payload["contractData"])?.["customerName"];
                         if (!this.provider.findDocumentsByTitle || typeof customerName !== "string" || !customerName) unsupported("draft_unavailable");
-                        const prefill = embeddedPrefill(context, customerName);
+                        const prefill = embeddedPrefill(context, customerName, state.jobId);
                         try {
                             assertEformsignCreationOptions({ mode: context.options["mode"], prefill });
                         } catch (error) {
@@ -352,6 +373,11 @@ export class EformsignDocumentJobManualRecoveryService {
             if (["verified", "closed"].includes(state.phase)) return { kind: "verified" as const, jobId, claimEpoch: epoch.toString() };
             if (state.embeddedCreate) {
                 const verified = await this.withCredentials(principal, credentials => this.verifyEmbedded(state, claim, credentials, fresh));
+                return { kind: verified ? "verified" as const : "pending" as const, jobId, claimEpoch: epoch.toString() };
+            }
+            const saved = state.verificationOnly;
+            if (saved?.embeddedExposure) {
+                const verified = await this.withCredentials(principal, credentials => this.verifyExpiredEmbedded(state, saved, claim, credentials, fresh));
                 return { kind: verified ? "verified" as const : "pending" as const, jobId, claimEpoch: epoch.toString() };
             }
             if (!state.providerDocumentId || !["human_exposed", "creation_uncertain", "document_ready"].includes(state.phase)) unsupported("unverified_creation");
