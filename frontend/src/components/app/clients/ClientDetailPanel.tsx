@@ -4,7 +4,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
-import dynamic from "next/dynamic";
 import {
     CONTRACT_VOID_COPY,
     CONTRACT_VOID_ROW_LABEL,
@@ -78,6 +77,7 @@ import { subscribeServiceRecordRevisionSync } from "@/features/service-records/r
 import { dashboardQueryKeys } from "@/hooks/useDashboardStats";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
@@ -97,10 +97,17 @@ import {
 } from "@/components/app/v3";
 import { formatKoreanPhoneNumber, normalizeKoreanPhoneLookupKey } from "@/lib/phone";
 import { mapDocStatusLabel, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
+import { extractCustomerSignedTimestamp, extractDocumentFieldValue } from "@/lib/eformsign/document-details";
+import {
+    CONTRACT_END_DATE_ALIASES,
+    CONTRACT_START_DATE_ALIASES,
+    extractFieldDate,
+} from "@/lib/eformsign/contract-field-dates";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { eformsignApi, type EformsignLinkConfirmation, type LocalEformsignDocRecord } from "@/services/api";
 import { ServiceRecordLinkResetDialog, type ServiceRecordLinkResetSelection } from "@/components/app/clients/ServiceRecordLinkResetDialog";
+import { ClientDocumentReviewCard, type ClientDocumentRow } from "@/components/app/clients/ClientDocumentReviewCard";
 import { ContractReviewEditDialog } from "@/components/app/clients/ContractReviewEditDialog";
 import { ContractLinkConfirmDialog } from "@/components/app/clients/ContractLinkConfirmDialog";
 import {
@@ -132,18 +139,9 @@ import {
     type ClientDetailUnresolved,
 } from "@/components/app/clients/ClientDetailUnresolvedContent";
 import { SessionCutValue } from "./SessionCutValue";
-import { CalendarClock, TriangleAlert, Users } from "lucide-react";
+import { CalendarClock, ChevronDown, Pencil, TriangleAlert, Users } from "lucide-react";
 
 const SOURCE_COMPONENT = "ClientDetailPanel";
-
-// Loaded on demand (client only) like the e-documents page does.
-const ContractDocumentPreviewModal = dynamic(
-    () =>
-        import("@/components/app/contracts/ContractDocumentPreviewModal").then(
-            (module) => module.ContractDocumentPreviewModal,
-        ),
-    { ssr: false },
-);
 
 const CLIENT_DETAIL_TABS = [
     { key: "basic", label: "기본 정보" },
@@ -172,43 +170,6 @@ const formatDateTime = (dateStr: string | null): string => {
         hour: "2-digit",
         minute: "2-digit",
     });
-};
-
-const DOCUMENT_STATUS_BADGE_STATUS = {
-    "서명 대기": "pending",
-    "알 수 없음": "pending",
-    "서명 완료": "signed",
-    "검토 필요": "review",
-    // Unreachable from this panel — its documents are fetched by client id, so
-    // every one of them is claimed by definition. Present because the label map
-    // is exhaustive, and mapped like 검토 필요 so that if a path ever does reach
-    // here the row reads as needing attention rather than as a draft.
-    "고객 등록 필요": "review",
-    "계약 완료": "completed",
-    // eformsign 040/045: cancellation requested, not done — warning tone, same as 검토 필요.
-    "철회 요청됨": "review",
-    // eformsign 042/090: revoked, terminal — danger tone (the expired token), distinct label.
-    "철회됨": "expired",
-    // eformsign 071: rejected by the provider's reviewer, not terminal — the solid burgundy badge.
-    "반려됨": "rejected_by_reviewer",
-    "기간 만료": "expired",
-    // 계약 파기 (BJJ-439): inactive, not an error — the pending badge status is the neutral tone.
-    "파기됨": "pending",
-} satisfies Record<DocumentStatusLabel, Parameters<typeof StatusBadge>[0]["status"]>;
-
-/**
- * The preview modal reads only id, name, number, created date and template name of the
- * snake_case document; the panel's camelCase record carries all five.
- */
-const toPreviewDocument = (doc: LocalEformsignDocRecord): EformsignDocument => {
-    const createdAt = Date.parse(doc.createdDate);
-    return {
-        id: doc.documentId,
-        document_name: doc.documentName || doc.stepRecipientName || "계약서",
-        document_number: doc.documentNumber ?? "",
-        created_date: Number.isNaN(createdAt) ? 0 : createdAt,
-        template: doc.templateName ? { name: doc.templateName } : undefined,
-    } as EformsignDocument;
 };
 
 const getErrorResponseStatus = (error: unknown): number | undefined => {
@@ -814,6 +775,54 @@ function ClientContractLinkConfirmations({
     );
 }
 
+/** A withdrawn 제공기록지 document has nothing to read or review. */
+const HIDDEN_RECORD_DOCUMENT_STATUSES: ReadonlySet<string> = new Set(["voided", "revoked"]);
+
+/** Statuses with nothing left to do, so an older contract in one of them is only kept for reference. */
+const FINISHED_CONTRACT_LABELS: ReadonlySet<DocumentStatusLabel> = new Set(["계약 완료", "철회됨", "기간 만료", "파기됨"]);
+
+/** The newest contract always stays open; an older one moves under 이전 계약서 once it is finished. */
+function splitClientContracts(
+    docs: LocalEformsignDocRecord[],
+    getStatusLabel: (doc: LocalEformsignDocRecord) => DocumentStatusLabel,
+) {
+    const newestFirst = [...docs].sort((a, b) => (Date.parse(b.createdDate) || 0) - (Date.parse(a.createdDate) || 0));
+    const isPrevious = (doc: LocalEformsignDocRecord, index: number) =>
+        index > 0 && FINISHED_CONTRACT_LABELS.has(getStatusLabel(doc));
+    return {
+        current: newestFirst.filter((doc, index) => !isPrevious(doc, index)),
+        previous: newestFirst.filter(isPrevious),
+    };
+}
+
+function buildContractRows(
+    doc: LocalEformsignDocRecord,
+    detail: EformsignDocument | undefined,
+    { isArchived, isVoided }: { isArchived: boolean; isVoided: boolean },
+): ClientDocumentRow[] {
+    const signedAt = extractCustomerSignedTimestamp(detail);
+    const startDate = extractFieldDate(detail, CONTRACT_START_DATE_ALIASES);
+    const endDate = extractFieldDate(detail, CONTRACT_END_DATE_ALIASES);
+    return [
+        { label: "문서번호", value: doc.documentNumber || "-" },
+        { label: "발송일", value: formatDateTime(doc.createdDate) },
+        // These three come from the document's own detail, which an archived card does not read.
+        ...(isArchived ? [] : [
+            { label: "이용자 서명완료일", value: signedAt === null ? "-" : formatDateTime(new Date(signedAt).toISOString()) },
+            { label: "계약 기간", value: startDate && endDate ? `${startDate} ~ ${endDate}` : "-" },
+            { label: "본인부담금", value: formatPrice(extractDocumentFieldValue(detail, ["본인부담금", "actualPrice"])) },
+        ]),
+        {
+            label: "수신 연락처",
+            value: doc.stepRecipientSms ? formatKoreanPhoneNumber(doc.stepRecipientSms) : "-",
+        },
+        ...(isVoided ? [{
+            label: CONTRACT_VOID_ROW_LABEL,
+            value: `${formatDateTime(doc.voidedAt ?? null)} · ${doc.voidedByName?.trim() || CONTRACT_VOIDED_BY_UNKNOWN_LABEL}`,
+        }] : []),
+    ];
+}
+
 function ClientContractsList({
     clientId,
     clientName,
@@ -825,6 +834,7 @@ function ClientContractsList({
     dataComponentPrefix,
     onCreateContract,
     hasPendingLinkConfirmations = false,
+    isActive,
 }: {
     clientId: number;
     clientName: string;
@@ -837,6 +847,8 @@ function ClientContractsList({
     onCreateContract?: () => void;
     /** A contract waits for link confirmation above this list, so "no contracts" would be untrue. */
     hasPendingLinkConfirmations?: boolean;
+    /** The contracts tab is open: each current contract's detail is read only then. */
+    isActive: boolean;
 }) {
     // Display-only: the built-in calendar stands in until the branch calendar loads.
     const { calendar } = useBusinessDayCalendar();
@@ -846,7 +858,6 @@ function ClientContractsList({
     const { toast } = useToast();
     const [voidTargetId, setVoidTargetId] = useState<string | null>(null);
     const [editTargetId, setEditTargetId] = useState<string | null>(null);
-    const [previewDoc, setPreviewDoc] = useState<LocalEformsignDocRecord | null>(null);
 
     const invalidateAfterVoidAttempt = () => {
         void queryClient.invalidateQueries({ queryKey: clientContractDocsQueryKey(clientId) });
@@ -939,6 +950,72 @@ function ClientContractsList({
         );
     }
 
+    // The backend stamps displayStatus at serve time; the local derivation
+    // only backstops payloads that predate the field.
+    const getStatusLabel = (doc: LocalEformsignDocRecord): DocumentStatusLabel => doc.voidedAt
+        ? "파기됨"
+        : mapDocStatusLabel(
+            { status_type: doc.statusType, step_type: doc.stepType, step_name: doc.stepName },
+            doc.contractEndDate ?? null,
+            doc.displayStatus,
+            calendar,
+        );
+    const { current, previous } = splitClientContracts(docs, getStatusLabel);
+
+    const renderCard = (doc: LocalEformsignDocRecord, isArchived: boolean) => {
+        const statusLabel = getStatusLabel(doc);
+        const isVoided = statusLabel === "파기됨";
+        // The shared rule decides on the stamped status; the visible label is checked too so a
+        // payload without displayStatus never offers the button on a 철회됨 / 기간 만료 card.
+        const isVoidable =
+            isContractVoidable({ displayStatus: doc.displayStatus ?? "", voidedAt: doc.voidedAt }) &&
+            statusLabel !== "철회됨" &&
+            statusLabel !== "기간 만료" &&
+            !isVoided;
+        const isReviewEditable =
+            canEditContracts &&
+            doc.documentKind === "contract" &&
+            isContractReviewEditStep(doc.statusType, doc.stepType) &&
+            statusLabel === "검토 필요";
+
+        return (
+            <ClientDocumentReviewCard
+                key={doc.documentId}
+                data-component={`${dataComponentPrefix}-contracts-card`}
+                kind="contract"
+                clientId={clientId}
+                clientName={clientName}
+                doc={doc}
+                isActive={isActive}
+                isArchived={isArchived}
+                renderRows={(detail) => buildContractRows(doc, detail, { isArchived, isVoided })}
+                leadingActions={isReviewEditable ? (
+                    <Button
+                        type="button"
+                        variant="neutral"
+                        size="sm"
+                        data-component={`${dataComponentPrefix}-contracts-card_edit`}
+                        onClick={() => setEditTargetId(doc.documentId)}
+                    >
+                        <Pencil className="h-4 w-4" aria-hidden="true" />
+                        {CONTRACT_REVIEW_EDIT_COPY.action}
+                    </Button>
+                ) : undefined}
+                trailingActions={isVoidable ? (
+                    <Button
+                        type="button"
+                        variant="negative-outline"
+                        size="sm"
+                        data-component={`${dataComponentPrefix}-contracts-card_void`}
+                        onClick={() => setVoidTargetId(doc.documentId)}
+                    >
+                        {CONTRACT_VOID_COPY.action}
+                    </Button>
+                ) : undefined}
+            />
+        );
+    };
+
     return (
         <div data-component={`${dataComponentPrefix}-contracts-list`} className="space-y-3">
             {isError ? (
@@ -950,103 +1027,31 @@ function ClientContractsList({
                     isRetrying={isRetrying}
                 />
             ) : null}
-            {docs.map((doc) => {
-                // The backend stamps displayStatus at serve time; the local derivation
-                // only backstops payloads that predate the field.
-                const statusLabel = mapDocStatusLabel(
-                    {
-                        status_type: doc.statusType,
-                        step_type: doc.stepType,
-                        step_name: doc.stepName,
-                    },
-                    doc.contractEndDate ?? null,
-                    doc.displayStatus,
-                    calendar,
-                );
-                const isVoided = Boolean(doc.voidedAt) || doc.displayStatus === "voided";
-                // The shared rule decides on the stamped status; the visible label is checked too so a
-                // payload without displayStatus never offers the button on a 철회됨 / 기간 만료 card.
-                const isVoidable =
-                    isContractVoidable({ displayStatus: doc.displayStatus ?? "", voidedAt: doc.voidedAt }) &&
-                    statusLabel !== "철회됨" &&
-                    statusLabel !== "기간 만료" &&
-                    statusLabel !== "파기됨";
-                const isReviewEditable =
-                    canEditContracts &&
-                    doc.documentKind === "contract" &&
-                    isContractReviewEditStep(doc.statusType, doc.stepType) &&
-                    statusLabel === "검토 필요" &&
-                    !isVoided;
-                return (
-                    <InfoCard
-                        key={doc.documentId}
-                        title={doc.stepRecipientName || "계약서"}
-                        data-component={`${dataComponentPrefix}-contracts-card`}
+            {current.map((doc) => renderCard(doc, false))}
+            {previous.length > 0 ? (
+                <Collapsible data-component={`${dataComponentPrefix}-contracts-previous`}>
+                    <CollapsibleTrigger
+                        data-component={`${dataComponentPrefix}-contracts-previous_trigger`}
+                        className="group w-full justify-between rounded-[16px] border border-v3-border bg-white p-[calc(16px*var(--glint-ui-scale,1))] text-left"
                     >
-                        <InfoRow
-                            label="상태"
-                            value={
-                                <StatusBadge
-                                    status={DOCUMENT_STATUS_BADGE_STATUS[statusLabel]}
-                                    label={statusLabel}
-                                />
-                            }
+                        <span className="min-w-0">
+                            <span className="block text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">
+                                이전 계약서 {previous.length}건
+                            </span>
+                            <span className="block text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                                {formatDate(previous[0].createdDate)} 발송 · {getStatusLabel(previous[0])}
+                            </span>
+                        </span>
+                        <ChevronDown
+                            className="h-4 w-4 shrink-0 text-v3-text-muted transition-transform group-data-[state=open]:rotate-180"
+                            aria-hidden="true"
                         />
-                        <InfoRow label="문서 ID" value={doc.documentId} />
-                        <InfoRow label="생성일" value={formatDateTime(doc.createdDate)} />
-                        <InfoRow label="현재 단계" value={doc.stepName || "-"} />
-                        <InfoRow
-                            label="수신 연락처"
-                            value={doc.stepRecipientSms ? formatKoreanPhoneNumber(doc.stepRecipientSms) : "-"}
-                        />
-                        {isVoided ? (
-                            <InfoRow
-                                label={CONTRACT_VOID_ROW_LABEL}
-                                value={`${formatDateTime(doc.voidedAt ?? null)} · ${doc.voidedByName?.trim() || CONTRACT_VOIDED_BY_UNKNOWN_LABEL}`}
-                            />
-                        ) : null}
-                        <div
-                            data-component={`${dataComponentPrefix}-contracts-card_actions`}
-                            className="mt-3 flex gap-2"
-                        >
-                            {isVoidable ? (
-                                <Button
-                                    type="button"
-                                    variant="negative-outline"
-                                    size="sm"
-                                    className="w-1/4"
-                                    data-component={`${dataComponentPrefix}-contracts-card_void`}
-                                    onClick={() => setVoidTargetId(doc.documentId)}
-                                >
-                                    {CONTRACT_VOID_COPY.action}
-                                </Button>
-                            ) : null}
-                            {isReviewEditable ? (
-                                <Button
-                                    type="button"
-                                    variant="neutral"
-                                    size="sm"
-                                    className="flex-1"
-                                    data-component={`${dataComponentPrefix}-contracts-card_edit`}
-                                    onClick={() => setEditTargetId(doc.documentId)}
-                                >
-                                    {CONTRACT_REVIEW_EDIT_COPY.action}
-                                </Button>
-                            ) : null}
-                            <Button
-                                type="button"
-                                variant="positive"
-                                size="sm"
-                                className={isReviewEditable ? "flex-1" : isVoidable ? "w-3/4" : "w-full"}
-                                data-component={`${dataComponentPrefix}-contracts-card_preview`}
-                                onClick={() => setPreviewDoc(doc)}
-                            >
-                                문서 보기
-                            </Button>
-                        </div>
-                    </InfoCard>
-                );
-            })}
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        <div className="space-y-3 pt-3">{previous.map((doc) => renderCard(doc, true))}</div>
+                    </CollapsibleContent>
+                </Collapsible>
+            ) : null}
             <TwoButtonModal
                 data-component={`${dataComponentPrefix}-contracts-void-modal`}
                 open={voidTargetId !== null}
@@ -1077,13 +1082,6 @@ function ClientContractsList({
                     onDocumentChanged={invalidateAfterDocumentEdit}
                 />
             ) : null}
-            <ContractDocumentPreviewModal
-                data-component={`${dataComponentPrefix}-contracts-document-preview`}
-                open={previewDoc !== null}
-                onClose={() => setPreviewDoc(null)}
-                document={previewDoc ? toPreviewDocument(previewDoc) : null}
-                customerName={clientName}
-            />
         </div>
     );
 }
@@ -1468,6 +1466,11 @@ function ClientDetailPanelBody({
         data: clientContracts,
     });
 
+    const serviceRecordDocs = useMemo(
+        () => (clientContracts ?? []).filter((doc) => doc.documentKind === "service_record_snapshot"
+            && !doc.voidedAt && !HIDDEN_RECORD_DOCUMENT_STATUSES.has(doc.displayStatus ?? "")),
+        [clientContracts],
+    );
     const clientContractDocs = useMemo(
         () => (clientContracts ?? []).filter((doc) => doc.documentKind !== "service_record_snapshot"),
         [clientContracts],
@@ -1821,6 +1824,7 @@ function ClientDetailPanelBody({
                                 dataComponentPrefix={dataComponentPrefix}
                                 onCreateContract={onCreateContract}
                                 hasPendingLinkConfirmations={(linkConfirmations?.length ?? 0) > 0}
+                                isActive={activeDetailTab === "contracts"}
                             />
                             {linkConfirmEntry && linkConfirmEntry.client.id === clientId ? (
                                 <ContractLinkConfirmDialog
@@ -1908,47 +1912,64 @@ function ClientDetailPanelBody({
                 {
                     key: "service-records",
                     children: (
-                        <ClientServiceRecordsTab
-                            data-component={`${dataComponentPrefix}_service-records`}
-                            layout={layout}
-                            key={JSON.stringify([recordBranchId, clientId, selectedRecordCaseId])}
-                            overview={isBranchContextAligned(recordBranchId) ? serviceRecordsQuery.data : undefined}
-                            householdOverview={householdOverview}
-                            client={recordClient}
-                            reconciliationConfirmed={recordsActive && recordClientConfirmed && householdQuery.isSuccess
-                                && !householdQuery.isFetching && !householdQuery.isPaused && !householdQuery.isPlaceholderData}
-                            canReconcileNow={canReconcileNow}
-                            onReconcileRefresh={refreshAfterReconciliation}
-                            selectedCaseId={selectedRecordCaseId}
-                            onResetServiceRecordLink={setResetLinkSelection}
-                            onSelectCase={selectRecordCase}
-                            clientId={clientId}
-                            serviceDays={serviceDayPolicyOfClient(client)}
-                            isLoading={isQueryLoadPending(serviceRecordsQuery)}
-                            isError={serviceRecordsQuery.isError}
-                            isRefreshing={
-                                serviceRecordsQuery.isFetching
-                                && !isQueryLoadPending(serviceRecordsQuery)
-                            }
-                            isTextRefreshing={serviceRecordsQuery.isRefetching}
-                            onRefresh={() => void refreshRecords()}
-                            revisionHistory={revisionHistoryKnown ? revisionHistoryQuery.data : undefined}
-                            isRevisionHistoryLoading={isQueryLoadPending(serviceRecordsQuery)
-                                || (revisionHistoryEnabled && isQueryLoadPending(revisionHistoryQuery))}
-                            isRevisionHistoryError={revisionHistoryKnown && revisionHistoryQuery.isError}
-                            revisionHistoryErrorStatus={getErrorResponseStatus(revisionHistoryQuery.error)}
-                            isRevisionHistoryRefreshing={revisionHistoryEnabled && revisionHistoryQuery.isFetching && !isQueryLoadPending(revisionHistoryQuery)}
-                            onRefreshRevisionHistory={revisionHistoryEnabled ? () => void revisionHistoryQuery.refetch() : undefined}
-                            onRetryRevisionDocument={(revisionId, documentStateId, expectedGeneration) =>
-                                retryRevisionDocumentMutation.mutateAsync({
-                                    revisionId,
-                                    documentStateId,
-                                    expectedGeneration,
-                                }).then(() => undefined)}
-                            retryingDocumentKey={retryRevisionDocumentMutation.isPending
-                                ? `${retryRevisionDocumentMutation.variables?.revisionId ?? ""}:${retryRevisionDocumentMutation.variables?.documentStateId ?? ""}`
-                                : null}
-                        />
+                        <>
+                            {serviceRecordDocs.length > 0 ? (
+                                <div data-component={`${dataComponentPrefix}_service-records-documents`} className="mb-3 space-y-3">
+                                    {serviceRecordDocs.map((doc) => (
+                                        <ClientDocumentReviewCard
+                                            key={doc.documentId}
+                                            data-component={`${dataComponentPrefix}_service-records-documents_card`}
+                                            kind="service-record"
+                                            clientId={clientId}
+                                            clientName={client.name}
+                                            doc={doc}
+                                            isActive={activeDetailTab === "service-records"}
+                                        />
+                                    ))}
+                                </div>
+                            ) : null}
+                            <ClientServiceRecordsTab
+                                data-component={`${dataComponentPrefix}_service-records`}
+                                layout={layout}
+                                key={JSON.stringify([recordBranchId, clientId, selectedRecordCaseId])}
+                                overview={isBranchContextAligned(recordBranchId) ? serviceRecordsQuery.data : undefined}
+                                householdOverview={householdOverview}
+                                client={recordClient}
+                                reconciliationConfirmed={recordsActive && recordClientConfirmed && householdQuery.isSuccess
+                                    && !householdQuery.isFetching && !householdQuery.isPaused && !householdQuery.isPlaceholderData}
+                                canReconcileNow={canReconcileNow}
+                                onReconcileRefresh={refreshAfterReconciliation}
+                                selectedCaseId={selectedRecordCaseId}
+                                onResetServiceRecordLink={setResetLinkSelection}
+                                onSelectCase={selectRecordCase}
+                                clientId={clientId}
+                                serviceDays={serviceDayPolicyOfClient(client)}
+                                isLoading={isQueryLoadPending(serviceRecordsQuery)}
+                                isError={serviceRecordsQuery.isError}
+                                isRefreshing={
+                                    serviceRecordsQuery.isFetching
+                                    && !isQueryLoadPending(serviceRecordsQuery)
+                                }
+                                isTextRefreshing={serviceRecordsQuery.isRefetching}
+                                onRefresh={() => void refreshRecords()}
+                                revisionHistory={revisionHistoryKnown ? revisionHistoryQuery.data : undefined}
+                                isRevisionHistoryLoading={isQueryLoadPending(serviceRecordsQuery)
+                                    || (revisionHistoryEnabled && isQueryLoadPending(revisionHistoryQuery))}
+                                isRevisionHistoryError={revisionHistoryKnown && revisionHistoryQuery.isError}
+                                revisionHistoryErrorStatus={getErrorResponseStatus(revisionHistoryQuery.error)}
+                                isRevisionHistoryRefreshing={revisionHistoryEnabled && revisionHistoryQuery.isFetching && !isQueryLoadPending(revisionHistoryQuery)}
+                                onRefreshRevisionHistory={revisionHistoryEnabled ? () => void revisionHistoryQuery.refetch() : undefined}
+                                onRetryRevisionDocument={(revisionId, documentStateId, expectedGeneration) =>
+                                    retryRevisionDocumentMutation.mutateAsync({
+                                        revisionId,
+                                        documentStateId,
+                                        expectedGeneration,
+                                    }).then(() => undefined)}
+                                retryingDocumentKey={retryRevisionDocumentMutation.isPending
+                                    ? `${retryRevisionDocumentMutation.variables?.revisionId ?? ""}:${retryRevisionDocumentMutation.variables?.documentStateId ?? ""}`
+                                    : null}
+                            />
+                        </>
                     ),
                 },
             ].filter((panel) => isResolved || panel.key === "basic")}

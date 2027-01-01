@@ -77,6 +77,10 @@ jest.mock("@/hooks/use-toast", () => ({
 jest.mock("@/services/api", () => ({
     eformsignApi: {
         getDocumentsByClientId: jest.fn(),
+        // Never settles unless a test says so: the card must not depend on the detail to render.
+        getDocument: jest.fn(() => new Promise(() => undefined)),
+        sendReceiptLink: jest.fn(),
+        enqueueDocumentFinalization: jest.fn(),
         getLinkConfirmations: jest.fn(),
         adoptDocument: jest.fn(),
         voidContractDocument: jest.fn(),
@@ -154,8 +158,8 @@ jest.mock("@/components/app/v3", () => ({
             ))}
         </nav>
     ),
-    InfoCard: ({ title, children }: { title?: ReactNode; children: ReactNode }) => (
-        <section data-testid="contract-card"><h4>{title}</h4>{children}</section>
+    InfoCard: ({ title, titleTrailing, children }: { title?: ReactNode; titleTrailing?: ReactNode; children: ReactNode }) => (
+        <section data-testid="contract-card"><h4>{title}</h4>{titleTrailing}{children}</section>
     ),
     InfoRow: ({ label, value }: { label: string; value: ReactNode }) => <div><span>{label}</span><span>{value}</span></div>,
     StatusBadge: ({ status, label }: { status: string; label: string }) => (
@@ -627,15 +631,14 @@ describe("ClientDetailPanel contracts area: 계약 파기 action (BJJ-439 D9)", 
         cleanup();
     });
 
-    it("offers 계약 파기 at a quarter width and 문서 보기 at three quarters on a voidable card", async () => {
+    it("offers 계약 파기 apart from a full-width 문서 보기 on a voidable card", async () => {
         getDocuments.mockResolvedValue([liveDoc]);
         openContractsTab();
 
         const voidButton = await screen.findByRole("button", { name: "계약 파기" });
         const previewButton = screen.getByRole("button", { name: "문서 보기" });
-        expect(voidButton).toHaveClass("w-1/4");
-        expect(previewButton).toHaveClass("w-3/4");
-        expect(previewButton).not.toHaveClass("w-full");
+        expect(voidButton).toHaveAttribute("data-component", expect.stringMatching(/-contracts-card_void$/));
+        expect(previewButton).toHaveClass("w-full");
         expect(within(screen.getByTestId("contract-card")).queryByText("파기", { selector: "span" })).toBeNull();
     });
 
@@ -662,7 +665,6 @@ describe("ClientDetailPanel contracts area: 계약 파기 action (BJJ-439 D9)", 
         const previewButton = await screen.findByRole("button", { name: "문서 보기" });
         expect(screen.queryByRole("button", { name: "계약 파기" })).not.toBeInTheDocument();
         expect(previewButton).toHaveClass("w-full");
-        expect(previewButton).not.toHaveClass("w-3/4");
     });
 
     it("does not offer 계약 파기 on a card with a voidedAt even if the displayStatus is stale", async () => {
@@ -869,9 +871,8 @@ describe("ClientDetailPanel contracts area: 문서 수정 at the review step", (
 
         const edit = await screen.findByRole("button", { name: "문서 수정" });
         expect(edit.getAttribute("data-component")).toMatch(/-contracts-card_edit$/);
-        expect(edit).toHaveClass("flex-1", "whitespace-nowrap");
-        expect(screen.getByRole("button", { name: "계약 파기" })).toHaveClass("w-1/4");
-        expect(screen.getByRole("button", { name: "문서 보기" })).toHaveClass("flex-1");
+        expect(screen.getByRole("button", { name: "계약 파기" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "문서 보기" })).toBeInTheDocument();
         expect(getReviewEdit).not.toHaveBeenCalled();
     });
 
@@ -943,5 +944,57 @@ describe("ClientDetailPanel contracts area: 문서 수정 at the review step", (
         expect(keys).toEqual(
             expect.arrayContaining([["eformsign-docs", "client", client.id], ["eformsign-documents"]]),
         );
+    });
+});
+
+describe("ClientDetailPanel contracts area: 이전 계약서", () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        getLinkConfirmations.mockResolvedValue([]);
+    });
+    afterEach(() => {
+        cleanup();
+    });
+
+    const older = { ...contractDoc, documentId: "doc-0", createdDate: "2026-08-01T00:00:00.000Z" };
+
+    it("folds an older voided contract and opens it on request", async () => {
+        getDocuments.mockResolvedValue([{ ...older, displayStatus: "voided", voidedAt: "2026-08-02T00:00:00.000Z" }, contractDoc]);
+        openContractsTab();
+
+        const trigger = await screen.findByRole("button", { name: /이전 계약서 1건/ });
+        expect(trigger).toHaveTextContent("파기됨");
+        expect(screen.getAllByTestId("contract-card")).toHaveLength(1);
+
+        fireEvent.click(trigger);
+        expect(screen.getAllByTestId("contract-card")).toHaveLength(2);
+    });
+
+    it("keeps an older contract that still needs work in view", async () => {
+        getDocuments.mockResolvedValue([contractDoc, { ...older, statusType: "070", stepType: "06", displayStatus: "review" }]);
+        openContractsTab();
+
+        await waitFor(() => expect(screen.getAllByTestId("contract-card")).toHaveLength(2));
+        expect(screen.queryByText(/이전 계약서/)).not.toBeInTheDocument();
+    });
+});
+
+describe("ClientDetailPanel 제공기록지 tab: the e-document", () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        getLinkConfirmations.mockResolvedValue([]);
+    });
+    afterEach(() => {
+        cleanup();
+    });
+
+    it("shows the record document there and not among the contracts", async () => {
+        getDocuments.mockResolvedValue([{ ...contractDoc, documentKind: "service_record_snapshot", statusType: "070", stepType: "06", displayStatus: "review" }]);
+        openContractsTab();
+        expect(await screen.findByText(EMPTY_TEXT)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "제공기록지" }));
+        expect(screen.getByText("제공기록지 전자문서")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "검토 완료 확인" })).toBeInTheDocument();
     });
 });
