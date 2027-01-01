@@ -21,8 +21,8 @@ jest.mock("@/hooks/useKoreaToday", () => ({ useKoreaToday: jest.fn() }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn(() => ({})) }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "test" }) }));
-jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
-  ClientDetailPanel: () => null,
+jest.mock("@/components/app/dashboard/DashboardClientDetail", () => ({
+  DashboardClientDetail: () => null,
 }));
 
 type DueRow = DashboardDue["data"][number];

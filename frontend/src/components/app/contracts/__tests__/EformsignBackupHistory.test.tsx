@@ -159,8 +159,6 @@ it.each([ROOT, "desktop_contracts_page_alternate-backups"])("keeps every backup 
 it.each([
   ["contracts", "EformsignBackupHistory", ROOT],
   ["consultations", "SelectedServicesCard", "desktop_consultations_page_split-layout_detail-panel_consultations-detail-inquiry-grid_selected-services-card"],
-  ["clients", "MaternityContractDialog", "desktop_clients_page_maternity-contract-dialog"],
-  ["clients", "ServiceRecordScheduleDialog", "desktop_clients_page_service-record-schedule-dialog"],
 ])("passes the full page path from %s to %s", (page, component, expected) => {
   const path = resolve(__dirname, `../../../../app/(protected)/${page}/page.tsx`);
   const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -177,6 +175,19 @@ it.each([
   };
   visit(source);
   expect(bases).toEqual([expected]);
+});
+
+// The clients page and the dashboard share the client detail actions; each caller names the dialogs.
+it.each([
+  ["MaternityContractDialog", "maternity-contract-dialog"],
+  ["ServiceRecordScheduleDialog", "service-record-schedule-dialog"],
+])("names %s after the page that uses the shared client detail actions", (component, suffix) => {
+  const read = (file: string) => readFileSync(resolve(__dirname, file), "utf8");
+  const shared = read("../../clients/useClientDetailActions.tsx");
+  expect(shared.split(`<${component}`)).toHaveLength(2);
+  expect(shared.split(`<${component}`)[1].trimStart().startsWith(`data-component={\`\${dialogName}_${suffix}\`}`)).toBe(true);
+  expect(read("../../../../app/(protected)/clients/page.tsx")).toContain('dialogName: "desktop_clients_page"');
+  expect(read("../../dashboard/DashboardClientDetail.tsx")).toContain('dialogName: "desktop_dashboard_client-detail"');
 });
 
 it.each([null, { plan: { name: "QA-plan", priceLabel: "0원", durationDays: 1 }, addons: [] }])(
