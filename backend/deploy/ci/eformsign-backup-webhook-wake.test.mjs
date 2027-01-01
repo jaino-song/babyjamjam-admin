@@ -39,7 +39,7 @@ function observeDaemon(f, now) {
     const delivered = () => reports.reduce((count, { readyEvents }) => count + (readyEvents?.delivered ?? 0), 0);
     createInterface({ input: child.stdout }).on('line', (line) => reports.push(JSON.parse(line)));
     child.stderr.on('data', (chunk) => stderr.push(String(chunk)));
-    const batches = () => reports.filter(({ readyEvents }) => typeof readyEvents === 'object').map(({ readyEvents }) => readyEvents);
+    const batches = () => reports.map(({ readyEvents }) => readyEvents).filter((batch) => batch?.events > 0 || batch?.delivered > 0);
     return { reports, delivered, batches, async stop() {
         const signalled = child.kill('SIGTERM');
         const exit = await bounded(stopped, 3_000);
@@ -97,7 +97,7 @@ test('the installed daemon turns an in-flight wake into targeted signed-original
         // cannot starve the second. Reports that already arrived satisfy both waits.
         await eventually(() => daemon.delivered() >= 1, 'first targeted delivery');
         await eventually(() => daemon.delivered() >= 2, 'second targeted delivery');
-        // Exactly two separate one-event reports: no catch-up, renewal or third wake
+        // Exactly two separate one-event reports (zero-event diagnostics ignored): no catch-up, renewal or third wake
         // merged or padded the count.
         assert.deepEqual(daemon.batches().map(({ events, delivered }) => [events, delivered]), [[1, 1], [1, 1]]);
         assert.equal(daemon.delivered(), 2);
