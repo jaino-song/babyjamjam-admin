@@ -2,7 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 
 const css = fs.readFileSync(path.join(__dirname, "page.module.css"), "utf8");
-const source = fs.readFileSync(require.resolve("./page"), "utf8");
+// The wizard's navbar buttons and action row are view components shared by this route; their
+// class usage is part of the route's source contract.
+const source = [
+  require.resolve("./page"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-creation-nav-button.tsx"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-creation-wizard-actions.tsx"),
+].map((file) => fs.readFileSync(file, "utf8")).join("\n");
 const rule = (selector: string) => {
   const start = css.indexOf(`${selector} {`);
   expect(start).toBeGreaterThanOrEqual(0);

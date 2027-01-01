@@ -15,7 +15,7 @@ import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-detai
 import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
 
 
-import { useState, useMemo, useEffect, useEffectEvent, useLayoutEffect, useRef, useCallback, type ReactNode } from "react";
+import { useState, useMemo, useEffect, useEffectEvent, useLayoutEffect, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
 import {
@@ -78,6 +78,12 @@ import {
 } from "@/components/app/clients/first-allocation-gate";
 import { useFirstAllocation, type FirstAllocationSaveToken } from "@/components/app/clients/use-first-allocation";
 import { ClientEndDateChangeModal } from "@/components/app/clients/ClientEndDateChangeModal";
+import {
+  ClientFormField,
+  ClientToggleChip,
+  ClientWizardActionButton,
+  ClientWizardIconButton,
+} from "@/components/app/clients/client-wizard-controls";
 import { ClientTerminationConfirmation } from "@/components/app/clients/ClientTerminationConfirmation";
 import { hasMixedClientTerminationEdits, MIXED_TERMINATION_MESSAGE } from "@/components/app/clients/client-termination-edits";
 import { hasTrimPricingChange, isEndDateOnlyChange, TRIM_PRICING_CHANGE_MESSAGE } from "@/components/app/clients/end-date-change";
@@ -134,7 +140,6 @@ import {
   pickSlotMessage,
   type FieldSpec,
   type SlotMessage,
-  type SlotTone,
 } from "@/lib/validations/field-message";
 import { getVoucherRepricingOpening, keepsHandChangedAmounts, resolveVoucherLookupYear, resolveVoucherRepricing } from "@/lib/voucher-year";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
@@ -192,76 +197,6 @@ const STEP_VALIDATED_FIELDS: Readonly<Record<number, readonly WizardValidatedFie
   0: ["name", "phone", "birthday", "dueDate", "birthDate", "address"],
   2: ["startDate", "endDate", "copaymentReceivedDate"],
 };
-
-const SLOT_TONE_CLASS_NAMES: Readonly<Record<SlotTone, string>> = {
-  muted: styles.slot_muted,
-  ok: styles.slot_ok,
-  err: styles.slot_err,
-  pending: styles.slot_pending,
-};
-
-function Field({
-  "data-component": dataComponent,
-  label,
-  htmlFor,
-  messageFor = htmlFor,
-  required,
-  children,
-  slot = null,
-  messagePlacement = "above",
-  guidance,
-  reserved = false,
-}: {
-  "data-component": string;
-  label: ReactNode;
-  htmlFor?: string;
-  messageFor?: string;
-  required?: boolean;
-  children: ReactNode;
-  /** The field's one error/hint/status message. Wins over `guidance` while it is set. */
-  slot?: SlotMessage | null;
-  messagePlacement?: "above" | "underneath";
-  /** Always-on explanation of the field; shown only while `slot` has nothing to say. */
-  guidance?: string;
-  /** Keeps the row's exact height and place but hides and disables it: a row that resolved to "not applicable" must not move what follows. */
-  reserved?: boolean;
-}) {
-  const shown: SlotMessage | null = slot ?? (guidance ? { text: guidance, tone: "muted" } : null);
-  const message = (
-    <span
-      id={messageFor ? `${messageFor}-message` : undefined}
-      className={cn(messagePlacement === "above" ? styles.formSlot : styles.formSlotUnderneath, SLOT_TONE_CLASS_NAMES[shown?.tone ?? "muted"])}
-      aria-live="polite"
-      data-component={`${dataComponent}_helper`}
-      data-slot={messagePlacement === "above" ? "form-slot" : "form-slot-underneath"}
-      data-placement={messagePlacement === "underneath" ? messagePlacement : undefined}
-    >
-      {shown?.tone === "ok" ? "✓ " : null}
-      {shown?.text}
-    </span>
-  );
-  return (
-    <div
-      className={cn(styles.formRow, reserved && styles.formRowReserved)}
-      data-component={dataComponent}
-      data-slot="form-row"
-      data-reserved={reserved ? "true" : undefined}
-      aria-hidden={reserved || undefined}
-      inert={reserved ? true : undefined}
-      tabIndex={slot?.tone === "err" ? -1 : undefined}
-    >
-      <div className={styles.formFieldHeader} data-component={`${dataComponent}_header`} data-slot="form-field-header">
-        <label className={styles.formLabel} htmlFor={htmlFor} data-slot="form-label">
-          {label}
-          {required ? <span className={styles.requiredMark}>*</span> : null}
-        </label>
-        {messagePlacement === "above" ? message : null}
-      </div>
-      {children}
-      {messagePlacement === "underneath" ? message : null}
-    </div>
-  );
-}
 
 /** The form and the prices as they were when staff pressed save. */
 interface PressedSave {
@@ -2324,27 +2259,23 @@ export default function NewClientPage() {
       >
         <div className={styles.navPage} data-component="mobile_clients-new_screen_root_page">
           <header className={styles.navbar} data-component="mobile_clients-new_screen_root_page_navbar">
-            <button
-              type="button"
+            <ClientWizardIconButton
               onClick={goBackToClients}
               disabled={isSaving}
-              className={styles.navbarIconButton}
               aria-label="고객 목록으로 돌아가기"
             >
               <ChevronLeft aria-hidden="true" size={20} strokeWidth={2.5} />
-            </button>
+            </ClientWizardIconButton>
 
             <div className={styles.navbarTitle} data-component="mobile_clients-new_screen_root_page_navbar_title">{isEditMode ? "고객 정보 수정" : "새 고객 추가"}</div>
 
-            <button
-              type="button"
+            <ClientWizardIconButton
               onClick={goBackToClients}
               disabled={isSaving}
-              className={styles.navbarIconButton}
               aria-label={isEditMode ? "고객 정보 수정 닫기" : "새 고객 추가 닫기"}
             >
               <X aria-hidden="true" size={20} strokeWidth={2.5} />
-            </button>
+            </ClientWizardIconButton>
           </header>
 
           <section className={styles.wizardContent} data-component="mobile_clients-new_screen_root_page_wizard">
@@ -2437,7 +2368,7 @@ export default function NewClientPage() {
               ) : activeStep === 0 ? (
                 <>
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card">
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field" label="이름" htmlFor="name" required slot={fieldMessages.slot("name")}>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field" label="이름" htmlFor="name" required slot={fieldMessages.slot("name")}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field_name-pending" pending={isLoadingEditForm}>
                         <Input
                           id="name"
@@ -2452,8 +2383,8 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field" label="연락처" htmlFor="phone" required slot={phoneMessage}>
+                    </ClientFormField>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field" label="연락처" htmlFor="phone" required slot={phoneMessage}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-pending" pending={isLoadingEditForm}>
                         <Input
                           id="phone"
@@ -2471,11 +2402,11 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
+                    </ClientFormField>
                   </div>
 
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card">
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field" label="생년월일" htmlFor="birthday" required slot={fieldMessages.slot("birthday")}>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field" label="생년월일" htmlFor="birthday" required slot={fieldMessages.slot("birthday")}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending" pending={isLoadingEditForm}>
                         <Input
                           id="birthday"
@@ -2492,8 +2423,8 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field" label="출산 예정일" htmlFor="dueDate" slot={fieldMessages.slot("dueDate")}>
+                    </ClientFormField>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field" label="출산 예정일" htmlFor="dueDate" slot={fieldMessages.slot("dueDate")}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending" pending={isLoadingEditForm}>
                         <Input
                           id="dueDate"
@@ -2510,8 +2441,8 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field" label="출산일" htmlFor="birthDate" slot={fieldMessages.slot("birthDate")}>
+                    </ClientFormField>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field" label="출산일" htmlFor="birthDate" slot={fieldMessages.slot("birthDate")}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field_birth-date-pending" pending={isLoadingEditForm}>
                         <Input
                           id="birthDate"
@@ -2528,8 +2459,8 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field" label="주소" htmlFor="address" required slot={fieldMessages.slot("address")}>
+                    </ClientFormField>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field" label="주소" htmlFor="address" required slot={fieldMessages.slot("address")}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field_address-pending" pending={isLoadingEditForm}>
                         <Input
                           id="address"
@@ -2544,7 +2475,7 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
+                    </ClientFormField>
                   </div>
                 </>
               ) : null}
@@ -2552,7 +2483,7 @@ export default function NewClientPage() {
               {activeStep === 1 ? (
                 <>
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card">
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field" label="고객 유형" htmlFor="voucherClient">
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field" label="고객 유형" htmlFor="voucherClient">
                       <div id="voucherClient" className="flex justify-center pb-3">
                         <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending" pending={isLoadingEditForm} kind="selection">
                         <TogglePill
@@ -2571,13 +2502,13 @@ export default function NewClientPage() {
                       />
                         </PendingControl>
                     </div>
-                    </Field>
+                    </ClientFormField>
                     <div className={styles.formCardTitle} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_card-title">
                       {isLoadingEditForm
                         ? <PendingTitle data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_card-title_skeleton" />
                         : store.voucherClient ? "바우처" : "자부담"}
                     </div>
-                    {showsVoucherSelects ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field" label="바우처 연도" htmlFor="voucherYear" slot={allocationMessage("voucherYear")} reserved={reservesVoucherRows}>
+                    {showsVoucherSelects ? <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field" label="바우처 연도" htmlFor="voucherYear" slot={allocationMessage("voucherYear")} reserved={reservesVoucherRows}>
                       <PendingControl
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_pending"
                         pending={isLoadingEditForm || (isVoucherYearListPending && !hasConfirmedVoucherYear)}
@@ -2619,8 +2550,8 @@ export default function NewClientPage() {
                           </div>
                         ) : null}
                       </PendingControl>
-                    </Field> : null}
-                    {showsVoucherSelects ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field" label="바우처 유형" htmlFor="type" slot={allocationMessage("type")} reserved={reservesVoucherRows}>
+                    </ClientFormField> : null}
+                    {showsVoucherSelects ? <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field" label="바우처 유형" htmlFor="type" slot={allocationMessage("type")} reserved={reservesVoucherRows}>
                       <PendingControl
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_pending"
                         pending={isLoadingEditForm}
@@ -2639,9 +2570,9 @@ export default function NewClientPage() {
                           {...allocationControlProps("type", allocationMessage("type"))}
                         />
                       </PendingControl>
-                    </Field> : null}
+                    </ClientFormField> : null}
                     {showsVoucherAllocation ? (
-                      <Field
+                      <ClientFormField
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_fetal-type-field"
                         label="태아 유형"
                         htmlFor="fetalType"
@@ -2665,10 +2596,10 @@ export default function NewClientPage() {
                           }}
                           {...allocationControlProps("fetalType", fetalTypeMessage)}
                         />
-                      </Field>
+                      </ClientFormField>
                     ) : null}
                     {showsVoucherAllocation && resolvedDraft.minimumCount !== undefined ? (
-                      <Field
+                      <ClientFormField
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_baby-count-field"
                         label="실제 아기 수"
                         htmlFor="babyCount"
@@ -2691,9 +2622,9 @@ export default function NewClientPage() {
                           error={Boolean(allocationMessage("babyCount"))}
                           {...allocationControlProps("babyCount", allocationMessage("babyCount"))}
                         />
-                      </Field>
+                      </ClientFormField>
                     ) : null}
-                    <Field
+                    <ClientFormField
                       data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_duration-field"
                       label="기간"
                       htmlFor="duration"
@@ -2735,7 +2666,7 @@ export default function NewClientPage() {
                         aria-invalid={durationMessage?.tone === "err" || fieldErrorMessageIds.duration.length > 0}
                         aria-describedby={["duration-message", ...fieldErrorMessageIds.duration].join(" ")}
                       />
-                    </Field>
+                    </ClientFormField>
                   </div>
 
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card">
@@ -2755,7 +2686,7 @@ export default function NewClientPage() {
                       const label = clientProviderLabel(slot);
                       const controlProps = allocationControlProps(field, message);
                       return (
-                        <Field key={slot} data-component={base} label={label} htmlFor={field} slot={message}>
+                        <ClientFormField key={slot} data-component={base} label={label} htmlFor={field} slot={message}>
                           {view === "disabled" ? (
                             <Input id={field} data-component={`${base}_input`} disabled value={historicalEmployee?.name ?? ""} error={Boolean(message)} {...controlProps} />
                           ) : (
@@ -2777,7 +2708,7 @@ export default function NewClientPage() {
                               }}
                             />
                           )}
-                        </Field>
+                        </ClientFormField>
                       );
                     })}
                   </div>
@@ -2795,7 +2726,7 @@ export default function NewClientPage() {
                         const message = allocationMessage(row.field)
                           ?? (row.needsReplacement ? { text: "담당 제공인력을 다시 선택해 주세요.", tone: "err" } : null);
                         return (
-                          <Field key={row.field} data-component={base} label={label} htmlFor={row.field} slot={message}>
+                          <ClientFormField key={row.field} data-component={base} label={label} htmlFor={row.field} slot={message}>
                             <ClientBabyRecordOwnerControl
                               id={row.field}
                               data-component={`${base}_record-owner`}
@@ -2809,7 +2740,7 @@ export default function NewClientPage() {
                                 setBabyDraft((current) => ({ ...current, owners: { ...current.owners, [row.field]: slot } }));
                               }}
                             />
-                          </Field>
+                          </ClientFormField>
                         );
                       })}
                       <ClientLegacyRecordField
@@ -2841,7 +2772,7 @@ export default function NewClientPage() {
                         <span className={styles.autoBadge}>자동입력</span>
                       ) : null}
                     </div>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field" label="총 서비스 금액" htmlFor="fullPrice">
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field" label="총 서비스 금액" htmlFor="fullPrice">
                       <div className={styles.priceInput} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap">
                         <Input
                           id="fullPrice"
@@ -2857,8 +2788,8 @@ export default function NewClientPage() {
                         />
                         <span>원</span>
                       </div>
-                    </Field>
-                    {store.voucherClient ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_grant-field" label="정부지원금" htmlFor="grant">
+                    </ClientFormField>
+                    {store.voucherClient ? <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_grant-field" label="정부지원금" htmlFor="grant">
                       <div className={styles.priceInput} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_grant-field_input-wrap">
                         <Input
                           id="grant"
@@ -2874,8 +2805,8 @@ export default function NewClientPage() {
                         />
                         <span>원</span>
                       </div>
-                    </Field> : null}
-                    {store.voucherClient ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_actual-price-field" label="본인부담금" htmlFor="actualPrice">
+                    </ClientFormField> : null}
+                    {store.voucherClient ? <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_actual-price-field" label="본인부담금" htmlFor="actualPrice">
                       <div className={styles.priceInput} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_actual-price-field_input-wrap">
                         <Input
                           id="actualPrice"
@@ -2891,11 +2822,11 @@ export default function NewClientPage() {
                         />
                         <span>원</span>
                       </div>
-                    </Field> : null}
+                    </ClientFormField> : null}
                   </div>
 
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card">
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field" label="추가 옵션">
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field" label="추가 옵션">
                     <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field_option-chips-pending" pending={isLoadingEditForm} kind="selection">
                     <div className={styles.toggleChipRow} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field_option-chips-pending_option-chips">
                       {([
@@ -2905,26 +2836,25 @@ export default function NewClientPage() {
                         { key: "allowSundayService" as const, label: "일요일 서비스" },
                         { key: "allowHolidayService" as const, label: "공휴일 서비스" },
                       ]).map(({ key, label }) => (
-                        <button
+                        <ClientToggleChip
                           key={key}
                           id={key}
-                          type="button"
                           onClick={() => {
                             // A service-day switch changes which days count, so the auto end date
                             // is recalculated, same as when the duration changes.
                             if (isServiceDayField(key)) serviceDaysEditedRef.current = true;
                             setField(key, !store[key]);
                           }}
-                          className={cn(styles.toggleChip, !isLoadingEditForm && store[key] && styles.selected)}
+                          selected={!isLoadingEditForm && store[key]}
                           disabled={isLoadingEditForm}
                           aria-describedby={fieldErrorMessageIds[key].join(" ") || undefined}
                         >
                           {label}
-                        </button>
+                        </ClientToggleChip>
                       ))}
                     </div>
                     </PendingControl>
-                    </Field>
+                    </ClientFormField>
                   </div>
                 </>
               ) : null}
@@ -2932,7 +2862,7 @@ export default function NewClientPage() {
               {activeStep === 2 ? (
                 <>
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card">
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card_status-field" label="계약 상태" htmlFor="serviceStatus"
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card_status-field" label="계약 상태" htmlFor="serviceStatus"
                       slot={fieldErrorMessageIds.serviceStatus.length > 0 ? { text: SERVICE_STATUS_BOOKING_REFUSAL, tone: "err" } : null}
                       guidance={isBookingUnconfirmed ? SERVICE_STATUS_BOOKING_HELPER : undefined}>
                       <FormNativeSelect
@@ -2958,7 +2888,7 @@ export default function NewClientPage() {
                           {MIXED_TERMINATION_MESSAGE}
                         </p>
                       )}
-                    </Field>
+                    </ClientFormField>
                   </div>
 
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card">
@@ -2971,7 +2901,7 @@ export default function NewClientPage() {
                       loading={!calendarReady && !calendarError}
                       dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_calendar-notice"
                     />
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field" label="시작일" htmlFor="startDate" slot={fieldMessages.slot("startDate") ?? startDatePriceMessage}>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field" label="시작일" htmlFor="startDate" slot={fieldMessages.slot("startDate") ?? startDatePriceMessage}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_pending" pending={isLoadingEditForm}>
                         <Input
                           id="startDate"
@@ -2991,8 +2921,8 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field" label="종료일" htmlFor="endDate" slot={fieldMessages.slot("endDate")}>
+                    </ClientFormField>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field" label="종료일" htmlFor="endDate" slot={fieldMessages.slot("endDate")}>
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_pending" pending={isLoadingEditForm}>
                         <Input
                           id="endDate"
@@ -3020,8 +2950,8 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field" label="본인부담금 수령일" htmlFor="copaymentReceivedDate" slot={fieldMessages.slot("copaymentReceivedDate")} messagePlacement="underneath">
+                    </ClientFormField>
+                    <ClientFormField data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field" label="본인부담금 수령일" htmlFor="copaymentReceivedDate" slot={fieldMessages.slot("copaymentReceivedDate")} messagePlacement="underneath">
                       <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field_pending" pending={isLoadingEditForm}>
                         <Input
                           id="copaymentReceivedDate"
@@ -3038,33 +2968,32 @@ export default function NewClientPage() {
                           {...pendingInputProps}
                         />
                       </PendingControl>
-                    </Field>
+                    </ClientFormField>
                   </div>
                 </>
               ) : null}
             </div>
 
             <div className={styles.wizardActions} data-component="mobile_clients-new_screen_root_page_wizard_actions">
-              <button
-                type="button"
+              <ClientWizardActionButton
+                tone="secondary"
                 onClick={handlePrev}
                 disabled={isFirstStep || isSaving}
-                className={cn(styles.wizardButton, styles.secondaryButton)}
               >
                 이전
-              </button>
-              <button
-                type="button"
+              </ClientWizardActionButton>
+              <ClientWizardActionButton
+                tone="primary"
+                busy={isSaveButtonBusy}
                 onClick={handleNext}
                 disabled={isPrimaryDisabled}
                 aria-busy={isSaveButtonBusy || undefined}
                 data-loading={isSaveButtonBusy ? "" : undefined}
-                className={cn(isSaveButtonBusy && "relative", styles.wizardButton, styles.primaryButton)}
               >
                 <ButtonLoadingContent loading={isSaveButtonBusy} loadingLabel={isEditMode ? "저장 중" : "등록 중"}>
                   {isLastStep ? (isEditMode ? "저장" : "등록") : "다음"}
                 </ButtonLoadingContent>
-              </button>
+              </ClientWizardActionButton>
             </div>
           </section>
         </div>
