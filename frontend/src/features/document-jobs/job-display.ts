@@ -6,6 +6,7 @@ export function documentJobOperationLabel(
   if (job.documentKind === "service_contract") {
     if (job.displayOperation === "generate") return "서비스 계약서 생성";
     if (job.displayOperation === "review") return "서비스 계약서 검토";
+    if (job.displayOperation === "end_date_sync") return "서비스 계약서 종료일 반영";
   }
   if (job.documentKind === "service_record") {
     if (job.displayOperation === "generate") return "제공기록지 생성";

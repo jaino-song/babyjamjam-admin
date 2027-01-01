@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
@@ -391,6 +392,7 @@ export class ServiceRecordPeriodMismatchService {
                 }),
             },
         });
+        await enqueueContractEndDateSync(tx, { ...scope, previousEndDate: clientEndDate });
         // Apply a completion only after the fit has finished writing the case periods and counts.
         let recordBecameComplete = false;
         const onFirstCompletion = () => { recordBecameComplete = true; };

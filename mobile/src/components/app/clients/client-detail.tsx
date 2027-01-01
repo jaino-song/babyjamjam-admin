@@ -77,6 +77,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   DetailTabPills,
+  DocRowsSkeleton,
   InfoCard,
   InfoRow,
   MobileDetailActions,
@@ -1721,7 +1722,10 @@ export function ClientDetailContent({
         ) : (
           <InfoCard data-component={`${dataComponent}_tab-panel_message_history-card`} title="발송 내역">
             {isNotificationLogsLoading ? (
-              <LoadingState label="발송 내역을 불러오는 중" data-component={`${dataComponent}_tab-panel_message_history-card_loading`} />
+              <>
+                <LoadingState label="발송 내역을 불러오는 중" className="sr-only" data-component={`${dataComponent}_tab-panel_message_history-card_loading`} />
+                <DocRowsSkeleton data-component={`${dataComponent}_tab-panel_message_history-card_skeleton`} rowCount={3} />
+              </>
             ) : isNotificationLogsError && displayNotificationLogs.length === 0 ? (
               <div className="detail-empty-state" data-component={`${dataComponent}_tab-panel_message_history-card_error`} data-slot="detail-empty-state">
                 <p>발송 내역을 불러오지 못했습니다.</p>

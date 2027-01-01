@@ -12,6 +12,7 @@ import {
     type EnqueueEformsignDocumentJobResponse,
     type FinalizeEformsignDocumentJobRequest,
 } from "@/services/api";
+import type { ContractNonDeliveryConfirmation } from "@/services/eformsign";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { clientKeys } from "@/features/clients/hooks/keys";
 import { isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
@@ -202,6 +203,17 @@ export function useRetryDocumentJob() {
     return useMutation<RetryEformsignDocumentJobResponse, Error, string>({
         networkMode: "always",
         mutationFn: (jobId) => eformsignApi.retryDocumentJob(jobId),
+        onSuccess: async () => {
+            await invalidateDocumentJobQueries(queryClient);
+        },
+    });
+}
+
+export function useConfirmContractNonDelivery() {
+    const queryClient = useQueryClient();
+    return useMutation<void, Error, { jobId: string; confirmation: ContractNonDeliveryConfirmation }>({
+        networkMode: "always",
+        mutationFn: ({ jobId, confirmation }) => eformsignApi.confirmContractNonDelivery(jobId, confirmation),
         onSuccess: async () => {
             await invalidateDocumentJobQueries(queryClient);
         },

@@ -1840,6 +1840,57 @@ body.mobile-all-route .menu-row {
   position: absolute;
   inset: -6px;
 }
+/* A level inside the sheet (headerBack): its back control lies over the header row, on the
+   X's centre line, and takes no height from it. */
+.sheet-level {
+  position: absolute;
+  inset: 8px 0 12px;
+  pointer-events: none;
+  animation: sheet-level-in 380ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.sheet-level.is-leaving {
+  animation-name: sheet-level-out;
+}
+.sheet-level-back {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  margin-top: -22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--v3-primary));
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.sheet-level-back:active {
+  opacity: 0.72;
+}
+.sheet-level-back:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+@keyframes sheet-level-in {
+  from { opacity: 0; }
+}
+@keyframes sheet-level-out {
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-level,
+  .sheet-level.is-leaving {
+    animation-duration: 0.01ms;
+  }
+}
 .nav-page.detail .detail-body {
   padding-bottom: 96px;
 }
@@ -2110,6 +2161,19 @@ body.mobile-all-route .menu-row {
 }
 .detail-actions:not(.action-row) {
   display: flex;
+}
+/* Contract detail with 문서 수정 (three or four actions): no label may be cut at 360px. */
+.detail-actions.detail-actions-with-edit:not(.action-row) {
+  flex-wrap: wrap;
+}
+.detail-actions.detail-actions-with-edit > .btn {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+/* Exactly four go two by two. */
+.detail-actions.detail-actions-with-edit > .btn:first-child:nth-last-child(4),
+.detail-actions.detail-actions-with-edit > .btn:first-child:nth-last-child(4) ~ .btn {
+  flex: 1 1 calc(50% - 4px);
 }
 /* Only horizontal rows with exactly two actions use the shared ratio. */
 .detail-actions:not(.flex-col) > .btn:first-child:nth-last-child(2) {

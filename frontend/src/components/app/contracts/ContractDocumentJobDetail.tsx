@@ -95,9 +95,9 @@ export function ContractDocumentJobDetail({ job, onDocumentNavigate, onRecover, 
             onClick={event => onRecover(job.jobId, event.currentTarget)}>{failure.actionLabel}</Button>
         : <Button asChild className="w-full" data-component={sub("progress_action_button")} data-slot="job-failure-action">
             <Link href={recoverJobHref(job.jobId)} onClick={onDocumentNavigate}>{failure.actionLabel}</Link>
-          </Button>) : null} retryAction={job.retryable === true ? (
+          </Button>) : null} retryAction={job.retryable === true || job.nonDeliveryConfirmation ? (
         <Button type="button" variant="outline" className="w-full" data-component={sub("progress_retry_button")} data-slot="job-retry-action"
-          onClick={event => onRetryJob?.(job.jobId, event.currentTarget, onCancelled)}>재시도</Button>
+          onClick={event => onRetryJob?.(job.jobId, event.currentTarget, onCancelled)}>{job.nonDeliveryConfirmation ? "미발송 확인" : "재시도"}</Button>
       ) : null} secondaryAction={job.cancellable === true ? (
         <Button type="button" variant="outline" className="w-full" data-component={sub("progress_cancel_button")} data-slot="job-cancel-action"
           onClick={event => onCancel?.(job.jobId, event.currentTarget, onCancelled)}>취소</Button>

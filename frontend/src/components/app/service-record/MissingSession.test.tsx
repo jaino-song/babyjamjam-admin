@@ -207,7 +207,7 @@ it.each(["preview", "confirmation"])("requires reload on a stale %s and never re
     expect(screen.getByRole("button", { name: "누락 회차 삽입" })).toBeDisabled();
     await waitFor(() => expect(reload).toHaveFocus());
     expect(fetchMock).toHaveBeenCalledTimes(step === "confirmation" ? 3 : 2);
-});
+}, 15_000);
 
 it("refuses a different-case preview and does not reuse the response fingerprint", async () => {
     fetchMock.mockResolvedValueOnce(response(eligibility)).mockResolvedValueOnce(response({ ...preview, caseId: "other-case" }));

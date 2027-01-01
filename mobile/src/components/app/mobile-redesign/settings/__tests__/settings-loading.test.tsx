@@ -35,8 +35,8 @@ it("uses an accessible loading state for ordering rules and a hidden save busy l
       branchId="qa-branch" version="v1" canWrite isPending dirty error={null} onChange={jest.fn()} onSave={jest.fn()} onCancel={jest.fn()} />
   </QueryClientProvider>);
   const status = screen.getByRole("status", { name: "자동 전송 루틴을 불러오는 중" });
-  expect(screen.getByText("자동 전송 루틴을 불러오는 중")).toHaveClass("sr-only");
-  expect(status.querySelector('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true");
+  expect(status).toHaveClass("sr-only");
+  expect(status.parentElement?.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(3);
   const button = screen.getByRole("button", { name: "저장 중" });
   expect(button).toBeDisabled();
   expect(button.querySelector('[data-slot="button-idle"]')).toHaveClass("contents", "invisible");

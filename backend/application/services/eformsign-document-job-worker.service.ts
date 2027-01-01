@@ -1,7 +1,9 @@
-import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { DOCUMENT_JOB_STALE_LEASE_MS } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { HttpException, Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { captureBackendError, captureDocumentJobFailure } from "infrastructure/observability/service-record-sentry";
 import {
+    CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE,
     END_DATE_BEFORE_CONTRACT_START_JOB_CODE,
     toJobErrorCode,
 } from "domain/value-objects/eformsign-job-error-code";
@@ -25,11 +27,13 @@ import {
     FinalizeDocumentHeadlessUsecase,
     FinalizeHeadlessResult,
 } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
+import { ContractReviewEditUsecase } from "application/usecases/eformsign-doc/contract-review-edit.usecase";
 import type { EformsignHeadlessProgressStep } from "application/services/eformsign-headless-progress.service";
 import {
     classifyRecovery,
     DISPATCH_AUTHORIZED_PROGRESS_STEP,
     EformsignDocumentJobEntity,
+    isContractEndDateSyncJob,
     isContractJob,
 } from "domain/entities/eformsign-document-job.entity";
 import {
@@ -45,6 +49,7 @@ import {
     IClientRepository,
 } from "domain/repositories/client.repository.interface";
 import {
+    isStaffCompletionEndBeforeStartError,
     STAFF_COMPLETION_END_BEFORE_START_REASON,
     type StaffCompletionPrefillAmounts,
 } from "application/services/eformsign.service";
@@ -70,9 +75,10 @@ import {
 
 const WORKER_INTERVAL_MS = 5_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
-const STALE_CUTOFF_MS = 5 * 60_000;
 const PRE_SEND_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 const MAX_PRE_SEND_RETRIES = PRE_SEND_RETRY_DELAYS_MS.length;
+/** The run that still fails after every growing delay tells the branch once; retries go on. */
+const END_DATE_SYNC_NOTICE_ATTEMPT = PRE_SEND_RETRY_DELAYS_MS.length + 1;
 const PRE_SEND_RETRY_JITTER_RATIO = 0.2;
 const MIN_PRE_SEND_RETRY_DELAY_MS = 30_000;
 const MAX_CONSECUTIVE_FINALIZE_STEPS = 3;
@@ -88,6 +94,12 @@ export function jitterPreSendRetryDelay(baseDelayMs: number, randomValue: number
     return Math.max(MIN_PRE_SEND_RETRY_DELAY_MS, Math.round(
         baseDelayMs * (1 + PRE_SEND_RETRY_JITTER_RATIO * (2 * randomValue - 1)),
     ));
+}
+
+function problemCodeOf(error: unknown): string {
+    const body = error instanceof HttpException ? error.getResponse() : null;
+    const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
+    return typeof code === "string" ? code : "CONTRACT_END_DATE_SYNC_FAILED";
 }
 
 function revisionDispatchErrorCode(reason: unknown): string {
@@ -154,6 +166,7 @@ interface CreateDocumentJobPayload {
 
 export const CONTRACT_SUPERSEDE_FAILED_NOTIFICATION_TYPE = "contract-supersede-failed";
 export const EFORMSIGN_DOCUMENT_JOB_FAILED_NOTIFICATION_TYPE = "eformsign-document-job-failed";
+export const CONTRACT_END_DATE_SYNC_NOTIFICATION_TYPE = "contract-end-date-sync";
 
 interface FinalizeDocumentJobPayload {
     documentId?: string;
@@ -449,6 +462,7 @@ export class EformsignDocumentJobWorkerService {
         @Optional() private readonly manualRecovery?: EformsignDocumentJobManualRecoveryService,
         @Optional() @Inject(EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY) private readonly contractRecovery?: IEformsignContractRecoveryRepository,
         @Optional() @Inject(DOCUMENT_JOB_RETRY_RANDOM) private readonly retryRandom: () => number = Math.random,
+        @Optional() private readonly contractReviewEdit?: ContractReviewEditUsecase,
     ) {}
 
     @Interval(WORKER_INTERVAL_MS)
@@ -462,7 +476,7 @@ export class EformsignDocumentJobWorkerService {
             this.sweepExpiredTerminalJobs();
             void this.sweepStaffFailureRecovery();
             const stale = await this.repository.recoverStale(
-                new Date(Date.now() - STALE_CUTOFF_MS),
+                new Date(Date.now() - DOCUMENT_JOB_STALE_LEASE_MS),
             );
             for (const job of stale) {
                 if (job.status === "reconciling") {
@@ -485,6 +499,10 @@ export class EformsignDocumentJobWorkerService {
     private async processClaimedJob(job: EformsignDocumentJobEntity): Promise<void> {
         if (!job.leaseToken) {
             this.logger.warn(`Eformsign document job ${job.id} has no lease`);
+            return;
+        }
+        if (isContractEndDateSyncJob(job)) {
+            await this.processContractEndDateSync(job, job.leaseToken);
             return;
         }
         if (!(await this.ownsTarget(job))) {
@@ -618,6 +636,80 @@ export class EformsignDocumentJobWorkerService {
             await this.handleExecutionFailure(job, sendEvidence, latestProgressStep);
         } finally {
             clearInterval(heartbeat);
+        }
+    }
+
+    /**
+     * Writes the client's current end date into its contract at the review step. The write is
+     * a temp save that never sends or completes, and repeating it is safe, so any failure that
+     * time can fix is retried without a limit: eformsign may be down for hours. It takes no
+     * dispatch marker, because that would block a record edit as an irreversible send.
+     */
+    private async processContractEndDateSync(job: EformsignDocumentJobEntity, leaseToken: string): Promise<void> {
+        // `preparing` keeps a crashed run recoverable by a plain requeue.
+        const heartbeat = this.startHeartbeat(job.id, leaseToken, () => "preparing", () => undefined);
+        try {
+            if (!this.contractReviewEdit || !job.documentId) throw new Error("CONTRACT_END_DATE_SYNC_UNAVAILABLE");
+            const outcome = await this.contractReviewEdit.syncEndDate(
+                { branchId: job.branchId, documentId: job.documentId },
+                createEformsignWorkerPrincipal(job.branchId),
+            );
+            await this.repository.markCompleted(job.id, leaseToken, job.documentId);
+            this.logger.log({ message: "Contract end date sync finished", jobId: job.id, outcome });
+        } catch (error) {
+            const endBeforeStart = isStaffCompletionEndBeforeStartError(error);
+            const code = endBeforeStart ? END_DATE_BEFORE_CONTRACT_START_JOB_CODE : problemCodeOf(error);
+            if (endBeforeStart || code === "VALIDATION_FAILED") {
+                // The date itself is refused. A corrected date queues its own job.
+                const failed = await this.repository.markFailed(job.id, leaseToken, code);
+                if (failed) {
+                    await this.notifyContractEndDateSync(job, "반영 실패", endBeforeStart
+                        ? "종료일이 계약서에 적힌 시작일보다 빨라서 계약서에 반영하지 않았어요. 고객 정보와 계약서의 날짜를 확인해 주세요."
+                        : "바뀐 종료일을 계약서에 넣을 수 없었어요. 고객 정보의 종료일을 확인해 주세요.");
+                }
+                return;
+            }
+            if (!(error instanceof HttpException)) {
+                try {
+                    captureBackendError(error, { handled: true, operation: "document-job-end-date-sync" });
+                } catch { /* Observability must not change job handling. */ }
+            }
+            this.logger.warn(`Contract end date sync job ${job.id} will be retried: ${code}`);
+            const delayMs = PRE_SEND_RETRY_DELAYS_MS[job.attempts - 1] ?? PRE_SEND_RETRY_DELAYS_MS.at(-1)!;
+            const queued = await this.repository.scheduleRetry(job.id, leaseToken, new Date(Date.now() + delayMs), code);
+            if (queued && job.attempts === END_DATE_SYNC_NOTICE_ATTEMPT) {
+                await this.notifyContractEndDateSync(
+                    job, "반영 대기", "바뀐 종료일이 계약서에 아직 반영되지 않았어요. 자동으로 계속 다시 시도하고 있어요.",
+                );
+            }
+        } finally {
+            clearInterval(heartbeat);
+        }
+    }
+
+    private async notifyContractEndDateSync(
+        job: EformsignDocumentJobEntity,
+        state: "반영 실패" | "반영 대기",
+        body: string,
+    ): Promise<void> {
+        // One notice per outcome: a failure must still be told after a waiting notice.
+        const dedupeId = `eformsign-document-job:${job.id}:${state === "반영 실패" ? "failed" : "waiting"}`;
+        try {
+            await this.notificationService.sendToBranchUsers(
+                job.branchId,
+                `계약서 종료일 ${state} · ${await this.resolveClientName(job)}`,
+                body,
+                {
+                    type: CONTRACT_END_DATE_SYNC_NOTIFICATION_TYPE,
+                    documentId: dedupeId,
+                    url: `/contracts?documentId=${encodeURIComponent(job.documentId ?? "")}`,
+                },
+                { dedupe: { type: CONTRACT_END_DATE_SYNC_NOTIFICATION_TYPE, documentId: dedupeId } },
+            );
+        } catch (error) {
+            try {
+                captureBackendError(error, { handled: true, operation: "document-job-end-date-sync-notify" });
+            } catch { /* Observability must not change job handling. */ }
         }
     }
 
@@ -805,6 +897,10 @@ export class EformsignDocumentJobWorkerService {
                 clientId: payload.clientId,
                 progressId: payload.progressId,
                 force: payload.force,
+                ...(job.contractGeneration ? { beforeGateClick: async () => {
+                    await this.recordProgress(job.id, leaseToken, latestProgressStep ?? "client-started",
+                        dispatchFenceOf(sendEvidence, job.progressStep));
+                } } : {}),
                 onProgress: async (step) => {
                     latestProgressStep = step;
                     observeSendEvidence(sendEvidence, step);
@@ -840,7 +936,15 @@ export class EformsignDocumentJobWorkerService {
             if (completed) await this.supersedeAfterReissue(job, result.documentId);
             return;
         }
-        if (job.contractGeneration) { await this.handlePreSendFailure(job, result.reason); return; }
+        if (job.contractGeneration) {
+            if (result.idleCreationReleased) {
+                this.notifyTransition(new EformsignDocumentJobEntity({ ...job, status: "failed",
+                    lastErrorCode: CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE, completedAt: new Date(), leaseToken: null, activeKey: null }));
+            } else {
+                await this.handlePreSendFailure(job, result.reason);
+            }
+            return;
+        }
         if (isTemplateWorkflowFailure(result.reason)) {
             // Workflow validation/read failures happen before the provider send
             // boundary. Keep them on the deterministic pre-send path;
@@ -1425,7 +1529,7 @@ export class EformsignDocumentJobWorkerService {
             const copy = endBeforeStart
                 ? {
                     title: `검토완료 처리 실패 · ${clientName}`,
-                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 PC 화면의 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
+                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
                 }
                 : recoveryKind === "verify_result"
                 ? {

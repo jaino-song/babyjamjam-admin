@@ -13,7 +13,7 @@ import {
     EFORMSIGN_DISPATCH_INTENT_REPOSITORY,
     IEformsignDispatchIntentRepository,
     PrepareEformsignDispatchIntentInput,
-    ReconcileEformsignDispatchIntentInput,
+    OperatorDispatchIntentReconciliation,
     isDispatchIntentTerminal,
 } from "domain/repositories/eformsign-dispatch-intent.repository.interface";
 
@@ -131,6 +131,11 @@ export class EformsignDispatchBoundaryService {
         );
     }
 
+    async releaseIdleContractCreation(worker: ContractWorkerContext, intent: EformsignDispatchIntentEntity): Promise<void> {
+        if (!this.contracts) throw new ContractRecoveryError("RECOVERY_UNAVAILABLE", 503);
+        await this.contracts.releaseIdleCreation(worker, intent);
+    }
+
     async releaseBeforeSend(
         intent: EformsignDispatchIntentEntity,
         reason: string,
@@ -143,7 +148,7 @@ export class EformsignDispatchBoundaryService {
         );
     }
 
-    async reconcile(input: ReconcileEformsignDispatchIntentInput): Promise<EformsignDispatchIntentEntity> {
+    async reconcile(input: OperatorDispatchIntentReconciliation): Promise<EformsignDispatchIntentEntity> {
         const branchId = input.branchId?.trim();
         const intentId = input.intentId?.trim();
         const actorUserId = input.actorUserId?.trim();
@@ -151,7 +156,7 @@ export class EformsignDispatchBoundaryService {
         if (!branchId || !intentId || !actorUserId || !reason) {
             throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
         }
-        const result = await this.repository.reconcile({
+        const result = await this.repository.reconcileForOperator({
             ...input,
             branchId,
             intentId,

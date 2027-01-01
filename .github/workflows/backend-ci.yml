@@ -126,9 +126,81 @@ jobs:
         if: matrix.lane == 'integration'
         run: node --test scripts/ci/migration-idempotency.test.mjs
 
-      - name: Service-record patch replay on disposable PostgreSQL
+      # The authority harness invokes Jest directly and does not run backend pretest.
+      # Finish generating the client before either branch starts.
+      - name: Generate Prisma Client for PostgreSQL authority tests
         if: matrix.lane == 'integration'
-        run: PG_BIN=/usr/lib/postgresql/16/bin backend/scripts/replay-service-record-patch.test.sh
+        run: pnpm --filter ./backend exec prisma generate
+
+      - name: Install PDF and archive tools for deployment contracts
+        if: matrix.lane == 'integration'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ghostscript qpdf rclone
+          /usr/bin/qpdf --version
+          /usr/bin/rclone version
+          gs --version
+          gs -h | grep -w pdfimage24
+
+      - name: Run deployment contracts and PostgreSQL gates in parallel
+        if: matrix.lane == 'integration'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Give each branch its own process group for runner cancellation.
+          set -m
+          cancel() {
+            trap '' INT TERM
+            local pid
+            while IFS= read -r pid; do
+              kill -TERM -- "-$pid" 2>/dev/null || true
+            done < <(jobs -p)
+            wait -f || true
+            exit "$1"
+          }
+          trap 'cancel 130' INT
+          trap 'cancel 143' TERM
+
+          # Contracts use stubbed services and scratch fixtures. Replay and
+          # authority use separate disposable clusters and read the checkout.
+          (
+            trap 'exit 143' TERM # Let the foreground test finish its cleanup.
+            trap 'printf "::error::Deployment automation contract failed: %s\n" "$BASH_COMMAND" >&2' ERR
+            echo 'Running backend deployment automation contracts'
+            backend/deploy/lightsail/ci-automation-contract.test.sh
+            backend/deploy/lightsail/lightsail-cli.test.sh
+            backend/deploy/fallback-server/contract.test.sh
+            backend/deploy/fallback-server/production-db-identity.test.sh
+            bash backend/deploy/fallback-server/controller/contract.test.sh
+            bash backend/deploy/fallback-server/controller/test-all.sh
+            backend/deploy/fallback-server/ci/workflow-contract.test.sh
+            backend/deploy/fallback-server/ci/ci-deployer-contract.test.sh
+            bash backend/deploy/fallback-server/ci/ci-deployer.behavior.test.sh
+            backend/deploy/ci/wait-database-patches.test.sh
+            node --test backend/deploy/ci/*.test.mjs backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
+          ) &
+          contracts_pid=$!
+
+          (
+            trap 'exit 143' TERM # Let the foreground harness stop its cluster.
+            echo 'Running service-record patch replay on disposable PostgreSQL'
+            PG_BIN=/usr/lib/postgresql/16/bin backend/scripts/replay-service-record-patch.test.sh
+            echo 'Running Eformsign authority and retention PostgreSQL gate'
+            node backend/scripts/run-eformsign-contract-authority-pg.mjs
+          ) &
+          database_pid=$!
+
+          # Handle failures at wait, so errexit stays active inside both branches.
+          contracts_status=0
+          database_status=0
+          wait -f "$contracts_pid" || contracts_status=$?
+          wait -f "$database_pid" || database_status=$?
+          printf 'Integration exit codes: deployment contracts=%s, PostgreSQL gates=%s\n' "$contracts_status" "$database_status"
+          if (( contracts_status != 0 )); then
+            exit "$contracts_status"
+          fi
+          exit "$database_status"
 
       - name: Verify vendored shared runtime
         if: matrix.lane == 'static'
@@ -179,21 +251,6 @@ jobs:
         if: matrix.lane == 'static'
         run: pnpm --filter ./backend run lint
 
-      - name: Verify backend deployment automation contracts
-        if: matrix.lane == 'integration'
-        run: |
-          backend/deploy/lightsail/ci-automation-contract.test.sh
-          backend/deploy/lightsail/lightsail-cli.test.sh
-          backend/deploy/fallback-server/contract.test.sh
-          backend/deploy/fallback-server/production-db-identity.test.sh
-          bash backend/deploy/fallback-server/controller/contract.test.sh
-          bash backend/deploy/fallback-server/controller/test-all.sh
-          backend/deploy/fallback-server/ci/workflow-contract.test.sh
-          backend/deploy/fallback-server/ci/ci-deployer-contract.test.sh
-          bash backend/deploy/fallback-server/ci/ci-deployer.behavior.test.sh
-          backend/deploy/ci/wait-database-patches.test.sh
-          node --test backend/deploy/ci/*.test.mjs backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
-
       # pdfjs-dist is ESM-only and its Jest VM import can outlive a neighboring
       # CommonJS test environment when both suites share a worker. Keep the
       # strict installed-pdf proof in its own Jest process; the regular unit
@@ -204,16 +261,6 @@ jobs:
         run: pnpm --filter ./backend test --runTestsByPath test/services/receipt-pdf-verifier.service.spec.ts --runInBand
         env:
           CI: true
-
-      # The authority harness invokes Jest directly, so it does not run the
-      # backend pretest script. Generate the client on this runner before the gate.
-      - name: Generate Prisma Client for PostgreSQL authority tests
-        if: matrix.lane == 'integration'
-        run: pnpm --filter ./backend exec prisma generate
-
-      - name: Eformsign authority and retention PostgreSQL gate
-        if: matrix.lane == 'integration'
-        run: node backend/scripts/run-eformsign-contract-authority-pg.mjs
 
       # Fails when schema.prisma changed without a corresponding migration.
       # Replays prisma/migrations into the throwaway shadow DB and diffs the
@@ -270,6 +317,13 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Install Redis for unit tests
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          redis-server --version
 
       - name: Unit tests
         env:
@@ -602,35 +656,46 @@ jobs:
         run: pnpm --filter ./backend run db:migrate:deploy
       - name: Seed isolated auth fixtures
         run: pnpm --filter ./backend run db:seed:auth-e2e
-      - name: Run real auth and tenant E2E
-        run: pnpm --filter ./backend run test:auth-e2e
+      - name: Run auth and agent E2E in parallel
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage='Auth and agent E2E orchestration'
+          trap 'status=$?; echo "::error::$stage failed (exit $status)" >&2; exit "$status"' ERR
 
-      - name: Run deterministic agent runtime E2E
-        run: >-
-          pnpm --filter ./backend run test:agent-e2e
-          --testPathIgnorePatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$'
-        env:
-          AGENT_E2E: '1'
-          AGENT_ENABLED: 'true'
-          AGENT_READ_ENABLED: 'true'
-          AGENT_RATE_LIMIT_PER_MINUTE: '100'
+          (
+            stage='Real auth and tenant E2E'
+            pnpm --filter ./backend run test:auth-e2e
 
-      - name: Apply isolated conversation task migrations
-        run: pnpm --filter ./backend run db:migrate:deploy
-        env:
-          DATABASE_URL: postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test
-          DIRECT_URL: postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test
+            stage='Deterministic agent runtime E2E'
+            AGENT_E2E=1 AGENT_ENABLED=true AGENT_READ_ENABLED=true AGENT_RATE_LIMIT_PER_MINUTE=100 \
+              pnpm --filter ./backend run test:agent-e2e \
+              --testPathIgnorePatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$'
+          ) &
+          primary_pid=$!
 
-      # The positive selector must match the exclusion above exactly. Both steps
-      # are required, so no task suite is skipped by the database partition.
-      - name: Run isolated conversation task E2E
-        run: >-
-          pnpm --filter ./backend run test:agent-e2e
-          --testPathPatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$'
-        env:
-          DATABASE_URL: postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test
-          DIRECT_URL: postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test
-          AGENT_E2E: '1'
+          (
+            stage='Isolated conversation task migrations'
+            DATABASE_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            DIRECT_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+              pnpm --filter ./backend run db:migrate:deploy
+
+            # Match the exclusion above and isolate live Valkey keys and Jest caches.
+            stage='Isolated conversation task E2E'
+            DATABASE_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            DIRECT_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            VALKEY_URL=redis://localhost:6379/1 AGENT_E2E=1 \
+              pnpm --filter ./backend run test:agent-e2e \
+              --testPathPatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$' \
+              --cacheDirectory='<rootDir>/node_modules/.cache/jest-agent-task-e2e'
+          ) &
+          conversation_pid=$!
+
+          # Collect both results even if a chain fails. Each chain retains errexit.
+          status=0
+          wait "$primary_pid" || status=$?
+          wait "$conversation_pid" || status=$?
+          exit "$status"
 
   lightnode-connection-smoke:
     name: LightNode CI connection smoke

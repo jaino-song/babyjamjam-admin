@@ -37,7 +37,8 @@ import {
   getServiceRecordRuleItemId,
   type SettingsListItem,
 } from "@/components/app/mobile-redesign/settings/settings-items";
-import { Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/app/ui/LoadingState";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/app/ui/status-badge";
 import {
   useMessageTriggerRules,
@@ -419,7 +420,13 @@ export function MessagesSettingsPage(): ReactElement {
     }
 
     if (["trigger-dispatch", "trigger-job-retry", "sms-retry", PAST_TRIGGER_POLICY_ID, "duplicate-send-confirmation", "quiet-hours"].includes(selectedItem.id)) {
-      if (configurationPending) return <Spinner data-component={`${detailBase}_loading`} role="status" aria-label="메시지 설정을 불러오는 중" />;
+      if (configurationPending) {
+        return <div data-component={`${detailBase}_pending`} className="flex flex-col gap-3">
+          <LoadingState label="메시지 설정을 불러오는 중" className="sr-only" data-component={`${detailBase}_loading`} />
+          <Skeleton className="h-32 w-full" data-component={`${detailBase}_pending_summary`} aria-hidden="true" />
+          <Skeleton className="h-16 w-full" data-component={`${detailBase}_pending_field`} aria-hidden="true" />
+        </div>;
+      }
       if (!configuration || !persisted?.permissions.canRead || configQuery.isError || !branchId) return <p role="alert">메시지 설정을 불러올 수 없습니다. 다시 불러온 뒤 편집해 주세요.</p>;
       return <div data-component={`${detailBase}_configuration`} className="flex flex-col gap-3">
         <DetailContent data-component={`${detailBase}_detail-content`} item={selectedItem} />

@@ -21,6 +21,8 @@ export interface TemplateMessageFormLayoutArgs {
   requiresRecipientName: boolean;
   deliveryMode: TemplateMessageDeliveryMode;
   serviceRecordLinkPreparation?: ServiceRecordLinkPreparation | null;
+  /** Prepares a fresh link after the server refused the current one. */
+  onServiceRecordLinkRejected?: () => void;
   receiptLinkPreparation?: ReceiptLinkPreparation | null;
   /** False while the branch-effective system template is loading or failed. */
   templateReady?: boolean;
@@ -37,6 +39,7 @@ interface TemplateMessageFormFrameProps {
   requiresRecipientName?: boolean;
   deliveryMode?: TemplateMessageDeliveryMode;
   serviceRecordLinkPreparation?: ServiceRecordLinkPreparation | null;
+  onServiceRecordLinkRejected?: () => void;
   receiptLinkPreparation?: ReceiptLinkPreparation | null;
   templateReady?: boolean;
   renderLayout?: TemplateMessageFormLayout;
@@ -51,6 +54,7 @@ export function TemplateMessageFormFrame({
   requiresRecipientName = false,
   deliveryMode = "sms",
   serviceRecordLinkPreparation,
+  onServiceRecordLinkRejected,
   receiptLinkPreparation,
   templateReady = true,
   renderLayout,
@@ -62,6 +66,7 @@ export function TemplateMessageFormFrame({
       requiresRecipientName,
       deliveryMode,
       serviceRecordLinkPreparation,
+      onServiceRecordLinkRejected,
       receiptLinkPreparation,
       templateReady,
     })}</>;

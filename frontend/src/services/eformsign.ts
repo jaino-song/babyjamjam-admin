@@ -14,6 +14,7 @@ import {
     HeadlessFinalizeResponse,
     VoidContractDocumentResponse,
 } from '@babyjamjam/shared/types/eformsign';
+import type { ContractReviewEditSavePayload, ContractReviewEditSnapshot } from "@babyjamjam/shared";
 import type { EformsignStatusCountsResponse } from "@/lib/eformsign/types";
 import {
     manualRecoveryJobIdSchema, matchesManualRecoveryClaim, openManualRecoveryResponseSchema,
@@ -75,7 +76,7 @@ export type EformsignDocumentJobStatus =
 
 export type EformsignDocumentJobRecoveryKind = "manual_send" | "verify_result";
 export type EformsignDocumentJobDocumentKind = "service_contract" | "service_record" | "unknown";
-export type EformsignDocumentJobDisplayOperation = "generate" | "review" | "unknown";
+export type EformsignDocumentJobDisplayOperation = "generate" | "review" | "end_date_sync" | "unknown";
 export const EFORMSIGN_DOCUMENT_JOB_FAILURE_REASON_CODES = [
     "PROVIDER_STATE_UNAVAILABLE",
     "PRE_SEND_RETRY_EXHAUSTED",
@@ -108,6 +109,11 @@ export interface EformsignDocumentJobSummary extends InitialDocumentRecoveryProj
 }
 
 /** Fields intentionally exposed by the backend's safe job response DTO. */
+export interface ContractNonDeliveryConfirmation {
+    intentId: string;
+    attemptCount: number;
+}
+
 export interface EformsignDocumentJobResponse {
     /** Optional while older servers do not supply the additive display projection. */
     documentKind?: EformsignDocumentJobDocumentKind;
@@ -135,6 +141,7 @@ export interface EformsignDocumentJobResponse {
     /** Missing on older servers; only explicit true permits cancellation. */
     cancellable?: boolean;
     retryable?: boolean;
+    nonDeliveryConfirmation?: ContractNonDeliveryConfirmation;
     lastErrorCode: string | null;
 }
 
@@ -269,33 +276,6 @@ export function normalizeDocumentListResponse(
         limit: params?.limit ?? DEFAULT_EFORMSIGN_LIMIT,
         skip: params?.skip ?? DEFAULT_EFORMSIGN_SKIP,
     };
-}
-
-export type ContractReviewEditKey =
-    | "serviceCost"
-    | "governmentSupport"
-    | "selfPayment"
-    | "servicePeriod"
-    | "contractStartDate"
-    | "contractEndDate"
-    | "selfPaymentReceiptDate"
-    | "provider1Name"
-    | "provider1Contact"
-    | "provider2Name"
-    | "provider2Contact"
-    | "provider2ChangeDate";
-
-/** Only the fields the document actually has are present. */
-export type ContractReviewEditValues = Partial<Record<ContractReviewEditKey, string>>;
-
-export interface ContractReviewEditSnapshot {
-    revision: number;
-    values: ContractReviewEditValues;
-}
-
-export interface ContractReviewEditSavePayload {
-    revision: number;
-    changes: ContractReviewEditValues;
 }
 
 // eformsign APIs
@@ -438,6 +418,11 @@ export const eformsignApi = {
             `/eformsign-docs/jobs/${encodeURIComponent(jobId)}/retry`,
         );
         return data;
+    },
+    confirmContractNonDelivery: async (jobId: string, confirmation: ContractNonDeliveryConfirmation): Promise<void> => {
+        await api.post(`/eformsign-docs/dispatch-intents/${encodeURIComponent(confirmation.intentId)}/reconcile`, {
+            jobId, attemptCount: confirmation.attemptCount,
+        });
     },
     cancelDocumentJob: async (jobId: string): Promise<CancelEformsignDocumentJobResponse> => {
         const { data } = await api.post<CancelEformsignDocumentJobResponse>(

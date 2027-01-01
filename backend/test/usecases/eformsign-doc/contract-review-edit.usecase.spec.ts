@@ -60,6 +60,9 @@ const storedDocument = (overrides: Record<string, unknown> = {}) => ({
     ...overrides,
 });
 
+const contractRow = (documentId: string, voidedAt: Date | null = null) =>
+    ({ documentId, documentKind: "contract", serviceRecordCaseId: null, templateId: "contract-template", voidedAt });
+
 function build() {
     const eformsignService = {
         generateStaffCompletionOptions: jest.fn().mockResolvedValue({
@@ -83,6 +86,7 @@ function build() {
     const repository = {
         findByDocumentId: jest.fn().mockResolvedValue(storedDocument()),
         findContractEndDatesByDocumentIds: jest.fn().mockResolvedValue(new Map()),
+        findContractCandidatesByClientId: jest.fn().mockResolvedValue([contractRow(DOCUMENT_ID)]),
     };
     const assignmentGuard = { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 3 }) };
     const operationLock = {
@@ -91,6 +95,9 @@ function build() {
     };
     const mirrorService = { syncDocument: jest.fn().mockResolvedValue(undefined) };
     const holidayCalendar = { forBranch: jest.fn().mockResolvedValue(KR_BUILTIN_CALENDAR) };
+    const clientRepository = {
+        findById: jest.fn().mockResolvedValue({ id: 9, endDate: new Date("2026-12-26T00:00:00Z"), eDocId: DOCUMENT_ID }),
+    };
     const usecase = new ContractReviewEditUsecase(
         eformsignService as never,
         headlessService as never,
@@ -101,8 +108,10 @@ function build() {
         operationLock as never,
         mirrorService as never,
         holidayCalendar as never,
+        clientRepository as never,
     );
     return {
+        clientRepository,
         usecase, eformsignService, headlessService, credentialBoundary, eformsignClient,
         repository, assignmentGuard, operationLock, mirrorService,
     };
@@ -395,6 +404,123 @@ describe("ContractReviewEditUsecase", () => {
 
             await expect(problemOf(save(usecase))).resolves.toMatchObject({ code: "DOCUMENT_LOCK_LOST" });
             expect(headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("syncing the client's end date", () => {
+        const SIGNED = {
+            ...FIELDS,
+            "서비스 기간": "2026-12-01 ~ 2026-12-28",
+            "계약 시작 년도": "26", "계약 시작 월": "12", "계약 시작 일": "01",
+            "계약 종료 년도": "26", "계약 종료 월": "12", "계약 종료 일": "28",
+        };
+        const SYNCED = { ...SIGNED, "서비스 기간": "2026-12-01 ~ 2026-12-26", "계약 종료 일": "26" };
+
+        async function sync(built: ReturnType<typeof build>) {
+            jest.useFakeTimers({ doNotFake: ["Date"] });
+            try {
+                const outcome = built.usecase.syncEndDate(TARGET, PRINCIPAL).then(
+                    (value) => ({ value }), (error: unknown) => ({ error }),
+                );
+                await jest.runAllTimersAsync();
+                return await outcome as { value?: string; error?: HttpException };
+            } finally {
+                jest.useRealTimers();
+            }
+        }
+        const withLive = (fields: Record<string, string>, overrides: Parameters<typeof liveDocument>[0] = {}) => {
+            const built = build();
+            built.eformsignClient.getDocument.mockReset()
+                .mockResolvedValueOnce(liveDocument({ ...overrides, fields }))
+                .mockResolvedValue(liveDocument({ statusType: "001", revision: REVISION + 1, fields: SYNCED }));
+            return built;
+        };
+
+        it("writes the end date and the end of the service period, whatever the review window says", async () => {
+            const built = withLive(SIGNED);
+            // Signed today, ending far in the future: the card shows 서명 완료, not 검토 필요.
+            built.repository.findContractEndDatesByDocumentIds.mockResolvedValue(new Map([[DOCUMENT_ID, "2099-12-28"]]));
+
+            await expect(sync(built)).resolves.toEqual({ value: "applied" });
+
+            const [option] = built.headlessService.dispatchReviewTempSave.mock.calls[0];
+            const written = JSON.stringify(option);
+            expect(written).toContain("2026-12-01 ~ 2026-12-26");
+            expect(written).toContain("계약 종료 일");
+            expect(written).not.toContain("계약 시작 일");
+            expect(built.headlessService.dispatchFinalize).not.toHaveBeenCalled();
+            expect(built.operationLock.runExclusive).toHaveBeenCalledWith(
+                `finalize:${DOCUMENT_ID}`, expect.any(Function), expect.anything(),
+            );
+        });
+
+        it("reads the client's date under the document lock", async () => {
+            const built = withLive(SIGNED);
+            built.operationLock.runExclusive.mockImplementation(async (_key, work) => {
+                expect(built.clientRepository.findById).not.toHaveBeenCalled();
+                return work({ isHeld: () => true });
+            });
+            await sync(built);
+            expect(built.clientRepository.findById).toHaveBeenCalledTimes(1);
+        });
+
+        it("saves nothing when the document already holds the date", async () => {
+            const built = withLive(SYNCED);
+            await expect(sync(built)).resolves.toEqual({ value: "unchanged" });
+            expect(built.headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["is completed", { live: { statusType: "003", stepType: "00" } }],
+            ["waits for the customer", { live: { statusType: "060", stepType: "05" } }],
+            ["was voided", { stored: { isVoided: true } }],
+            ["is still linked but no longer the newest", { newer: contractRow("newer-doc") }],
+            ["is still linked while the newest was voided", { newer: contractRow("newer-doc", new Date()) }],
+        ])("leaves a contract alone that %s", async (_name, change: {
+            live?: { statusType: string; stepType: string };
+            stored?: Record<string, unknown>;
+            newer?: ReturnType<typeof contractRow>;
+        }) => {
+            const built = withLive(SIGNED, change.live);
+            if (change.stored) built.repository.findByDocumentId.mockResolvedValue(storedDocument(change.stored));
+            if (change.newer) {
+                built.repository.findContractCandidatesByClientId
+                    .mockResolvedValue([change.newer, contractRow(DOCUMENT_ID)]);
+            }
+            await expect(sync(built)).resolves.toEqual({ value: "not_applicable" });
+            expect(built.headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+
+        it("writes the newest contract even when the client still points at an older one", async () => {
+            const built = withLive(SIGNED);
+            built.clientRepository.findById.mockResolvedValue({
+                id: 9, endDate: new Date("2026-12-26T00:00:00Z"), eDocId: "older-doc",
+            });
+            built.repository.findContractCandidatesByClientId
+                .mockResolvedValue([contractRow(DOCUMENT_ID), contractRow("older-doc")]);
+            await expect(sync(built)).resolves.toEqual({ value: "applied" });
+        });
+
+        it("refuses an end date before the contract's start and saves nothing", async () => {
+            const built = withLive({ ...SIGNED, "서비스 기간": "2026-12-27 ~ 2026-12-28", "계약 시작 일": "27" });
+            const { error } = await sync(built);
+            expect(error?.getResponse()).toMatchObject({ code: "CONTRACT_END_DATE_BEFORE_START" });
+            expect(built.headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+
+        it("keeps a service period that is not two dates and still writes the end date", async () => {
+            const built = withLive({ ...SIGNED, "서비스 기간": "협의" });
+            await sync(built);
+            const written = JSON.stringify(built.headlessService.dispatchReviewTempSave.mock.calls[0]);
+            expect(written).toContain("계약 종료 일");
+            expect(written).not.toContain("~ 2026-12-26");
+        });
+
+        it("reports an unreachable eformsign as a dependency problem", async () => {
+            const built = build();
+            built.eformsignClient.getDocument.mockReset().mockRejectedValue(new Error("ECONNREFUSED"));
+            const { error } = await sync(built);
+            expect(error?.getResponse()).toMatchObject({ code: "DEPENDENCY_UNAVAILABLE" });
         });
     });
 });

@@ -44,6 +44,7 @@ jest.mock("@/hooks/useListInfiniteScroll", () => ({
 jest.mock("@/hooks/useBusinessDayCalendar", () => ({
   useBusinessDayCalendar: () => ({ calendar: jest.requireActual("@/lib/date/business-days").KR_BUILTIN_CALENDAR }),
 }));
+jest.mock("@/hooks/useGetAuthUser", () => ({ useGetAuthUser: () => ({ data: null }) }));
 jest.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: jest.fn() }) }));
 jest.mock("@/hooks/useVoucherData", () => ({ useAllVoucherPriceInfos: () => ({ data: [] }) }));
 jest.mock("@/hooks/useContractClientRegistration", () => ({

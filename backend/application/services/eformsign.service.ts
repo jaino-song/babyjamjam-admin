@@ -190,6 +190,24 @@ function readContractStartDate(doc: unknown, explicitServicePeriod: string | und
     ].filter((start): start is string => start !== null);
     return starts.sort()[starts.length - 1] ?? null;
 }
+
+/** The start date the contract prints, or null when it cannot be read. */
+export function readPrintedContractStartDate(doc: unknown): string | null {
+    return readContractStartDate(doc, undefined);
+}
+
+/**
+ * The document's `서비스 기간` with its end moved to `endDate`, start and format kept. Null when
+ * the field is absent, is not two dates, or already ends on that date.
+ */
+export function moveServicePeriodEnd(doc: unknown, endDate: string): string | null {
+    const current = readStaffCompletionServicePeriodStart(doc);
+    if (current.kind !== "found") return null;
+    const end = current.compact ? endDate.replace(/-/g, "") : endDate;
+    const alreadyMoved = readDocumentFieldEntries(doc, SERVICE_PERIOD_FIELD_ID)
+        .every(({ value }) => typeof value === "string" && value.trim().endsWith(end));
+    return alreadyMoved ? null : `${current.start} ~ ${end}`;
+}
 export const EFORMSIGN_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 export const EFORMSIGN_DOWNLOAD_TIMEOUT_MS = 30_000;
 export const EFORMSIGN_STATUS_READ_TIMEOUT_MS = 2_000;

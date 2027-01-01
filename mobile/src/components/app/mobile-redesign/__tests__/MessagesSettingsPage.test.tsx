@@ -270,13 +270,13 @@ describe("MessagesSettingsPage", () => {
     expect(container.querySelector('[data-slot="list-pane"]')).toHaveClass("listPaneNoBottomPadding");
   });
 
-  it("shows only a spinner while the selected policy configuration loads", async () => {
+  it("shows a skeleton without a visible spinner while the selected policy configuration loads", async () => {
     mockedSettingsApi.getMessageAutomationConfig.mockImplementationOnce(() => new Promise(() => undefined));
     mockSearchParams = new URLSearchParams({ item: "trigger-dispatch" });
     renderPage();
-    const spinner = await screen.findByRole("status", { name: "메시지 설정을 불러오는 중" });
-    expect(spinner).toHaveAttribute("data-slot", "spinner");
-    expect(screen.queryByText("메시지 설정을 불러오는 중")).not.toBeInTheDocument();
+    const status = await screen.findByRole("status", { name: "메시지 설정을 불러오는 중" });
+    expect(status).toHaveClass("sr-only");
+    expect(status.parentElement?.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(2);
   });
 
   it("shows eight settings without an application item for an approved user", async () => {
