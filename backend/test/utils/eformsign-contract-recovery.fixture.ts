@@ -30,6 +30,7 @@ export function runtimeFixture() {
             uncertainAt: null, uncertainReason: null, providerReceipt: null, reconciledAt: null, reconciledOutcome: null, reconciledByUserId: null, reconciliationReason: null, createdAt: now, updatedAt: now }],
         failureEvents: [] as Array<{ branchId: string; jobId: string; ordinal: number; status: string }>,
         docs: [{ id: 11, documentId: "prior-doc", branchId: B, clientId: 2, statusType: "003", createdDate: new Date(now.getTime() - 1000), updatedDate: now, permanentPurgeRequestedAt: null, voidedAt: null }],
+        recordChunks: [],
     };
     const flags = { casZero: false, jobZero: false, insertZero: false };
     const emptyIntent = { ...structuredClone(state.intents[0]), localDocumentId: null, assignmentId: null, templateId: null, providerDocumentId: null };
@@ -50,6 +51,7 @@ export function runtimeFixture() {
         upsert: jest.fn(async ({ where, create, update }) => { let row = rows(table, where)[0]; if (!row) { row = { id: 22, permanentPurgeRequestedAt: null, voidedAt: null, ...create }; state[table].push(row); events.push(`${table}.insert`); } else change(row, update); return structuredClone(row); }),
     });
     const tx: any = { client: model("clients"), eformsign_document_job: model("jobs"), eformsign_dispatch_intent: model("intents"), eformsign_contract_authority: model("authorities"), eformsign_doc: model("docs"),
+        service_record_snapshot_chunk: model("recordChunks"),
         employee_schedule: { findFirst: jest.fn().mockResolvedValue({ id: 9, terminatedAt: null, primaryEmployee: { phone: data.caretaker1Contact, branchId: B, deletedAt: null } }) },
         doc_template: { findFirst: jest.fn().mockResolvedValue(null) } };
     tx.$queryRaw = jest.fn(async (input: Prisma.Sql | TemplateStringsArray, ...values: unknown[]) => {

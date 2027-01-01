@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { EformsignDocumentJobPayload } from "domain/entities/eformsign-document-job.entity";
 import type { EformsignDispatchIntentEntity } from "domain/entities/eformsign-dispatch-intent.entity";
 import type { PrepareEformsignDispatchIntentInput } from "./eformsign-dispatch-intent.repository.interface";
@@ -22,7 +23,7 @@ export interface ContractRecoveryState {
     /** Internal provider-read context only; never returned in a response DTO. Contains no contact payload. */
     verificationOnly?: {
         documentId: string; templateId: string; companyId?: string; creatorId?: string; workflow?: unknown;
-        embeddedExposure?: { intentId: string; exposedAt: Date };
+        embeddedExposure?: EmbeddedContractExposure;
     };
     embeddedCreate?: { intentId: string; title: string };
     creationIntent: EformsignDispatchIntentEntity | null; draftIntent: EformsignDispatchIntentEntity | null;
@@ -39,9 +40,19 @@ export interface ContractDraftDispatch {
         { ok: true; candidateDocumentId: string; durationMs: number } | { ok: false; reason: string; uncertain: boolean; durationMs: number }
     >;
 }
-export function matchesEmbeddedContractExposure(jobId: string, exposedAt: Date, evidence: ContractDocumentEvidence): boolean {
-    return evidence.documentName?.endsWith(embeddedContractTitleSuffix(jobId)) === true
-        && evidence.createdAt >= exposedAt && evidence.updatedAt >= evidence.createdAt;
+interface EmbeddedContractExposure {
+    intentId: string;
+    exposedAt: Date;
+    frozenTitleDigest?: string;
+}
+export function embeddedContractTitleDigest(title: string): string {
+    return createHash("sha256").update(title).digest("hex");
+}
+export function matchesEmbeddedContractExposure(jobId: string, exposure: EmbeddedContractExposure, evidence: ContractDocumentEvidence): boolean {
+    if (!evidence.documentName || !(evidence.createdAt >= exposure.exposedAt && evidence.updatedAt >= evidence.createdAt)) return false;
+    return exposure.frozenTitleDigest !== undefined
+        ? embeddedContractTitleDigest(evidence.documentName) === exposure.frozenTitleDigest
+        : evidence.documentName.endsWith(embeddedContractTitleSuffix(jobId));
 }
 export class ContractRecoveryError extends Error {
     constructor(readonly code: string, readonly status = 409, readonly reason?: string, readonly expiresAt?: Date) { super(code); }

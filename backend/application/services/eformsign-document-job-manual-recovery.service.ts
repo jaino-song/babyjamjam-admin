@@ -248,7 +248,7 @@ export class EformsignDocumentJobManualRecoveryService {
         if (!exposure) unsupported();
         const context = await this.context(state, credentials, fresh);
         const { evidence } = await this.evidence(credentials, context, saved.documentId, fresh);
-        if (!matchesEmbeddedContractExposure(state.jobId, exposure.exposedAt, evidence)) unsupported();
+        if (!matchesEmbeddedContractExposure(state.jobId, exposure, evidence)) unsupported();
         if (!evidence.confirmed) return false;
         await this.repository.completeManual(claim, evidence, exposure.intentId);
         this.invalidate(state.branchId);
