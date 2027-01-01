@@ -131,9 +131,6 @@ These cases have a failure and a corresponding fix. Preserve the behavior
 when consolidating tests. The first three entries link the original job and
 a subsequent successful run on the PR.
 
-Exercise wall-clock-dependent assertions on both sides of a year boundary
-with a frozen clock scoped to each test, then restore real time in cleanup.
-
 | Test | What failed | Evidence |
 | --- | --- | --- |
 | [SMS retry race](../../backend/test/integrity/sms/sms-readdressed-retry.real-db.spec.ts) | Manual and automatic retries can compete for one source. The two current cases force the opposite branch-lock orders and check which contender wins. Run them with PostgreSQL. | [#1083 failure](https://github.com/jaino-song/babyjamjam-admin/actions/runs/47048219909/job/144053429043) · [claim fix](https://github.com/jaino-song/babyjamjam-admin/commit/83e38f773) · [green](https://github.com/jaino-song/babyjamjam-admin/actions/runs/47053344926) |

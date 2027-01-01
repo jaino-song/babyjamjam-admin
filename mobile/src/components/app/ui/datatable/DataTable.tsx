@@ -46,7 +46,6 @@ export function DataTable<T extends Record<string, unknown>>({
   hideToolbar = false,
   emptyMessage = "데이터가 없습니다",
   className,
-  sx: _sx, // Kept for backward compatibility, ignored
   skeletonRowCount = 5,
 }: DataTableProps<T>) {
   const sub = (suffix: string) => `${dataComponent}_${suffix}`;

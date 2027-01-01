@@ -132,8 +132,7 @@ function optionGroup(groupName: string): HTMLElement {
     return named[0];
 }
 
-const REVIEW_SECTION = { mom: "산모", baby: "신생아", finish: "서비스 기록" } as const;
-type ReviewSection = (typeof REVIEW_SECTION)[keyof typeof REVIEW_SECTION];
+type ReviewSection = "산모" | "신생아" | "서비스 기록";
 
 /**
  * One row of the review screen: the section region, then the row group named
