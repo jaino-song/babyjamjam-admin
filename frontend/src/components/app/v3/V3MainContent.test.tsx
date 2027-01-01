@@ -10,14 +10,15 @@ describe("V3MainContent agent height", () => {
         render(<V3MainContent data-component="desktop_chrome_main"><section>채팅</section></V3MainContent>);
         expect(screen.getAllByRole("main")).toHaveLength(1);
         expect(screen.getByRole("main")).toHaveClass("h-dvh", "max-md:!pb-[calc(96px+env(safe-area-inset-bottom))]");
-        expect(screen.getByTestId("quick-actions")).toBeInTheDocument();
+        expect(screen.queryByTestId("quick-actions")).not.toBeInTheDocument();
     });
-    it.each(["/dashboard", "/clients", "/messages", "/contracts"])("preserves existing height/padding and quick actions at %s", (path) => {
+    it.each(["/dashboard", "/clients", "/messages", "/contracts"])("preserves existing height/padding and hides quick actions at %s", (path) => {
         mockPathname = path;
         render(<V3MainContent data-component="desktop_chrome_main">내용</V3MainContent>);
         expect(screen.getByRole("main")).toHaveClass("h-screen", "pb-[calc(80px*var(--glint-ui-scale,1))]");
         expect(screen.getByRole("main")).not.toHaveClass("h-dvh");
-        expect(screen.getByTestId("quick-actions")).toBeInTheDocument();
+        expect(screen.getByRole("main").querySelector('[data-slot="main-content-body"]')).toBeInTheDocument();
+        expect(screen.queryByTestId("quick-actions")).not.toBeInTheDocument();
     });
     it("preserves the branch selector's zero-padding exclusion", () => {
         mockPathname = "/select-branch";

@@ -8,6 +8,12 @@ import { useGlintUiScaleStyle } from "./useGlintUiScale";
 
 const SOURCE_COMPONENT = "V3MainContent";
 
+/**
+ * The desktop quick-actions rail is hidden for now (David, 2027-01-02: no
+ * clear use yet). Set this back to true to show it again on every page.
+ */
+const QUICK_ACTIONS_VISIBLE: boolean = false;
+
 interface V3MainContentProps {
   children: React.ReactNode;
   "data-component": string;
@@ -23,7 +29,8 @@ export function V3MainContent({
   const isSelectBranchPage = pathname === "/select-branch";
   const shouldApplyGlintUiScale = !excluded && !isSelectBranchPage;
   const scaledStyle = useGlintUiScaleStyle(shouldApplyGlintUiScale);
-  const shouldRenderQuickActions = !excluded && !isSelectBranchPage;
+  const shouldWrapBody = !excluded && !isSelectBranchPage;
+  const shouldRenderQuickActions = shouldWrapBody && QUICK_ACTIONS_VISIBLE;
   const paddingClassName = isSelectBranchPage
     ? "p-0 md:p-0"
     : excluded
@@ -39,11 +46,11 @@ export function V3MainContent({
       style={scaledStyle}
       className={cn(
         isAgentPage ? "h-dvh overflow-hidden bg-v3-dim-white max-md:!pb-[calc(96px+env(safe-area-inset-bottom))]" : "h-screen overflow-hidden bg-v3-dim-white",
-        shouldRenderQuickActions && "md:flex md:flex-row md:items-stretch md:gap-[calc(16px*var(--glint-ui-scale,1))]",
+        shouldWrapBody && "md:flex md:flex-row md:items-stretch md:gap-[calc(16px*var(--glint-ui-scale,1))]",
         paddingClassName,
       )}
     >
-      {shouldRenderQuickActions ? (
+      {shouldWrapBody ? (
         <>
           <div
             data-component={`${dataComponent}_body`}
@@ -52,7 +59,9 @@ export function V3MainContent({
           >
             {children}
           </div>
-          <FloatingQuickActions data-component={`${dataComponent}_quick-actions`} />
+          {shouldRenderQuickActions ? (
+            <FloatingQuickActions data-component={`${dataComponent}_quick-actions`} />
+          ) : null}
         </>
       ) : (
         children

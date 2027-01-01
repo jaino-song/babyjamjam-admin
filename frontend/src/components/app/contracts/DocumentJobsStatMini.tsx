@@ -24,6 +24,8 @@ export interface DocumentJobsStatMiniProps {
   name: string;
   className?: string;
   onOpenChange?: (open: boolean) => void;
+  /** Set when the stats bar places DocumentJobsSummaryAlert itself, outside the card row. */
+  hideSummaryAlert?: boolean;
 }
 
 /**
@@ -43,14 +45,12 @@ export function DocumentJobsStatMini({
   name,
   className,
   onOpenChange,
+  hideSummaryAlert = false,
 }: DocumentJobsStatMiniProps) {
   const cardId = useId();
   const {
     summary,
-    summaryError,
     isSummaryLoading,
-    isSummaryFetching,
-    refetchSummary,
     jobs,
     jobsError,
     isJobsLoading,
@@ -75,7 +75,6 @@ export function DocumentJobsStatMini({
   const recoveryCount = initialDocumentRecoveryItems(summary).length;
   const attentionCount = unresolvedCount + recoveryCount;
   const label = unresolvedCount > 0 ? "문서 처리 실패" : recoveryCount > 0 ? "전자문서 확인 필요" : "전자문서 처리중";
-  const hasSummaryError = summaryError !== undefined && summaryError !== null;
   const isOpen = isPopoverOpen && primaryCardId === cardId;
   const handleOpenChange = (open: boolean) => {
     setPopoverOpen(open);
@@ -110,40 +109,56 @@ export function DocumentJobsStatMini({
         }
       />
 
-      {hasSummaryError ? (
-        <Alert
-          data-component={`${base}-summary-alert`}
-          className="order-last basis-full"
-          variant={hasSummary ? "warning" : "destructive"}
-        >
-          <AlertTitle>
-            {hasSummary
-              ? "전자문서 처리 현황을 최신 상태로 불러오지 못했어요"
-              : "전자문서 처리 현황을 불러오지 못했어요"}
-          </AlertTitle>
-          <AlertDescription>
-            <p>
-              {hasSummary
-                ? "최근 성공한 처리 현황을 표시하고 있어요. 다시 시도해 주세요."
-                : "처리 중인 전자문서 수를 확인할 수 없어요. 다시 시도해 주세요."}
-            </p>
-            <Button
-              loading={isSummaryFetching}
-              loadingLabel="다시 시도 중"
-              type="button"
-              size="sm"
-              variant="outline"
-              data-component={`${base}-summary-alert_retry`}
-              className="mt-3"
-              onClick={refetchSummary}
-              disabled={isSummaryFetching}
-              aria-label={isSummaryFetching ? undefined : "전자문서 처리 현황 다시 시도"}
-            >
-              다시 시도
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : null}
+      {hideSummaryAlert ? null : <DocumentJobsSummaryAlert mode={mode} name={name} className="order-last basis-full" />}
     </>
+  );
+}
+
+/** The notice shown when the e-document counts could not be refreshed. */
+export function DocumentJobsSummaryAlert({
+  mode,
+  name,
+  className,
+}: Pick<DocumentJobsStatMiniProps, "mode" | "name" | "className">) {
+  const { summary, summaryError, isSummaryFetching, refetchSummary } = useDocumentJobs();
+  const visible = useDocumentJobsStatVisible(mode);
+  if (!visible || summaryError === undefined || summaryError === null) return null;
+
+  const base = `${name}_stats_document-jobs`;
+  const hasSummary = summary !== undefined;
+
+  return (
+    <Alert
+      data-component={`${base}-summary-alert`}
+      className={className}
+      variant={hasSummary ? "warning" : "destructive"}
+    >
+      <AlertTitle>
+        {hasSummary
+          ? "전자문서 처리 현황을 최신 상태로 불러오지 못했어요"
+          : "전자문서 처리 현황을 불러오지 못했어요"}
+      </AlertTitle>
+      <AlertDescription>
+        <p>
+          {hasSummary
+            ? "최근 성공한 처리 현황을 표시하고 있어요. 다시 시도해 주세요."
+            : "처리 중인 전자문서 수를 확인할 수 없어요. 다시 시도해 주세요."}
+        </p>
+        <Button
+          loading={isSummaryFetching}
+          loadingLabel="다시 시도 중"
+          type="button"
+          size="sm"
+          variant="outline"
+          data-component={`${base}-summary-alert_retry`}
+          className="mt-3"
+          onClick={refetchSummary}
+          disabled={isSummaryFetching}
+          aria-label={isSummaryFetching ? undefined : "전자문서 처리 현황 다시 시도"}
+        >
+          다시 시도
+        </Button>
+      </AlertDescription>
+    </Alert>
   );
 }
