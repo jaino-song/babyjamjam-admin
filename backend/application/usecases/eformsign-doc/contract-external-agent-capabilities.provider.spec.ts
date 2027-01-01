@@ -143,7 +143,11 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
         const capabilities = provider.getCapabilities();
         expect(capabilities.map((entry) => entry.meta.name)).toEqual(["contracts.dispatch"]);
 
-        const { inspection } = await inspectDispatch(provider);
+        const inspectionTime = "2031-02-03T04:05:06.789Z";
+        jest.useFakeTimers({ now: new Date(inspectionTime) });
+        const { inspection } = await inspectDispatch(provider).finally(() => {
+            jest.useRealTimers();
+        });
         expect(inspection.targetSnapshot).toEqual({
             clientId: 7,
             areaId: "area-1",
@@ -155,7 +159,7 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
             fullPrice: "100000",
             grant: "50000",
             actualPrice: "50000",
-            effectiveDate: expect.stringMatching(/^2026-/),
+            effectiveDate: inspectionTime,
             includesSensitiveFields: true,
         });
         expect(inspection.summary).toBe("김고객 고객에게 표준계약서 계약서를 발송합니다. 민감 필드를 포함해 전송합니다.");
