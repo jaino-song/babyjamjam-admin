@@ -2020,7 +2020,6 @@ describe("mobile contract form - branch holiday calendar", () => {
       supportedYears: [2026],
     });
   const BRANCH_CALENDAR = branchCalendar("kr-db-branch");
-  const BRANCH_END = BRANCH_CALENDAR.calcEndDateBusinessDays(STORED_START, 5);
 
   const calendarResult = (overrides: Partial<UseBusinessDayCalendarResult> = {}): UseBusinessDayCalendarResult => {
     const calendar = overrides.calendar ?? BRANCH_CALENDAR;

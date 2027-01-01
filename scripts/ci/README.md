@@ -151,9 +151,6 @@ These cases have a failure and a corresponding fix. Preserve the behavior
 when consolidating tests. The first three entries link the original job and
 a subsequent successful run on the PR.
 
-Exercise wall-clock-dependent assertions on both sides of a year boundary
-with a frozen clock scoped to each test, then restore real time in cleanup.
-
 | Test | What failed | Evidence |
 | --- | --- | --- |
 | [SMS retry race](../../backend/test/integrity/sms/sms-readdressed-retry.real-db.spec.ts) | Manual and automatic retries can compete for one source. The two current cases force the opposite branch-lock orders and check which contender wins. Run them with PostgreSQL. | [#1083 failure](https://github.com/jaino-song/babyjamjam-admin/actions/runs/47048219909/job/144053429043) · [claim fix](https://github.com/jaino-song/babyjamjam-admin/commit/83e38f773) · [green](https://github.com/jaino-song/babyjamjam-admin/actions/runs/47053344926) |
@@ -165,8 +162,6 @@ For elapsed time, group workflows by PR and tested revision. Measure from
 the earliest workflow creation through the last required check, then through
 the last workflow. Compare revisions with the same selected jobs. A faster
 unit job can leave both times unchanged when another job finishes last.
-For hosted timing comparisons, keep the workload identical across revisions
-by matching the workflows, jobs and test selection.
 
 ## Comparing frontend Jest and backend auth E2E
 

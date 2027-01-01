@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
-import { LoadingState } from "@/components/app/ui/LoadingState";
+import { AuthCallbackView } from "@/components/auth/auth-callback-view";
 import { exchangeToken } from "./actions";
 import { getSafeCallbackError } from "@/lib/auth/auth-errors";
 import { resetAuthorityState } from "@/lib/auth/authority-state";
@@ -83,24 +83,11 @@ export default function AuthCallbackPage() {
         exchangeCodeForTokens();
     }, [searchParams]);
 
-    if (error) {
-        return (
-            <div data-component={CALLBACK_BASE} data-slot="auth-callback-page" className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
-                <p className="text-destructive">{error}</p>
-                <button
-                    data-component={`${CALLBACK_BASE}_login-button`}
-                    className="text-sm text-muted-foreground cursor-pointer hover:underline"
-                    onClick={() => router.push("/login")}
-                >
-                    로그인 페이지로 돌아가기
-                </button>
-            </div>
-        );
-    }
-
     return (
-        <div data-component={CALLBACK_BASE} data-slot="auth-callback-page" className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
-            <LoadingState label="로그인 중" size="lg" data-component={`${CALLBACK_BASE}_loading`} />
-        </div>
+        <AuthCallbackView
+            data-component={CALLBACK_BASE}
+            error={error}
+            onReturnToLogin={() => router.push("/login")}
+        />
     );
 }
