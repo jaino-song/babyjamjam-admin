@@ -59,10 +59,16 @@ import {
   ContractFormField,
   type ContractFormFieldMessage,
 } from "@/components/app/contracts/contract-form-field";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ContractCreationNavButton } from "@/components/app/contracts/contract-creation-nav-button";
+import {
+  ContractFormInput,
+  ContractFormSelect,
+  ContractPriceInput,
+} from "@/components/app/contracts/contract-creation-form-controls";
+import { ContractCreationWizardActions } from "@/components/app/contracts/contract-creation-wizard-actions";
 import { Switch } from "@/components/ui/switch";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button, ButtonLoadingContent } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   buildContractSubmissionAlert,
@@ -1933,25 +1939,21 @@ export default function ContractCreationPage() {
       >
         <div className={styles.navPage} data-component="mobile_contracts-new_screen_root_page">
           <header className={styles.navbar} data-component="mobile_contracts-new_screen_root_page_root">
-            <button
-              data-component="mobile_contracts-new_screen_root_page_root_back-button"
-              type="button"
+            <ContractCreationNavButton
+              dataComponent="mobile_contracts-new_screen_root_page_root_back-button"
               onClick={goBack}
-              className={styles.navbarIconButton}
-              aria-label="계약 목록으로 돌아가기"
+              ariaLabel="계약 목록으로 돌아가기"
             >
               <ChevronLeft aria-hidden="true" size={20} strokeWidth={2.5} />
-            </button>
+            </ContractCreationNavButton>
             <div className={styles.navbarTitle} data-component="mobile_contracts-new_screen_root_page_root_title">계약서 생성</div>
-            <button
-              data-component="mobile_contracts-new_screen_root_page_root_close-button"
-              type="button"
+            <ContractCreationNavButton
+              dataComponent="mobile_contracts-new_screen_root_page_root_close-button"
               onClick={goBack}
-              className={styles.navbarIconButton}
-              aria-label="계약서 생성 닫기"
+              ariaLabel="계약서 생성 닫기"
             >
               <X aria-hidden="true" size={20} strokeWidth={2.5} />
-            </button>
+            </ContractCreationNavButton>
           </header>
 
           <section className={styles.wizardContent} data-component="mobile_contracts-new_screen_root_page_root">
@@ -2077,9 +2079,8 @@ export default function ContractCreationPage() {
                       required
                       message={getLabelMessage("phone", phoneFieldMessage)}
                     >
-                      <input
+                      <ContractFormInput
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_card_phone-input"
-                        className={styles.formInput}
                         value={phone}
                         onChange={(e) => {
                           const nextPhone = formatPhoneNumber(e.target.value);
@@ -2101,9 +2102,8 @@ export default function ContractCreationPage() {
                       label="생년월일"
                       message={getLabelMessage("birthday", birthdayFieldMessage)}
                     >
-                      <input
+                      <ContractFormInput
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_card_birthday-input"
-                        className={styles.formInput}
                         value={birthday}
                         onChange={(e) => {
                           const nextBirthday = formatIsoDateInput(e.target.value);
@@ -2124,9 +2124,8 @@ export default function ContractCreationPage() {
                       label="서비스 시작일"
                       message={startDateMessage}
                     >
-                      <input
+                      <ContractFormInput
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_card_start-date-input"
-                        className={styles.formInput}
                         value={startDateInput}
                         onChange={(e) => {
                           fieldInteractions.onChange("startDate", startDateInput, formatIsoDateInput(e.target.value));
@@ -2146,9 +2145,8 @@ export default function ContractCreationPage() {
                       label="주소"
                       message={getLabelMessage("address")}
                     >
-                      <input
+                      <ContractFormInput
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_card_address-input"
-                        className={styles.formInput}
                         value={address}
                         onChange={(e) => setAddress(e.target.value)}
                         placeholder={registeredPlaceholder("address", "서울시 강남구...")}
@@ -2164,25 +2162,22 @@ export default function ContractCreationPage() {
                       required
                       message={getLabelMessage("areaId")}
                     >
-                      <div className={styles.selectWrap}>
-                        <select
-                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_area-card_area-select"
-                          className={styles.formInput}
-                          value={area}
-                          onChange={(e) => {
-                            manualAreaChoiceClientRef.current = clientId;
-                            setArea(e.target.value);
-                          }}
-                          aria-describedby={getLabelMessage("areaId")?.id}
-                        >
-                          <option value="">선택하세요</option>
-                          {(areaTemplates ?? []).map((tpl) => (
-                            <option key={tpl.areaId} value={tpl.areaId}>
-                              {getAreaTemplateDisplayLabel(tpl.areaId, tpl.templateName)}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      <ContractFormSelect
+                        data-component="mobile_contracts-new_screen_root_page_root_form-scroll_area-card_area-select"
+                        value={area}
+                        onChange={(e) => {
+                          manualAreaChoiceClientRef.current = clientId;
+                          setArea(e.target.value);
+                        }}
+                        aria-describedby={getLabelMessage("areaId")?.id}
+                      >
+                        <option value="">선택하세요</option>
+                        {(areaTemplates ?? []).map((tpl) => (
+                          <option key={tpl.areaId} value={tpl.areaId}>
+                            {getAreaTemplateDisplayLabel(tpl.areaId, tpl.templateName)}
+                          </option>
+                        ))}
+                      </ContractFormSelect>
                     </ContractFormField>
                   </div>
                 </>
@@ -2210,9 +2205,8 @@ export default function ContractCreationPage() {
                       />
                     </div>
                     <ContractFormField dataComponent="mobile_contracts-new_employee_primary-phone-field" label="연락처" required>
-                      <input
+                      <ContractFormInput
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_primary-card_primary-phone-input"
-                        className={styles.formInput}
                         value={formatPhoneNumber(employeePhone)}
                         type="tel"
                         inputMode="numeric"
@@ -2266,9 +2260,8 @@ export default function ContractCreationPage() {
                           />
                         </div>
                         <ContractFormField dataComponent="mobile_contracts-new_employee_secondary-phone-field" label="연락처" required>
-                          <input
+                          <ContractFormInput
                             data-component="mobile_contracts-new_screen_root_page_root_form-scroll_secondary-card_secondary-phone-input"
-                            className={styles.formInput}
                             value={formatPhoneNumber(employee2Phone)}
                             type="tel"
                             inputMode="numeric"
@@ -2291,19 +2284,16 @@ export default function ContractCreationPage() {
                     </div>
                     <div className={styles.formGrid2}>
                       <ContractFormField dataComponent="mobile_contracts-new_voucher_year-field" label="연도" required>
-                        <div className={styles.selectWrap}>
-                          <select
-                            data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_year-select"
-                            className={styles.formInput}
-                            value={voucherYear || ""}
-                            onChange={(e) => handleVoucherYearChange(e.target.value)}
-                          >
-                            <option value="">선택</option>
-                            {(voucherYears ?? []).map((y) => (
-                              <option key={y} value={y}>{y}</option>
-                            ))}
-                          </select>
-                        </div>
+                        <ContractFormSelect
+                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_year-select"
+                          value={voucherYear || ""}
+                          onChange={(e) => handleVoucherYearChange(e.target.value)}
+                        >
+                          <option value="">선택</option>
+                          {(voucherYears ?? []).map((y) => (
+                            <option key={y} value={y}>{y}</option>
+                          ))}
+                        </ContractFormSelect>
                       </ContractFormField>
                       <ContractFormField
                         dataComponent="mobile_contracts-new_voucher_type-field"
@@ -2311,26 +2301,23 @@ export default function ContractCreationPage() {
                         required
                         message={getLabelMessage("type")}
                       >
-                        <div className={styles.selectWrap}>
-                          <select
-                            data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_type-select"
-                            className={styles.formInput}
-                            value={voucherType}
-                            onChange={(e) => handleVoucherTypeChange(e.target.value)}
-                            aria-describedby={getLabelMessage("type")?.id}
-                          >
-                            <option value="">선택하세요</option>
-                            {Object.entries(voucherOptions.voucherOptions).map(([groupName, types]) => (
-                              <optgroup key={groupName} label={groupName}>
-                                {Object.entries(types).map(([typeValue, typeData]) => (
-                                  <option key={typeValue} value={typeValue}>
-                                    {typeData.label}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            ))}
-                          </select>
-                        </div>
+                        <ContractFormSelect
+                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_type-select"
+                          value={voucherType}
+                          onChange={(e) => handleVoucherTypeChange(e.target.value)}
+                          aria-describedby={getLabelMessage("type")?.id}
+                        >
+                          <option value="">선택하세요</option>
+                          {Object.entries(voucherOptions.voucherOptions).map(([groupName, types]) => (
+                            <optgroup key={groupName} label={groupName}>
+                              {Object.entries(types).map(([typeValue, typeData]) => (
+                                <option key={typeValue} value={typeValue}>
+                                  {typeData.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </ContractFormSelect>
                       </ContractFormField>
                     </div>
                     <ContractFormField
@@ -2339,21 +2326,19 @@ export default function ContractCreationPage() {
                       required
                       message={durationMessage}
                     >
-                      <div className={cn(styles.selectWrap, isPriceLoading ? styles.loadingSelect : !voucherType && styles.disabledSelect)}>
-                        <select
-                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_duration-select"
-                          className={styles.formInput}
-                          value={voucherDuration}
-                          onChange={(e) => handleDurationChange(e.target.value)}
-                          disabled={!voucherType || isPriceLoading}
-                          aria-describedby={durationMessage?.id}
-                        >
-                          <option value="">선택하세요</option>
-                          {durationOptions.map((d) => (
-                            <option key={d} value={d}>{d}일</option>
-                          ))}
-                        </select>
-                      </div>
+                      <ContractFormSelect
+                        data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_duration-select"
+                        value={voucherDuration}
+                        onChange={(e) => handleDurationChange(e.target.value)}
+                        disabled={!voucherType || isPriceLoading}
+                        aria-describedby={durationMessage?.id}
+                        state={isPriceLoading ? "loading" : !voucherType ? "disabled" : undefined}
+                      >
+                        <option value="">선택하세요</option>
+                        {durationOptions.map((d) => (
+                          <option key={d} value={d}>{d}일</option>
+                        ))}
+                      </ContractFormSelect>
                     </ContractFormField>
                   </div>
 
@@ -2387,21 +2372,14 @@ export default function ContractCreationPage() {
                       required
                       message={getLabelMessage("fullPrice")}
                     >
-                      <div className={styles.priceInput}>
-                        <input
-                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input"
-                          className={styles.formInput}
-                          value={isAutoFillPending ? "" : formatPrice(fullPrice)}
-                          disabled={isAutoFillPending}
-                          aria-busy={isAutoFillPending || undefined}
-                          onChange={(e) => handlePriceChange("fullPrice", parsePrice(e.target.value))}
-                          inputMode="numeric"
-                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("fullPrice")}
-                          aria-describedby={getLabelMessage("fullPrice")?.id}
-                        />
-                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
-                        <span>원</span>
-                      </div>
+                      <ContractPriceInput
+                        dataComponent="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input"
+                        value={isAutoFillPending ? "" : formatPrice(fullPrice)}
+                        isAutoFillPending={isAutoFillPending}
+                        onChange={(e) => handlePriceChange("fullPrice", parsePrice(e.target.value))}
+                        placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("fullPrice")}
+                        ariaDescribedBy={getLabelMessage("fullPrice")?.id}
+                      />
                     </ContractFormField>
                     <ContractFormField
                       dataComponent="mobile_contracts-new_voucher_grant-field"
@@ -2409,21 +2387,14 @@ export default function ContractCreationPage() {
                       required
                       message={getLabelMessage("grant")}
                     >
-                      <div className={styles.priceInput}>
-                        <input
-                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input"
-                          className={styles.formInput}
-                          value={isAutoFillPending ? "" : formatPrice(grant)}
-                          disabled={isAutoFillPending}
-                          aria-busy={isAutoFillPending || undefined}
-                          onChange={(e) => handlePriceChange("grant", parsePrice(e.target.value))}
-                          inputMode="numeric"
-                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("grant")}
-                          aria-describedby={getLabelMessage("grant")?.id}
-                        />
-                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
-                        <span>원</span>
-                      </div>
+                      <ContractPriceInput
+                        dataComponent="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input"
+                        value={isAutoFillPending ? "" : formatPrice(grant)}
+                        isAutoFillPending={isAutoFillPending}
+                        onChange={(e) => handlePriceChange("grant", parsePrice(e.target.value))}
+                        placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("grant")}
+                        ariaDescribedBy={getLabelMessage("grant")?.id}
+                      />
                     </ContractFormField>
                     <ContractFormField
                       dataComponent="mobile_contracts-new_voucher_actual-price-field"
@@ -2431,21 +2402,14 @@ export default function ContractCreationPage() {
                       required
                       message={getLabelMessage("actualPrice")}
                     >
-                      <div className={styles.priceInput}>
-                        <input
-                          data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input"
-                          className={styles.formInput}
-                          value={isAutoFillPending ? "" : formatPrice(actualPrice)}
-                          disabled={isAutoFillPending}
-                          aria-busy={isAutoFillPending || undefined}
-                          onChange={(e) => handlePriceChange("actualPrice", parsePrice(e.target.value))}
-                          inputMode="numeric"
-                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("actualPrice")}
-                          aria-describedby={getLabelMessage("actualPrice")?.id}
-                        />
-                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
-                        <span>원</span>
-                      </div>
+                      <ContractPriceInput
+                        dataComponent="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input"
+                        value={isAutoFillPending ? "" : formatPrice(actualPrice)}
+                        isAutoFillPending={isAutoFillPending}
+                        onChange={(e) => handlePriceChange("actualPrice", parsePrice(e.target.value))}
+                        placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("actualPrice")}
+                        ariaDescribedBy={getLabelMessage("actualPrice")?.id}
+                      />
                     </ContractFormField>
                   </div>
                 </>
@@ -2472,10 +2436,9 @@ export default function ContractCreationPage() {
                       required
                       message={startDateMessage}
                     >
-                      <input
+                      <ContractFormInput
                         id={CONTRACT_START_DATE_INPUT_ID}
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_period-card_start-date-input"
-                        className={styles.formInput}
                         value={startDateInput}
                         onChange={(e) => {
                           fieldInteractions.onChange("startDate", startDateInput, formatIsoDateInput(e.target.value));
@@ -2497,10 +2460,9 @@ export default function ContractCreationPage() {
                       required
                       message={endDateMessage}
                     >
-                      <input
+                      <ContractFormInput
                         id={CONTRACT_END_DATE_INPUT_ID}
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_period-card_end-date-input"
-                        className={styles.formInput}
                         value={endDateInput}
                         onChange={(e) => {
                           // A manual end date wins over a calculation that was waiting for the calendar.
@@ -2538,10 +2500,9 @@ export default function ContractCreationPage() {
                       required
                       message={paymentDateMessage}
                     >
-                      <input
+                      <ContractFormInput
                         id={CONTRACT_PAYMENT_DATE_INPUT_ID}
                         data-component="mobile_contracts-new_screen_root_page_root_form-scroll_payment-card_payment-date-input"
-                        className={styles.formInput}
                         value={effectivePaymentDateInput}
                         onChange={(e) => {
                           fieldInteractions.onChange("paymentDate", effectivePaymentDateInput, formatIsoDateInput(e.target.value));
@@ -2596,30 +2557,14 @@ export default function ContractCreationPage() {
               ) : null}
             </div>
 
-            <div className={styles.wizardActions} data-component="mobile_contracts-new_screen_root_page_root_actions">
-              <button
-                data-component="mobile_contracts-new_screen_root_page_root_actions_previous-button"
-                type="button"
-                onClick={handlePrev}
-                disabled={isFirstStep || isSubmitting}
-                className={cn(styles.wizardButton, styles.secondaryButton)}
-              >
-                이전
-              </button>
-              <button
-                data-component="mobile_contracts-new_screen_root_page_root_actions_next-button"
-                type="button"
-                onClick={handleNext}
-                disabled={isBusy || isPrimaryDisabled}
-                aria-busy={isBusy || undefined}
-                data-loading={isBusy ? "" : undefined}
-                className={cn(isBusy && "relative", styles.wizardButton, styles.primaryButton)}
-              >
-                <ButtonLoadingContent loading={isBusy} loadingLabel="생성 중">
-                  {isContractInfoStep ? "계약서 생성" : "다음"}
-                </ButtonLoadingContent>
-              </button>
-            </div>
+            <ContractCreationWizardActions
+              isPreviousDisabled={isFirstStep || isSubmitting}
+              isNextDisabled={isBusy || isPrimaryDisabled}
+              isBusy={isBusy}
+              nextLabel={isContractInfoStep ? "계약서 생성" : "다음"}
+              onPrevious={handlePrev}
+              onNext={handleNext}
+            />
           </section>
         </div>
       </div>
@@ -2717,15 +2662,13 @@ export default function ContractCreationPage() {
         <div className={styles.eformsignModal} data-component="mobile_contracts-new_signing_modal">
           <div className={styles.eformsignModalHeader} data-component="mobile_contracts-new_signing_modal_header">
             <span data-component="mobile_contracts-new_signing_modal_header_title">계약서 서명</span>
-            <button
-              data-component="mobile_contracts-new_signing_modal_header_close-button"
-              type="button"
+            <ContractCreationNavButton
+              dataComponent="mobile_contracts-new_signing_modal_header_close-button"
               onClick={handleEformsignModalClose}
-              className={styles.navbarIconButton}
-              aria-label="닫기"
+              ariaLabel="닫기"
             >
               <X aria-hidden="true" size={20} strokeWidth={2.5} />
-            </button>
+            </ContractCreationNavButton>
           </div>
           <iframe
             id="eformsign_iframe"

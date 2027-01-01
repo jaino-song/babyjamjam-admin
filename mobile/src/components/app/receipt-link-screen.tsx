@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizeApiError } from "@babyjamjam/shared";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
@@ -518,15 +519,21 @@ export function ReceiptLinkScreen({ token }: ReceiptLinkScreenProps) {
                                     <span className="rcpt-spinner" aria-hidden="true" />
                                 </div>
                             ) : null}
-                            <img
+                            <Image
                                 className={`rcpt-img${isImageLoaded ? " is-loaded" : ""}`}
                                 src={`${api("/image")}${imageRetryParam}`}
                                 alt={`${receiptOwnerLabel} 본인부담금 영수증`}
-                                onLoad={() => {
+                                fill
+                                unoptimized
+                                loading="eager"
+                                // Capture-phase handlers keep the native <img> contract: next/image's own onLoad waits
+                                // for decode(), and supplying onError makes it re-assign src (turning it absolute and
+                                // re-requesting the receipt image).
+                                onLoadCapture={() => {
                                     setIsImageLoaded(true);
                                     setIsImageError(false);
                                 }}
-                                onError={() => void handleImageError()}
+                                onErrorCapture={() => void handleImageError()}
                             />
                         </div>
                         <a
