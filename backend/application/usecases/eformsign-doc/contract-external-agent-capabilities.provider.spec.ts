@@ -139,33 +139,60 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
     });
 
     it("exposes only dispatch and keeps a complete approval snapshot without contact", async () => {
-        const { provider } = setup();
-        const capabilities = provider.getCapabilities();
-        expect(capabilities.map((entry) => entry.meta.name)).toEqual(["contracts.dispatch"]);
-
-        const { inspection } = await inspectDispatch(provider);
-        expect(inspection.targetSnapshot).toEqual({
-            clientId: 7,
-            areaId: "area-1",
-            templateId: "template-1",
-            templateName: "표준계약서",
-            startDate: "2026-08-03",
-            endDate: "2026-08-17",
-            duration: 15,
-            fullPrice: "100000",
-            grant: "50000",
-            actualPrice: "50000",
-            effectiveDate: expect.stringMatching(/^2026-/),
-            includesSensitiveFields: true,
+        const fixedNow = new Date("2026-09-15T03:04:05.678Z");
+        jest.useFakeTimers({
+            now: fixedNow,
+            doNotFake: [
+                "hrtime",
+                "nextTick",
+                "performance",
+                "queueMicrotask",
+                "requestAnimationFrame",
+                "cancelAnimationFrame",
+                "requestIdleCallback",
+                "cancelIdleCallback",
+                "setImmediate",
+                "clearImmediate",
+                "setInterval",
+                "clearInterval",
+                "setTimeout",
+                "clearTimeout",
+            ],
         });
-        expect(inspection.summary).toBe("김고객 고객에게 표준계약서 계약서를 발송합니다. 민감 필드를 포함해 전송합니다.");
-        expect(inspection.summary).not.toMatch(/[•*]|\d[\d -]{7,}\d/);
-        expect(JSON.stringify(inspection.targetSnapshot)).not.toMatch(/[•*]|@|010[-\d]+/);
+        try {
+            const { provider } = setup();
+            const capabilities = provider.getCapabilities();
+            expect(capabilities.map((entry) => entry.meta.name)).toEqual(["contracts.dispatch"]);
 
-        const serializedInspection = JSON.stringify(inspection);
-        expect(serializedInspection).not.toContain("010-1111-2222");
-        expect(serializedInspection).not.toContain("인천");
-        expect(serializedInspection).not.toContain("900101");
+            const { inspection } = await inspectDispatch(provider);
+            expect(inspection.targetSnapshot).toEqual({
+                clientId: 7,
+                areaId: "area-1",
+                templateId: "template-1",
+                templateName: "표준계약서",
+                startDate: "2026-08-03",
+                endDate: "2026-08-17",
+                duration: 15,
+                fullPrice: "100000",
+                grant: "50000",
+                actualPrice: "50000",
+                effectiveDate: "2026-09-15T03:04:05.678Z",
+                includesSensitiveFields: true,
+            });
+            expect((inspection.targetSnapshot as Record<string, unknown>)["effectiveDate"]).not.toBe(
+                (inspection.targetSnapshot as Record<string, unknown>)["startDate"],
+            );
+            expect(inspection.summary).toBe("김고객 고객에게 표준계약서 계약서를 발송합니다. 민감 필드를 포함해 전송합니다.");
+            expect(inspection.summary).not.toMatch(/[•*]|\d[\d -]{7,}\d/);
+            expect(JSON.stringify(inspection.targetSnapshot)).not.toMatch(/[•*]|@|010[-\d]+/);
+
+            const serializedInspection = JSON.stringify(inspection);
+            expect(serializedInspection).not.toContain("010-1111-2222");
+            expect(serializedInspection).not.toContain("인천");
+            expect(serializedInspection).not.toContain("900101");
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it("fails inspection as a certain failure when the contract client left the branch", async () => {
