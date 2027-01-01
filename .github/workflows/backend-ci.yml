@@ -132,6 +132,17 @@ jobs:
         if: matrix.lane == 'integration'
         run: pnpm --filter ./backend exec prisma generate
 
+      - name: Install PDF and archive tools for deployment contracts
+        if: matrix.lane == 'integration'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ghostscript qpdf rclone
+          /usr/bin/qpdf --version
+          /usr/bin/rclone version
+          gs --version
+          gs -h | grep -w pdfimage24
+
       - name: Run deployment contracts and PostgreSQL gates in parallel
         if: matrix.lane == 'integration'
         shell: bash
@@ -306,6 +317,13 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Install Redis for unit tests
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          redis-server --version
 
       - name: Unit tests
         env:

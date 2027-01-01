@@ -361,6 +361,30 @@ const backendAuthorityClientStep = {
   run: 'pnpm --filter ./backend exec prisma generate',
 };
 const parallelIntegrationStep = 'Run deployment contracts and PostgreSQL gates in parallel';
+const deploymentContractToolsStep = {
+  name: 'Install PDF and archive tools for deployment contracts',
+  if: "matrix.lane == 'integration'",
+  shell: 'bash',
+  run: [
+    'sudo apt-get update',
+    'sudo apt-get install -y --no-install-recommends ghostscript qpdf rclone',
+    '/usr/bin/qpdf --version',
+    '/usr/bin/rclone version',
+    'gs --version',
+    'gs -h | grep -w pdfimage24',
+    '',
+  ].join('\n'),
+};
+const unitRedisStep = {
+  name: 'Install Redis for unit tests',
+  shell: 'bash',
+  run: [
+    'sudo apt-get update',
+    'sudo apt-get install -y --no-install-recommends redis-server',
+    'redis-server --version',
+    '',
+  ].join('\n'),
+};
 
 function expectedParallelIntegrationStep(deployment, replay, authority) {
   return {
@@ -432,7 +456,7 @@ function backendChecksAtBase(job, before) {
     if (index <= install) return step;
     if (step === deployment || step === authority) return [];
     if (step === replay) {
-      return [backendAuthorityClientStep, expectedParallelIntegrationStep(deployment, replay, authority)];
+      return [backendAuthorityClientStep, deploymentContractToolsStep, expectedParallelIntegrationStep(deployment, replay, authority)];
     }
     const lane = backendIntegrationSteps.has(step.name) ? 'integration' : 'static';
     const laneCondition = `matrix.lane == '${lane}'`;
@@ -481,6 +505,7 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.equal(job['continue-on-error'], undefined);
     const setup = structuredClone(steps.slice(0, 4));
     setup[0] = {...setup[0], with: {'persist-credentials': false}, env: backendCheckoutEnv};
+    if (id === 'unit') setup.push(unitRedisStep);
     assert.deepEqual(stepsWithHistoricalNodePin(job.steps.slice(0, -1), `backend ${id}`), setup,
       'dedicated jobs use the same dependency setup');
   }
@@ -916,6 +941,12 @@ test('backend application checks retain their historical contract across both la
     ['job continue-on-error', job => {job['continue-on-error'] = true;}],
     ['conditional install', job => {step(job, 'Install dependencies').if = "matrix.lane == 'static'";}],
     ['missing step', job => removeStep(job, parallelIntegrationStep)],
+    ['missing deployment tools', job => removeStep(job, deploymentContractToolsStep.name)],
+    ['deployment tools in the wrong lane', job => {step(job, deploymentContractToolsStep.name).if = "matrix.lane == 'static'";}],
+    ['deployment tools after their consumer', job => {
+      const [tools] = removeStep(job, deploymentContractToolsStep.name);
+      job.steps.splice(job.steps.indexOf(step(job, parallelIntegrationStep)) + 1, 0, tools);
+    }],
     ['duplicated step', job => job.steps.push(structuredClone(step(job, 'Lint')))],
     ['disabled check', job => {step(job, 'Lint').if = false;}],
     ['check moved to the wrong lane', job => {step(job, parallelIntegrationStep).if = "matrix.lane == 'static'";}],
@@ -1068,6 +1099,22 @@ function assertBackendShardRouting(jobs) {
   assert.equal(jobs['real-database'].if, `${backendSelected} && ${scopeSucceeded} && ${dbSelected}`,
     'database requires selected backend with successful scope and explicit database selection');
 }
+
+test('backend unit setup requires unconditional Redis immediately before Jest', () => {
+  const jobs = parse(read('backend-ci.yml')).jobs;
+  const history = parse(old('backend-ci.yml')).jobs.verify.steps;
+  backendStepsAtBase(jobs, history);
+  for (const mutate of [
+    steps => steps.splice(-2, 1),
+    steps => { steps.at(-2).if = "matrix.shard == 0"; },
+    steps => { steps.splice(-3, 0, ...steps.splice(-2, 1)); },
+    steps => { steps.at(-2).run = steps.at(-2).run.replace('redis-server --version\n', ''); },
+  ]) {
+    const mutant = structuredClone(jobs);
+    mutate(mutant.unit.steps);
+    assert.throws(() => backendStepsAtBase(mutant, history), /same dependency setup/);
+  }
+});
 
 test('backend shard checkout stays shallow and retries slow HTTP only within the checkout step', () => {
   const jobs = parse(read('backend-ci.yml')).jobs;
