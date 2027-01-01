@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 export function ContractFormInput(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input data-source-component="ContractFormInput" className={styles.formInput} {...props} />;
+  return <input className={styles.formInput} {...props} data-source-component="ContractFormInput" />;
 }
 
 export function ContractFormSelect({
