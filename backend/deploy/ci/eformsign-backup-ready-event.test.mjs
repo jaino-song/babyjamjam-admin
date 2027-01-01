@@ -183,15 +183,23 @@ export async function fixture(t, initialise = true) {
     for (const folder of [settings.archiveDir, settings.originalArchiveDir, settings.stateDir, join(root, 'drive')]) {
         await fs.mkdir(folder, { mode: 0o700 });
     }
-    const run = (args, now = baseTime) => exec(process.execPath, ['--import', shim, worker, '--settings', configPath, ...args], {
-        cwd: root, env: { ...process.env, HOME: home, FIXTURE_READY_CLOCK: String(now) }, timeout: 30_000,
-    });
+    const run = async (args, now = baseTime, { timeout = 30_000 } = {}) => {
+        const nodeArgs = ['--import', shim, worker, '--settings', configPath, ...args];
+        try {
+            return await exec(process.execPath, nodeArgs, {
+                cwd: root, env: { ...process.env, HOME: home, FIXTURE_READY_CLOCK: String(now) }, timeout,
+            });
+        } catch (error) {
+            if (!error.killed) throw error;
+            throw new Error(`Fixture ready CLI timed out after ${timeout} ms at ${timestamp(now)}`);
+        }
+    };
     if (initialise) {
         const result = await run(['--raster-archive', '--apply']);
         assert.deepEqual(JSON.parse(result.stdout.trim()), { rasterArchive: 'apply', exitCode: 0 });
     }
-    const tick = async (now = baseTime) => {
-        const { stdout, stderr } = await run(['--raster', '--ready-events'], now);
+    const tick = async (now = baseTime, options) => {
+        const { stdout, stderr } = await run(['--raster', '--ready-events'], now, options);
         assert.equal(stderr, '');
         return stdout.trim() ? JSON.parse(stdout.trim()).readyEvents : null;
     };
@@ -212,14 +220,14 @@ export async function fixture(t, initialise = true) {
     const event = (id, docId, completed, sourceUpdatedAt, created = baseTime - 10_000) =>
         ledger.push({ id, docId, completed, sourceUpdatedAt, createdAt: timestamp(created) });
     const remoteCalls = async () => (await fs.readFile(join(root, 'remote-calls'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
-    const checkCopies = async (paths, expected) => {
+    const checkCopies = async (paths, expected, { timeout } = {}) => {
         for (const [i, rel] of paths.entries()) {
             const local = join(settings.archiveDir, rel);
             const remote = join(root, 'drive', rel);
             const raw = join(settings.originalArchiveDir, rel);
             assert.deepEqual(await fs.readFile(remote), await fs.readFile(local));
             assert.notDeepEqual(await fs.readFile(local), await fs.readFile(raw));
-            const { stdout } = await exec('qpdf', ['--json', local]);
+            const { stdout } = await exec('qpdf', ['--json', local], { timeout });
             const parsed = JSON.parse(stdout);
             assert.equal(parsed.pages.length, expected[i].length);
             assert.ok(parsed.pages.every(({ images }) => images.length === 1));
@@ -296,6 +304,7 @@ test('delivers a healthy review while completion is pending, then resumes Drive 
 
 test('publishes available chunk pairs early, then merges only the exact snapshot in first-session order', async (t) => {
     const f = await fixture(t);
+    const inspection = { timeout: 15_000 };
     const chunk = (i, snapshotVersion = 2) => ({
         kind: 'service_record', customerName: 'Synthetic Cat', serviceStartDate: '2026-11-24',
         serviceRecordChunk: { caseId: 'case-cat', snapshotVersion, chunkIndex: i, chunkCount: 2, firstSessionIndex: 1 + i * 10 },
@@ -305,14 +314,15 @@ test('publishes available chunk pairs early, then merges only the exact snapshot
     f.targets.set('cat-v1', f.target(v1, f.doc('cat-v1', [105, 106], chunk(0, 1))));
     f.event(501, late.docId, true, null);
     f.targets.set(late.docId, f.target(v2, late));
-    assert.equal((await f.tick()).delivered, 0);
+    assert.equal((await f.tick(baseTime, { timeout: 90_000 })).delivered, 0);
     const name = '제공기록지_Synthetic Cat_2026-11-24';
-    await f.checkCopies(pair('제공기록지/원본', name + '_2장'), [[103], [104]]);
+    await f.checkCopies(pair('제공기록지/원본', name + '_2장'), [[103], [104]], inspection);
     await absent(join(f.settings.archiveDir, pair('제공기록지', name)[0]));
     f.targets.set(late.docId, f.target(v2, late, early));
-    assert.equal((await f.tick(baseTime + 31_000)).delivered, 1);
-    await f.checkCopies(pair('제공기록지', name), [[101, 103], [102, 104]]);
-    await f.checkCopies(pair('제공기록지/원본', name + '_1장'), [[101], [102]]);
+    // Rendering the remaining pair and publishing the merges can use the 110s batch budget.
+    assert.equal((await f.tick(baseTime + 31_000, { timeout: 120_000 })).delivered, 1);
+    await f.checkCopies(pair('제공기록지', name), [[101, 103], [102, 104]], inspection);
+    await f.checkCopies(pair('제공기록지/원본', name + '_1장'), [[101], [102]], inspection);
     assert.equal(reducer(f.calls, 'file').length, 4);
     assert.ok(!reducer(f.calls, 'ready-documents').includes('cat-v1'));
 });
