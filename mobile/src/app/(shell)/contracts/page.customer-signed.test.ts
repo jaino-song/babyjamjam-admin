@@ -20,7 +20,15 @@ import {
 } from "@babyjamjam/shared/constants/eformsign-doc-status";
 import { MESSAGE_HISTORY_STATUS_LABELS } from "@babyjamjam/shared";
 
-const source = fs.readFileSync(require.resolve("./page"), "utf8");
+// The route is split across the page and the contract view components it composes; every
+// source contract below reads the whole route so a moved declaration is still pinned.
+const ROUTE_SOURCE_PATHS = [
+  require.resolve("./page"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-document-helpers.ts"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-detail-content.tsx"),
+];
+const routeSources = ROUTE_SOURCE_PATHS.map((file) => fs.readFileSync(file, "utf8"));
+const source = routeSources.join("\n");
 
 // Run the page's real pure helpers (progressLabel / contractStageItems and
 // everything they call) without loading its UI or network dependencies. Only
@@ -38,17 +46,21 @@ const HELPER_CONSTANTS = new Set([
   "FILTER_BY_CATEGORY",
   "SERVICE_RECORD_REVIEWER_REJECTED_LABEL",
 ]);
-const parsedPage = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const helperSource = parsedPage.statements
-  .filter(
-    (statement) =>
-      (ts.isFunctionDeclaration(statement) && statement.name !== undefined && /^[a-z]/.test(statement.name.text)) ||
-      (ts.isVariableStatement(statement) &&
-        statement.declarationList.declarations.some(
-          (declaration) => ts.isIdentifier(declaration.name) && HELPER_CONSTANTS.has(declaration.name.text),
-        )),
-  )
-  .map((statement) => statement.getText(parsedPage))
+const helperSource = routeSources
+  .map((routeSource) => {
+    const parsed = ts.createSourceFile("route.tsx", routeSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    return parsed.statements
+      .filter(
+        (statement) =>
+          (ts.isFunctionDeclaration(statement) && statement.name !== undefined && /^[a-z]/.test(statement.name.text)) ||
+          (ts.isVariableStatement(statement) &&
+            statement.declarationList.declarations.some(
+              (declaration) => ts.isIdentifier(declaration.name) && HELPER_CONSTANTS.has(declaration.name.text),
+            )),
+      )
+      .map((statement) => statement.getText(parsed).replace(/^export\s+/, ""))
+      .join("\n");
+  })
   .join("\n");
 
 type Category = "in-progress" | "signed" | "drafting" | "completed" | "revoke-requested" | "revoked" | "rejected-by-reviewer" | "expired" | "voided" | "unknown";

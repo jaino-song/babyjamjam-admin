@@ -26,8 +26,8 @@ jest.mock("@/hooks/useBusinessDayCalendar");
 
 const mockRetryHistory = jest.fn();
 const mockResendJob = jest.fn();
-const mockUseResendJob = jest.fn((_clientId?: unknown) => ({ mutateAsync: mockResendJob, isPending: false }));
-const mockUseRetryHistory = jest.fn((_clientId?: unknown) => ({ mutateAsync: mockRetryHistory, isPending: false }));
+const mockUseResendJob = jest.fn<{ mutateAsync: typeof mockResendJob; isPending: boolean }, [clientId?: unknown]>(() => ({ mutateAsync: mockResendJob, isPending: false }));
+const mockUseRetryHistory = jest.fn<{ mutateAsync: typeof mockRetryHistory; isPending: boolean }, [clientId?: unknown]>(() => ({ mutateAsync: mockRetryHistory, isPending: false }));
 let mockMessageBranchRole = "manager";
 let mockMessageRole = "user";
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({

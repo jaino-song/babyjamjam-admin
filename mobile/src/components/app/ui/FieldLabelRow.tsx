@@ -39,9 +39,11 @@ export function FieldLabelRow({
   message,
   messageId,
 }: FieldLabelRowProps) {
+  const rowComponent = `${dataComponent}_label-row`;
+
   return (
-    <div className={styles.row} data-component={`${dataComponent}_label-row`}>
-      <label className={styles.label} htmlFor={htmlFor} data-component={`${dataComponent}_label`}>
+    <div className={styles.row} data-component={rowComponent}>
+      <label className={styles.label} htmlFor={htmlFor} data-component={`${rowComponent}_label`}>
         {label}
         {required ? <span className={styles.required}>*</span> : null}
       </label>
@@ -49,7 +51,7 @@ export function FieldLabelRow({
         id={messageId ?? fieldMessageId(htmlFor)}
         className={cn(styles.message, TONE_CLASS[message?.tone ?? "muted"])}
         aria-live="polite"
-        data-component={`${dataComponent}_helper`}
+        data-component={`${rowComponent}_helper`}
       >
         {message?.text}
       </span>
