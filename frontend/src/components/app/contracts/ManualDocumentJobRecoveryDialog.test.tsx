@@ -222,14 +222,14 @@ test.each(['x', 'unmount'])('%s sends CLOSE, removes listeners and ignores late 
   expect(verify).not.toHaveBeenCalled(); expect(showToast).not.toHaveBeenCalled(); expect(eformsignApi.resolveDocumentJob).not.toHaveBeenCalled();
 });
 
-test.each([true, false])('expiry closes before refetch and does not verify an expired reservation, completed=%s', async completed => {
+test.each([true, false])('expiry closes before refetch, never verifies an expired reservation, completed=%s', async completed => {
   jest.useFakeTimers(); open.mockResolvedValue({ ...editable(), claimExpiresAt: new Date(Date.now() + 1000).toISOString() });
   refreshJobs.mockResolvedValue({ data: { active: [], requiresAttention: [], recent: completed ? [{ jobId, status: 'completed' }] : [] } });
   render(tree()); const h = await frameSession();
   await act(async () => { jest.advanceTimersByTime(1001); });
   expect(close).toHaveBeenCalledTimes(1); expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(refreshJobs).toHaveBeenCalledTimes(1); expect(verify).not.toHaveBeenCalled();
-  expect(showToast).toHaveBeenCalledWith({ variant: 'destructive', description: '10분이 지나 화면이 닫혔어요. 수동 전송 버튼을 다시 누르면 이어서 진행할 수 있어요.' });
+  expect(showToast).toHaveBeenCalledWith({ variant: completed ? 'success' : 'destructive', description: completed ? '전자문서를 전송했어요' : '10분이 지나 화면이 닫혔어요. 수동 전송 버튼을 다시 누르면 이어서 진행할 수 있어요.' });
   h.message('CHANGED'); expect(open).toHaveBeenCalledTimes(1); expect(verify).not.toHaveBeenCalled();
 });
 

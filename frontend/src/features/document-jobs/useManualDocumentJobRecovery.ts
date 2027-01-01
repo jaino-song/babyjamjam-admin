@@ -117,13 +117,25 @@ export function useManualDocumentJobRecovery(jobId: string, onClose: () => void)
       close(); notify(sent, fallback);
       if (sent) refresh();
     };
+    const expireEditable = async () => {
+      close();
+      try {
+        callbacks.current.refetchSummary();
+        const result = await callbacks.current.refetchJobs();
+        if (!result?.data || result.error) throw new Error('Jobs unavailable');
+        const { active, requiresAttention, recent } = result.data;
+        const sent = [...active, ...requiresAttention, ...recent].some(job => job.jobId === jobId && job.status === 'completed');
+        notify(sent, COPY.expired);
+      } catch { notify(false, COPY.checkFailed); }
+    };
     const expire = () => {
       const claim = current.current;
       if (!live.current || !claim) return;
+      if (claim.kind === 'editable') { void expireEditable(); return; }
       stopFrame();
       // A check started within the lease can still confirm the send.
-      if (claim.kind !== 'editable' && checking.current) return;
-      finish(false, claim.kind === 'editable' ? COPY.expired : COPY.composeExpired);
+      if (checking.current) return;
+      finish(false, COPY.composeExpired);
       refresh();
     };
     const closeAndCheckEditable = async () => {
