@@ -3,6 +3,10 @@ import path from "node:path";
 
 const css = fs.readFileSync(path.join(__dirname, "page.module.css"), "utf8");
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
+const controls = fs.readFileSync(
+  path.join(__dirname, "../../../../components/app/clients/client-wizard-controls.tsx"),
+  "utf8",
+);
 const rule = (selector: string) => {
   const start = css.indexOf(`${selector} {`);
   expect(start).toBeGreaterThanOrEqual(0);
@@ -99,7 +103,7 @@ function scanRules(stylesheet: string): CssRule[] {
 
 describe("mobile clients form unified styles", () => {
   it("keeps the navbar class with a 32px face and 44px hit area", () => {
-    expect(source).toContain("styles.navbarIconButton");
+    expect(controls).toContain("styles.navbarIconButton");
     expect(rule(".navbarIconButton")).toContain("width: 32px;");
     expect(rule(".navbarIconButton")).toContain("height: 32px;");
     expect(rule(".navbarIconButton")).toContain("position: relative;");
@@ -116,10 +120,12 @@ describe("mobile clients form unified styles", () => {
   });
 
   it("keeps the action classes with 40px pills and a 1:2 ratio", () => {
-    expect(source).toContain("styles.wizardButton");
-    const secondaryAt = source.indexOf("styles.secondaryButton)");
+    expect(controls).toContain("styles.wizardButton");
+    expect(controls).toContain("styles.secondaryButton");
+    expect(controls).toContain("styles.primaryButton");
+    const secondaryAt = source.indexOf('tone="secondary"');
     expect(secondaryAt).toBeGreaterThanOrEqual(0);
-    expect(source.indexOf("styles.primaryButton)")).toBeGreaterThan(secondaryAt);
+    expect(source.indexOf('tone="primary"')).toBeGreaterThan(secondaryAt);
     for (const declaration of ["border-radius: 9999px;", "height: 40px;", "min-height: 0;", "box-sizing: border-box;", "flex: 1 1 0;", "min-width: 0;"]) {
       expect(rule(".wizardButton")).toContain(declaration);
     }
@@ -158,7 +164,7 @@ it("uses the approved outline for the not-proceeding action", () => {
 });
 
 it("keeps the label class with 12px type and no uppercase transformation", () => {
-  expect(source).toContain("styles.formLabel");
+  expect(controls).toContain("styles.formLabel");
   expect(rule(".formLabel")).toContain("font-size: 12px;");
   expect(rule(".formLabel")).toContain("text-transform: none;");
 });

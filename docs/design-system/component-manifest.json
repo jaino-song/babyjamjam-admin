@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-25",
+  "updated": "2027-01-01",
   "purpose": "Machine-readable inventory of BabyJamJam design-system components. Agents MUST consult this before any UI work and compose ONLY these components in pages. See docs/design-system/AGENT_UI_RULES.md.",
   "docs": {
     "rules": "docs/design-system/AGENT_UI_RULES.md",
@@ -3270,6 +3270,267 @@
         ],
         "requiredFor": [
           "caution symbol shown in place of a status badge in list rows"
+        ]
+      },
+      {
+        "name": "FeedbackListItemSkeleton",
+        "layer": "molecule",
+        "import": "@/components/app/admin/feedback-list-item",
+        "file": "mobile/src/components/app/admin/feedback-list-item.tsx",
+        "exports": [
+          "FeedbackListItemSkeleton",
+          "FeedbackListItemContent"
+        ]
+      },
+      {
+        "name": "ClientFormField",
+        "layer": "molecule",
+        "import": "@/components/app/clients/client-wizard-controls",
+        "file": "mobile/src/components/app/clients/client-wizard-controls.tsx",
+        "exports": [
+          "ClientFormField",
+          "ClientWizardIconButton",
+          "ClientToggleChip",
+          "ClientWizardActionButton"
+        ]
+      },
+      {
+        "name": "ConsultationDetail",
+        "layer": "organism",
+        "import": "@/components/app/consultations/consultation-detail",
+        "file": "mobile/src/components/app/consultations/consultation-detail.tsx",
+        "exports": [
+          "ConsultationDetail"
+        ]
+      },
+      {
+        "name": "ContractFormInput",
+        "layer": "molecule",
+        "import": "@/components/app/contracts/contract-creation-form-controls",
+        "file": "mobile/src/components/app/contracts/contract-creation-form-controls.tsx",
+        "exports": [
+          "ContractFormInput",
+          "ContractFormSelect",
+          "ContractPriceInput"
+        ]
+      },
+      {
+        "name": "ContractCreationNavButton",
+        "layer": "molecule",
+        "import": "@/components/app/contracts/contract-creation-nav-button",
+        "file": "mobile/src/components/app/contracts/contract-creation-nav-button.tsx",
+        "exports": [
+          "ContractCreationNavButton"
+        ]
+      },
+      {
+        "name": "ContractCreationWizardActions",
+        "layer": "molecule",
+        "import": "@/components/app/contracts/contract-creation-wizard-actions",
+        "file": "mobile/src/components/app/contracts/contract-creation-wizard-actions.tsx",
+        "exports": [
+          "ContractCreationWizardActions"
+        ]
+      },
+      {
+        "name": "ContractDetailContent",
+        "layer": "organism",
+        "import": "@/components/app/contracts/contract-detail-content",
+        "file": "mobile/src/components/app/contracts/contract-detail-content.tsx",
+        "exports": [
+          "ContractDetailContent"
+        ]
+      },
+      {
+        "name": "ContractDocRow",
+        "layer": "molecule",
+        "import": "@/components/app/contracts/contract-doc-row",
+        "file": "mobile/src/components/app/contracts/contract-doc-row.tsx",
+        "exports": [
+          "ContractDocRow"
+        ]
+      },
+      {
+        "name": "ContractFinalizeEndDateField",
+        "layer": "molecule",
+        "import": "@/components/app/contracts/contract-finalize-end-date-field",
+        "file": "mobile/src/components/app/contracts/contract-finalize-end-date-field.tsx",
+        "exports": [
+          "ContractFinalizeEndDateField"
+        ]
+      },
+      {
+        "name": "ContractStaffIframeModal",
+        "layer": "organism",
+        "import": "@/components/app/contracts/contract-staff-iframe-modal",
+        "file": "mobile/src/components/app/contracts/contract-staff-iframe-modal.tsx",
+        "exports": [
+          "ContractStaffIframeModal"
+        ]
+      },
+      {
+        "name": "useDashboardRouteBody",
+        "layer": "hook",
+        "import": "@/components/app/dashboard/use-dashboard-route-body",
+        "file": "mobile/src/components/app/dashboard/use-dashboard-route-body.ts",
+        "exports": [
+          "useDashboardRouteBody"
+        ]
+      },
+      {
+        "name": "EmployeeWizardIconButton",
+        "layer": "molecule",
+        "import": "@/components/app/employees/employee-wizard-controls",
+        "file": "mobile/src/components/app/employees/employee-wizard-controls.tsx",
+        "exports": [
+          "EmployeeWizardIconButton",
+          "EmployeeWizardTextInput",
+          "EmployeeGradeChip",
+          "EmployeeAreaChip",
+          "EmployeeOpenChip",
+          "EmployeeWizardActionButton"
+        ]
+      },
+      {
+        "name": "LogoutView",
+        "layer": "organism",
+        "import": "@/components/app/logout/logout-view",
+        "file": "mobile/src/components/app/logout/logout-view.tsx",
+        "exports": [
+          "LogoutView"
+        ]
+      },
+      {
+        "name": "NewMessageForm",
+        "layer": "organism",
+        "import": "@/components/app/messages/NewMessageForm",
+        "file": "mobile/src/components/app/messages/NewMessageForm.tsx",
+        "exports": [
+          "NewMessageForm"
+        ]
+      },
+      {
+        "name": "useNotificationRouteBody",
+        "layer": "hook",
+        "import": "@/components/app/notifications/use-notification-route-body",
+        "file": "mobile/src/components/app/notifications/use-notification-route-body.ts",
+        "exports": [
+          "useNotificationRouteBody"
+        ]
+      },
+      {
+        "name": "PriceDetailContent",
+        "layer": "organism",
+        "import": "@/components/app/prices/price-detail-content",
+        "file": "mobile/src/components/app/prices/price-detail-content.tsx",
+        "exports": [
+          "PriceDetailContent"
+        ]
+      },
+      {
+        "name": "UploadSheetContent",
+        "layer": "organism",
+        "import": "@/components/app/prices/price-upload-sheet-content",
+        "file": "mobile/src/components/app/prices/price-upload-sheet-content.tsx",
+        "exports": [
+          "UploadSheetContent"
+        ]
+      },
+      {
+        "name": "usePricesRouteBody",
+        "layer": "hook",
+        "import": "@/components/app/prices/use-prices-route-body",
+        "file": "mobile/src/components/app/prices/use-prices-route-body.ts",
+        "exports": [
+          "usePricesRouteBody"
+        ]
+      },
+      {
+        "name": "HomeIntroTitle",
+        "layer": "molecule",
+        "import": "@/components/app/root/home-intro",
+        "file": "mobile/src/components/app/root/home-intro.tsx",
+        "exports": [
+          "HomeIntroTitle",
+          "HomeIntroSubtitle"
+        ]
+      },
+      {
+        "name": "useRouteBodyClass",
+        "layer": "hook",
+        "import": "@/components/app/root/use-route-body-class",
+        "file": "mobile/src/components/app/root/use-route-body-class.ts",
+        "exports": [
+          "useRouteBodyClass"
+        ]
+      },
+      {
+        "name": "BranchCardButton",
+        "layer": "molecule",
+        "import": "@/components/app/select-branch/branch-controls",
+        "file": "mobile/src/components/app/select-branch/branch-controls.tsx",
+        "exports": [
+          "BranchCardButton",
+          "BranchConfirmButton",
+          "BranchRefreshButton",
+          "BranchLogoutButton"
+        ]
+      },
+      {
+        "name": "AuthCallbackView",
+        "layer": "organism",
+        "import": "@/components/auth/auth-callback-view",
+        "file": "mobile/src/components/auth/auth-callback-view.tsx",
+        "exports": [
+          "AuthCallbackView"
+        ]
+      },
+      {
+        "name": "ForgotPasswordView",
+        "layer": "organism",
+        "import": "@/components/auth/forgot-password-view",
+        "file": "mobile/src/components/auth/forgot-password-view.tsx",
+        "exports": [
+          "ForgotPasswordView"
+        ]
+      },
+      {
+        "name": "LoginView",
+        "layer": "organism",
+        "import": "@/components/auth/login-view",
+        "file": "mobile/src/components/auth/login-view.tsx",
+        "exports": [
+          "LoginView"
+        ]
+      },
+      {
+        "name": "RegisterSuccessActions",
+        "layer": "organism",
+        "import": "@/components/auth/register-steps",
+        "file": "mobile/src/components/auth/register-steps.tsx",
+        "exports": [
+          "RegisterSuccessActions",
+          "RegisterAccountStep",
+          "RegisterProfileStep",
+          "RegisterApprovalStep"
+        ]
+      },
+      {
+        "name": "ResetPasswordView",
+        "layer": "organism",
+        "import": "@/components/auth/reset-password-view",
+        "file": "mobile/src/components/auth/reset-password-view.tsx",
+        "exports": [
+          "ResetPasswordView"
+        ]
+      },
+      {
+        "name": "VerifyEmailView",
+        "layer": "organism",
+        "import": "@/components/auth/verify-email-view",
+        "file": "mobile/src/components/auth/verify-email-view.tsx",
+        "exports": [
+          "VerifyEmailView"
         ]
       }
     ]
