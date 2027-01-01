@@ -57,6 +57,7 @@ export function ClientFormField({
     <div
       className={cn(styles.formRow, reserved && styles.formRowReserved)}
       data-component={dataComponent}
+      data-source-component="ClientFormField"
       data-slot="form-row"
       data-reserved={reserved ? "true" : undefined}
       aria-hidden={reserved || undefined}
@@ -78,7 +79,7 @@ export function ClientFormField({
 
 /** Icon-only navbar button of the client wizard (32px face, 44px hit area). */
 export function ClientWizardIconButton(props: Omit<ComponentProps<"button">, "className" | "type">) {
-  return <button type="button" className={styles.navbarIconButton} {...props} />;
+  return <button type="button" className={styles.navbarIconButton} data-slot="navbar-icon-button" {...props} />;
 }
 
 /** On/off chip for one optional service switch of the client wizard. */
@@ -86,7 +87,7 @@ export function ClientToggleChip({
   selected,
   ...props
 }: Omit<ComponentProps<"button">, "className" | "type"> & { selected: boolean }) {
-  return <button type="button" className={cn(styles.toggleChip, selected && styles.selected)} {...props} />;
+  return <button type="button" className={cn(styles.toggleChip, selected && styles.selected)} data-slot="toggle-chip" {...props} />;
 }
 
 /** Previous/next action of the client wizard footer. */
@@ -99,6 +100,7 @@ export function ClientWizardActionButton({
     <button
       type="button"
       className={cn(tone === "primary" && busy && "relative", styles.wizardButton, tone === "primary" ? styles.primaryButton : styles.secondaryButton)}
+      data-slot="wizard-button"
       {...props}
     />
   );

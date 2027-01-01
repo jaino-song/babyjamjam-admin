@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Calculator,
@@ -27,6 +27,7 @@ import {
 import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { PriceDetailContent, type DisplayRow, type DurationEntry } from "@/components/app/prices/price-detail-content";
 import { UploadSheetContent } from "@/components/app/prices/price-upload-sheet-content";
+import { usePricesRouteBody } from "@/components/app/prices/use-prices-route-body";
 import "@/components/app/mobile-redesign/redesign.css";
 
 
@@ -83,12 +84,7 @@ export default function PricesPage() {
   const [selectedRow, setSelectedRow] = useState<DisplayRow | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  useEffect(() => {
-    document.body.classList.add("mobile-prices-route");
-    return () => {
-      document.body.classList.remove("mobile-prices-route");
-    };
-  }, []);
+  usePricesRouteBody();
 
   const {
     data: rawRows,

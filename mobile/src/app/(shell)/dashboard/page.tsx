@@ -2,7 +2,7 @@
 
 
 import { redirect, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Calendar, File, Send, User } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
@@ -34,6 +34,7 @@ import type {
 import { getMobileClientBadges } from "@/lib/client/badges";
 import { useIssueContract } from "@/hooks/useIssueContract";
 import { compactDashboardBadges, type DashboardStatusBadge } from "./dashboard-badges";
+import { useDashboardRouteBody } from "@/components/app/dashboard/use-dashboard-route-body";
 import "@/components/app/mobile-redesign/redesign.css";
 
 const AVATAR_TONES: NonNullable<ListRow["avatarTone"]>[] = [
@@ -87,12 +88,7 @@ export default function DashboardPage() {
   const user = useInitialUser();
   const [activeFilter, setActiveFilter] = useState<string>(ALL_FILTER);
 
-  useEffect(() => {
-    document.body.classList.add("mobile-dashboard-route");
-    return () => {
-      document.body.classList.remove("mobile-dashboard-route");
-    };
-  }, []);
+  useDashboardRouteBody();
 
   const router = useRouter();
   const queryClient = useQueryClient();

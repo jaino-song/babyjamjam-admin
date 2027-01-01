@@ -526,11 +526,14 @@ export function ReceiptLinkScreen({ token }: ReceiptLinkScreenProps) {
                                 fill
                                 unoptimized
                                 loading="eager"
-                                onLoad={() => {
+                                // Capture-phase handlers keep the native <img> contract: next/image's own onLoad waits
+                                // for decode(), and supplying onError makes it re-assign src (turning it absolute and
+                                // re-requesting the receipt image).
+                                onLoadCapture={() => {
                                     setIsImageLoaded(true);
                                     setIsImageError(false);
                                 }}
-                                onError={() => void handleImageError()}
+                                onErrorCapture={() => void handleImageError()}
                             />
                         </div>
                         <a

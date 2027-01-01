@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 /** Icon-only exit button in the employee wizard navbar (32px face, 44px hit area). */
 export function EmployeeWizardIconButton(props: Omit<ComponentProps<"button">, "className" | "type">) {
-  return <button className={styles.navbarIconButton} type="button" {...props} />;
+  return <button className={styles.navbarIconButton} type="button" data-slot="navbar-icon-button" {...props} />;
 }
 
 /** Text input of the employee wizard; `invalid` applies the error outline. */
@@ -16,7 +16,7 @@ export function EmployeeWizardTextInput({
   invalid = false,
   ...props
 }: Omit<ComponentProps<"input">, "className"> & { invalid?: boolean }) {
-  return <input className={cn(styles.formInput, invalid && styles.formInputError)} {...props} />;
+  return <input className={cn(styles.formInput, invalid && styles.formInputError)} data-slot="form-input" {...props} />;
 }
 
 /** One grade choice chip (name plus star rating). */
@@ -34,12 +34,13 @@ export function EmployeeGradeChip({
   return (
     <button
       className={cn(styles.gradeChip, selected && styles.selected)}
+      data-slot="grade-chip"
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
     >
-      <span className={styles.gradeName}>{grade}</span>
-      <span className={styles.gradeSub}>{stars}</span>
+      <span className={styles.gradeName} data-slot="grade-name">{grade}</span>
+      <span className={styles.gradeSub} data-slot="grade-sub">{stars}</span>
     </button>
   );
 }
@@ -59,6 +60,7 @@ export function EmployeeAreaChip({
       type="button"
       onClick={onToggle}
       className={cn(styles.areaChip, selected && styles.selected)}
+      data-slot="area-chip"
       aria-pressed={selected}
     >
       {children}
@@ -88,18 +90,19 @@ export function EmployeeOpenChip({
         selected && styles.selected,
         selected && styles[tone]
       )}
+      data-slot="open-chip"
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
     >
-      <span className={styles.openIcon}>
+      <span className={styles.openIcon} data-slot="open-icon">
         {available ? (
           <Check aria-hidden="true" size={16} strokeWidth={2.8} />
         ) : (
           <X aria-hidden="true" size={16} strokeWidth={2.8} />
         )}
       </span>
-      <span className={styles.openLabel}>{label}</span>
+      <span className={styles.openLabel} data-slot="open-label">{label}</span>
     </button>
   );
 }
@@ -113,6 +116,7 @@ export function EmployeeWizardActionButton({
   return (
     <button
       className={cn(tone === "primary" && busy && "relative", styles.actionButton, tone === "primary" ? styles.primary : styles.secondary)}
+      data-slot="action-button"
       type="button"
       {...props}
     />
