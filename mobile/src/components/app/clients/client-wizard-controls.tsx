@@ -57,8 +57,8 @@ export function ClientFormField({
     <div
       className={cn(styles.formRow, reserved && styles.formRowReserved)}
       data-component={dataComponent}
-      data-source-component="ClientFormField"
       data-slot="form-row"
+      data-source-component="ClientFormField"
       data-reserved={reserved ? "true" : undefined}
       aria-hidden={reserved || undefined}
       inert={reserved ? true : undefined}

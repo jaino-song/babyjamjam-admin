@@ -5,7 +5,7 @@ import {
   ClientToggleChip,
   ClientWizardActionButton,
   ClientWizardIconButton,
-} from "../client-wizard-controls";
+} from "@/components/app/clients/client-wizard-controls";
 
 describe("client wizard controls", () => {
   it("applies the primary classes, and only those, to a primary action", () => {

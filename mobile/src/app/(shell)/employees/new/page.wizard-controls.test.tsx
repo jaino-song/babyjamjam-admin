@@ -7,7 +7,7 @@ import {
   EmployeeWizardActionButton,
   EmployeeWizardIconButton,
   EmployeeWizardTextInput,
-} from "../employee-wizard-controls";
+} from "@/components/app/employees/employee-wizard-controls";
 
 describe("employee wizard controls", () => {
   it("forwards disabled to the header exit button and keeps it from firing", () => {
