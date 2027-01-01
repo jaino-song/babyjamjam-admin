@@ -110,6 +110,13 @@ Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
 stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
 action can retry the fetch. Total checkout time can exceed 20 seconds.
 
+## Mobile Jest measurements
+
+To verify duplicate mobile Jest execution, check the results of both Mobile CI
+Jest shard steps and confirm that the standalone Mobile Unit CI `Unit tests`
+step ran for the same tested SHA. Report queue wait and execution wall time
+separately.
+
 ## PR runner scheduling
 
 The backend full-flow harness is eligible immediately. Message automation cron,
