@@ -47,6 +47,16 @@ describe("one-shot embedded contract creation", () => {
         });
     }
 
+    function webhookMirror(f: ReturnType<typeof freshManualFixture>) {
+        return {
+            id: 22, documentId: f.remote.id, documentName: f.remote.document_name, templateId: f.remote.template.id,
+            branchId: null, clientId: null, documentKind: null, employeeScheduleId: null, autoRegisteredClient: false,
+            serviceRecordCaseId: null, revisionId: null, snapshotVersion: null, snapshotChunkIndex: null,
+            createdDate: new Date(f.remote.created_date), updatedDate: new Date(f.remote.updated_date),
+            statusType: f.remote.current_status.status_type, permanentPurgeRequestedAt: null, voidedAt: null,
+        };
+    }
+
     it.each(["Fixture", "QA-Fixture"])("persists an uncertain intent before exposing a strict compose response for %s", async customerName => {
         const f = freshManualFixture(customerName);
         const result = await f.service.open(J, principal, true);
@@ -330,9 +340,10 @@ describe("one-shot embedded contract creation", () => {
         expect(f.state).toEqual(before);
     });
 
-    it.each([false, true])("verifies the operator-bound delivery after retention (purged=%s)", async purged => {
+    it.each(["retained legacy", "retained job marker", "purged job marker"])("verifies operator-bound delivery with %s proof", async proof => {
         const f = freshManualFixture();
         await f.service.open(J, principal, true);
+        if (proof === "retained legacy") f.state.jobs[0].payload.contractDraft.embeddedCreate.title = legacyTitle;
         const { intent } = providerCandidate(f);
         await bindOperatorCandidate(f, intent.id, "bound-doc");
         const reconciled = structuredClone(f.state.intents[1]);
@@ -340,7 +351,11 @@ describe("one-shot embedded contract creation", () => {
             customerName: "Stored name", customerPhone: "stored-phone" };
         f.state.docs.push(mirror);
         f.state.jobs[0].completedAt = new Date(Date.now() - retentionMs - 1);
-        if (purged) f.state.jobs[0].payload = null;
+        if (proof === "purged job marker") f.state.jobs[0].payload = null;
+        // Expired verification has no contact payload or provider recipient evidence.
+        delete f.remote.fields;
+        delete f.remote.current_status.step_recipients;
+        f.remote.current_status._expired = true;
         f.options.generateDocumentOptions.mockClear();
         f.provider.getTemplateWorkflowConfig.mockClear();
 
@@ -358,7 +373,7 @@ describe("one-shot embedded contract creation", () => {
         expect(f.state.authorities[0]).toMatchObject({ phase: "closed", providerDocumentId: "bound-doc" });
         expect(f.state.jobs[0]).toMatchObject({ status: "completed", documentId: "bound-doc", payload: null });
         expect(f.state.clients[0].eDocId).toBe("bound-doc");
-        expect(mirror).toMatchObject({ customerName: "Stored name", customerPhone: "stored-phone" });
+        expect(mirror).toMatchObject({ customerName: "Stored name", customerPhone: "stored-phone", expired: true });
     });
 
     it.each([false, true])("binds an unassigned operator candidate only after provider handoff (purged=%s)", async purged => {
@@ -367,7 +382,7 @@ describe("one-shot embedded contract creation", () => {
         const { intent } = providerCandidate(f);
         await bindOperatorCandidate(f, intent.id, "bound-doc");
         const reconciled = structuredClone(f.state.intents[1]);
-        const mirror = { ...f.state.docs[0], id: 22, documentId: "bound-doc", documentKind: "contract", templateId: "template_ABC", clientId: null };
+        const mirror = webhookMirror(f);
         f.state.docs.push(mirror);
         f.state.jobs[0].completedAt = new Date(Date.now() - retentionMs - 1);
         if (purged) f.state.jobs[0].payload = null;
@@ -378,7 +393,7 @@ describe("one-shot embedded contract creation", () => {
             kind: "verify_only", jobId: J, claimEpoch: "2", claimExpiresAt: expect.any(String),
         });
         expect(f.state.authorities[0]).toMatchObject({ phase: "creation_uncertain", providerDocumentId: null });
-        expect(mirror.clientId).toBeNull();
+        expect(mirror).toMatchObject({ branchId: null, clientId: null, documentKind: null });
         expect(f.state.clients[0].eDocId).toBe("prior-doc");
 
         f.forward();
@@ -390,7 +405,7 @@ describe("one-shot embedded contract creation", () => {
         await expect(f.service.verify(J, principal, 2n)).resolves.toMatchObject({ kind: "verified" });
         expect(f.state.authorities[0]).toMatchObject({ phase: "closed", providerDocumentId: "bound-doc" });
         expect(f.state.docs.find((row: { documentId: string }) => row.documentId === "bound-doc"))
-            .toMatchObject({ clientId: f.state.clients[0].id });
+            .toMatchObject({ branchId: B, clientId: f.state.clients[0].id, documentKind: "contract" });
         expect(f.state.clients[0].eDocId).toBe("bound-doc");
         expect(f.state.jobs[0]).toMatchObject({ status: "completed", documentId: "bound-doc", payload: null });
         expect(f.state.intents[1]).toEqual(reconciled);
@@ -399,21 +414,98 @@ describe("one-shot embedded contract creation", () => {
         expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
     });
 
-    describe.each([false, true])("operator candidate after retention (purged=%s)", purged => {
-        it.each(["older title", "predates exposure", "legacy random suffix"])("rejects %s without binding or moving the pointer", async defect => {
+    it.each([
+        ["foreign branch", { branchId: U }],
+        ["branch without kind", { branchId: B }],
+        ["partial assignment", { clientId: 2 }],
+        ["foreign client", { clientId: 3 }],
+        ["service record kind", { documentKind: "service_record_snapshot" }],
+        ["service record case", { serviceRecordCaseId: I }],
+        ["service record revision", { revisionId: I }],
+        ["snapshot provenance", { snapshotChunkIndex: 0 }],
+        ["schedule provenance", { employeeScheduleId: 9 }],
+        ["different template", { templateId: "other_template" }],
+        ["no template", { templateId: null }],
+        ["voided", { voidedAt: new Date() }],
+        ["deleted", { statusType: "doc_delete" }],
+        ["purge requested", { permanentPurgeRequestedAt: new Date() }],
+    ])("rejects the webhook candidate with %s", async (_defect, patch) => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const { intent } = providerCandidate(f);
+        await bindOperatorCandidate(f, intent.id, f.remote.id);
+        f.state.docs.push({ ...webhookMirror(f), ...patch });
+        f.state.jobs[0].payload = null;
+        const before = structuredClone(f.state);
+
+        await expect(f.service.open(J, principal, true)).rejects.toMatchObject({ code: "REQUEST_CONFLICT", reason: "document_mismatch" });
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "REQUEST_CONFLICT", reason: "document_mismatch" });
+        expect(f.state).toEqual(before);
+        expect(f.provider.getDocument).not.toHaveBeenCalled();
+    });
+
+    it.each(["foreign pointer", "foreign authority", "other intent", "other creation job", "service record chunk", "deleted client"])(
+        "rechecks webhook candidate ownership when %s appears during the provider read", async conflict => {
             const f = freshManualFixture();
             await f.service.open(J, principal, true);
             const { intent } = providerCandidate(f);
-            const historical = defect !== "legacy random suffix";
+            await bindOperatorCandidate(f, intent.id, f.remote.id);
+            f.state.docs.push(webhookMirror(f));
+            f.state.jobs[0].payload = null;
+            let concurrentState: unknown;
+            f.provider.getDocument.mockImplementationOnce(async () => {
+                if (conflict === "foreign pointer") f.state.clients.push({ id: 3, branchId: U, eDocId: f.remote.id });
+                if (conflict === "foreign authority") f.state.authorities.push({ clientId: 3, branchId: U, providerDocumentId: f.remote.id });
+                if (conflict === "other intent") Object.assign(f.state.intents[0], { providerDocumentId: f.remote.id });
+                if (conflict === "other creation job") f.state.jobs.push({ id: I, documentId: f.remote.id, jobType: "create_document" });
+                if (conflict === "service record chunk") f.state.recordChunks.push({ id: I, eformsignDocumentId: f.remote.id });
+                if (conflict === "deleted client") f.state.clients[0].deletedAt = new Date();
+                concurrentState = structuredClone(f.state);
+                return structuredClone(f.remote);
+            });
+
+            await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "REQUEST_CONFLICT", reason: "document_mismatch" });
+            expect(concurrentState).toBeDefined();
+            expect(f.state).toEqual(concurrentState);
+            expect(f.prisma.eformsign_doc.updateMany).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(["changed", "purged"])("rechecks the frozen legacy title if it is %s during the provider read", async transition => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        f.state.jobs[0].payload.contractDraft.embeddedCreate.title = legacyTitle;
+        const { intent } = providerCandidate(f);
+        await bindOperatorCandidate(f, intent.id, f.remote.id);
+        f.state.docs.push(webhookMirror(f));
+        f.state.jobs[0].completedAt = new Date(Date.now() - retentionMs - 1);
+        f.provider.getDocument.mockImplementationOnce(async () => {
+            if (transition === "purged") f.state.jobs[0].payload = null;
+            else f.state.jobs[0].payload.contractDraft.embeddedCreate.title = `different ${legacyTitle}`;
+            return structuredClone(f.remote);
+        });
+
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "REQUEST_CONFLICT", reason: "document_mismatch" });
+        expect(f.state.authorities[0]).toMatchObject({ phase: "creation_uncertain", providerDocumentId: null });
+        expect(f.state.clients[0].eDocId).toBe("prior-doc");
+        expect(f.state.docs[1]).toMatchObject({ branchId: null, clientId: null, documentKind: null });
+    });
+
+    describe.each([false, true])("operator candidate after retention (purged=%s)", purged => {
+        it.each(["older title", "predates exposure", "legacy title without matching frozen proof"])("rejects %s without binding or moving the pointer", async defect => {
+            const f = freshManualFixture();
+            await f.service.open(J, principal, true);
+            const { intent } = providerCandidate(f);
+            const historical = defect !== "legacy title without matching frozen proof";
             const id = historical ? "older-contract" : "bound-doc";
             const mirror = { ...f.state.docs[0], id: 22, documentId: id, documentKind: "contract", templateId: "template_ABC",
                 clientId: historical ? f.state.clients[0].id : null };
             f.state.docs.push(mirror);
             if (defect === "older title") f.remote.document_name = legacyTitle;
             if (historical) f.remote.created_date = intent.uncertainAt.getTime() - 1;
-            if (defect === "legacy random suffix") {
+            if (!historical) {
                 f.state.jobs[0].payload.contractDraft.embeddedCreate.title = legacyTitle;
-                f.remote.document_name = legacyTitle;
+                f.remote.document_name = purged ? legacyTitle : `different ${legacyTitle}`;
             }
             f.remote.id = id;
             await bindOperatorCandidate(f, intent.id, id);
