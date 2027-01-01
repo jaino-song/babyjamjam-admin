@@ -138,8 +138,11 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
         expect(createAndSend.execute).not.toHaveBeenCalled();
     });
 
-    it("exposes only dispatch and keeps a complete approval snapshot without contact", async () => {
-        const fixedNow = new Date("2026-09-15T03:04:05.678Z");
+    it.each([
+        "2027-12-31T23:59:59.999Z",
+        "2028-01-01T00:00:00.000Z",
+    ])("exposes only dispatch and keeps a complete approval snapshot without contact at %s", async (inspectionTime) => {
+        const fixedNow = new Date(inspectionTime);
         jest.useFakeTimers({
             now: fixedNow,
             doNotFake: [
@@ -176,7 +179,7 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
                 fullPrice: "100000",
                 grant: "50000",
                 actualPrice: "50000",
-                effectiveDate: "2026-09-15T03:04:05.678Z",
+                effectiveDate: inspectionTime,
                 includesSensitiveFields: true,
             });
             expect((inspection.targetSnapshot as Record<string, unknown>)["effectiveDate"]).not.toBe(
