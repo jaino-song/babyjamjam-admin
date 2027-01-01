@@ -3,6 +3,10 @@ import path from "node:path";
 
 const css = fs.readFileSync(path.join(__dirname, "page.module.css"), "utf8");
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
+const controls = fs.readFileSync(
+  path.join(__dirname, "../../../../components/app/employees/employee-wizard-controls.tsx"),
+  "utf8",
+);
 const rule = (selector: string) => {
   const start = css.indexOf(`${selector} {`);
   expect(start).toBeGreaterThanOrEqual(0);
@@ -11,7 +15,7 @@ const rule = (selector: string) => {
 
 describe("mobile employees form unified styles", () => {
   it("keeps the navbar class with a 32px face and 44px hit area", () => {
-    expect(source).toContain("styles.navbarIconButton");
+    expect(controls).toContain("styles.navbarIconButton");
     expect(rule(".navbarIconButton")).toContain("width: 32px;");
     expect(rule(".navbarIconButton")).toContain("height: 32px;");
     expect(rule(".navbarIconButton")).toContain("position: relative;");
@@ -28,10 +32,12 @@ describe("mobile employees form unified styles", () => {
   });
 
   it("keeps the action classes with 40px pills and a 1:2 ratio", () => {
-    expect(source).toContain("styles.actionButton");
-    const secondaryAt = source.indexOf("styles.secondary)");
+    expect(controls).toContain("styles.actionButton");
+    expect(controls).toContain("styles.secondary");
+    expect(controls).toContain("styles.primary");
+    const secondaryAt = source.indexOf('tone="secondary"');
     expect(secondaryAt).toBeGreaterThanOrEqual(0);
-    expect(source.indexOf("styles.primary)")).toBeGreaterThan(secondaryAt);
+    expect(source.indexOf('tone="primary"')).toBeGreaterThan(secondaryAt);
     for (const declaration of ["border-radius: 9999px;", "height: 40px;", "min-height: 0;", "box-sizing: border-box;", "flex: 1 1 0;", "min-width: 0;"]) {
       expect(rule(".actionButton")).toContain(declaration);
     }

@@ -21,6 +21,15 @@ export interface ContentPaperProps extends React.HTMLAttributes<HTMLDivElement> 
     variant?: "default" | "v3";
 }
 
+const DEPRECATED_NOOP_PROPS = ["elevation", "component"] as const;
+
+function omitDeprecatedProps<T extends object>(props: T): Omit<T, (typeof DEPRECATED_NOOP_PROPS)[number]> {
+    const deprecated: readonly string[] = DEPRECATED_NOOP_PROPS;
+    return Object.fromEntries(
+        Object.entries(props).filter(([key]) => !deprecated.includes(key))
+    ) as Omit<T, (typeof DEPRECATED_NOOP_PROPS)[number]>;
+}
+
 export const ContentPaper = React.forwardRef<HTMLDivElement, ContentPaperProps>(
     (
         {
@@ -29,16 +38,17 @@ export const ContentPaper = React.forwardRef<HTMLDivElement, ContentPaperProps>(
             title,
             subtitle,
             header,
-            elevation: _elevation, // Kept for backward compatibility, not used
             disableAnimation = false, // Enable fade-in by default
             className,
             sx,
-            component: _component, // Kept for backward compatibility, not used
             variant = "default",
-            ...props
+            ...passthroughProps
         },
         ref
     ) => {
+        // `elevation` and `component` are kept for backward compatibility but must never reach the DOM.
+        const props = omitDeprecatedProps(passthroughProps);
+
         // Build additional classes from sx prop for backwards compatibility
         const sxClasses = React.useMemo(() => {
             if (!sx) return "";

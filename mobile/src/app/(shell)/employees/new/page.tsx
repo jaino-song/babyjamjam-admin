@@ -5,7 +5,7 @@ import { isSameOriginPath } from "@babyjamjam/shared/utils";
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, ChevronLeft, X } from "lucide-react";
+import { ChevronLeft, X } from "lucide-react";
 
 import { formatWorkAreaLabel, GRADES, WORK_AREAS } from "@/components/app/employees/employee-form.constants";
 import { useCreateEmployee, type CreateEmployeeDto } from "@/hooks/useEmployees";
@@ -14,6 +14,14 @@ import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { employeeMessages } from "@/features/employees/messages";
 import { EmployeeSmsAutomationField } from "@/components/app/employees/EmployeeSmsAutomationField";
+import {
+  EmployeeAreaChip,
+  EmployeeGradeChip,
+  EmployeeOpenChip,
+  EmployeeWizardActionButton,
+  EmployeeWizardIconButton,
+  EmployeeWizardTextInput,
+} from "@/components/app/employees/employee-wizard-controls";
 import { useNavigationPending } from "@/hooks/use-navigation-pending";
 import { api } from "@/lib/api/client";
 import { t } from "@/lib/i18n/translations";
@@ -386,27 +394,23 @@ export default function NewEmployeePage() {
       data-slot="employees-new-page-shell"
     >
       <div className={styles.navbar} data-component="mobile_employees-new_screen_root_navbar">
-        <button
-          className={styles.navbarIconButton}
-          type="button"
+        <EmployeeWizardIconButton
           onClick={handleExit}
           disabled={isBusy}
           aria-label={returnTo ? "이전 화면으로 돌아가기" : "제공인력 목록으로 돌아가기"}
         >
           <ChevronLeft aria-hidden="true" size={20} strokeWidth={2.5} />
-        </button>
+        </EmployeeWizardIconButton>
         <div className={styles.navbarTitle} data-component="mobile_employees-new_screen_root_navbar_title">
           {t(locale, "employees.form.create-title")}
         </div>
-        <button
-          className={styles.navbarIconButton}
-          type="button"
+        <EmployeeWizardIconButton
           onClick={handleExit}
           disabled={isBusy}
           aria-label="닫기"
         >
           <X aria-hidden="true" size={20} strokeWidth={2.5} />
-        </button>
+        </EmployeeWizardIconButton>
       </div>
 
       <div className={styles.wizardContent} data-component="mobile_employees-new_screen_root_wizard">
@@ -458,9 +462,9 @@ export default function NewEmployeePage() {
                   {nameMessage?.text}
                 </span>
               </div>
-              <input
+              <EmployeeWizardTextInput
                 id="employee-name"
-                className={cn(styles.formInput, nameMessage?.tone === "err" && styles.formInputError)}
+                invalid={nameMessage?.tone === "err"}
                 value={store.name}
                 onChange={(event) => {
                   setField("name", event.target.value);
@@ -490,9 +494,9 @@ export default function NewEmployeePage() {
                   {phoneMessage?.text}
                 </span>
               </div>
-              <input
+              <EmployeeWizardTextInput
                 id="employee-phone"
-                className={cn(styles.formInput, phoneMessage?.tone === "err" && styles.formInputError)}
+                invalid={phoneMessage?.tone === "err"}
                 value={store.phone}
                 onChange={(event) => {
                   setField("phone", formatKoreanPhoneNumber(event.target.value));
@@ -528,19 +532,16 @@ export default function NewEmployeePage() {
                 const isSelected = store.grade === grade;
 
                 return (
-                  <button
-                    className={cn(styles.gradeChip, isSelected && styles.selected)}
-                    type="button"
+                  <EmployeeGradeChip
                     key={grade}
-                    onClick={() => {
+                    grade={grade}
+                    stars={GRADE_STARS[grade] ?? "★"}
+                    selected={isSelected}
+                    onSelect={() => {
                       setField("grade", grade);
                       setError(null);
                     }}
-                    aria-pressed={isSelected}
-                  >
-                    <span className={styles.gradeName}>{grade}</span>
-                    <span className={styles.gradeSub}>{GRADE_STARS[grade] ?? "★"}</span>
-                  </button>
+                  />
                 );
               })}
             </div>
@@ -581,10 +582,10 @@ export default function NewEmployeePage() {
                 const isSelected = store.workArea.includes(area);
 
                 return (
-                  <button
+                  <EmployeeAreaChip
                     key={area}
-                    type="button"
-                    onClick={() => {
+                    selected={isSelected}
+                    onToggle={() => {
                       setField(
                         "workArea",
                         isSelected
@@ -593,11 +594,9 @@ export default function NewEmployeePage() {
                       );
                       setError(null);
                     }}
-                    className={cn(styles.areaChip, isSelected && styles.selected)}
-                    aria-pressed={isSelected}
                   >
                     {formatWorkAreaLabel(area)}
-                  </button>
+                  </EmployeeAreaChip>
                 );
               })}
             </div>
@@ -617,35 +616,23 @@ export default function NewEmployeePage() {
             </div>
             <div className={styles.openRow} aria-describedby="employee-open-status-message" data-component="mobile_employees-new_screen_root_wizard_work-step_open-status-card_options">
               {[
-                { value: true, label: "배정 가능", tone: "ok" },
-                { value: false, label: "배정 불가", tone: "no" },
+                { value: true, label: "배정 가능", tone: "ok" as const },
+                { value: false, label: "배정 불가", tone: "no" as const },
               ].map((option) => {
                 const isSelected = store.openToNextWork === option.value;
 
                 return (
-                  <button
-                    className={cn(
-                      styles.openChip,
-                      isSelected && styles.selected,
-                      isSelected && styles[option.tone]
-                    )}
-                    type="button"
+                  <EmployeeOpenChip
                     key={String(option.value)}
-                    onClick={() => {
+                    selected={isSelected}
+                    tone={option.tone}
+                    available={option.value}
+                    label={option.label}
+                    onSelect={() => {
                       setField("openToNextWork", option.value);
                       setError(null);
                     }}
-                    aria-pressed={isSelected}
-                  >
-                    <span className={styles.openIcon}>
-                      {option.value ? (
-                        <Check aria-hidden="true" size={16} strokeWidth={2.8} />
-                      ) : (
-                        <X aria-hidden="true" size={16} strokeWidth={2.8} />
-                      )}
-                    </span>
-                    <span className={styles.openLabel}>{option.label}</span>
-                  </button>
+                  />
                 );
               })}
             </div>
@@ -659,17 +646,16 @@ export default function NewEmployeePage() {
           )}
         </div>
         <div className={styles.actions} data-component="mobile_employees-new_screen_root_wizard_actions">
-          <button
-            className={cn(styles.actionButton, styles.secondary)}
-            type="button"
+          <EmployeeWizardActionButton
+            tone="secondary"
             onClick={handlePrev}
             disabled={isFirstStep}
           >
             이전
-          </button>
-          <button
-            className={cn(isBusy && "relative", styles.actionButton, styles.primary)}
-            type="button"
+          </EmployeeWizardActionButton>
+          <EmployeeWizardActionButton
+            tone="primary"
+            busy={isBusy}
             onClick={handleNext}
             disabled={isBusy || isNextButtonDisabled}
             aria-busy={isBusy || undefined}
@@ -678,7 +664,7 @@ export default function NewEmployeePage() {
             <ButtonLoadingContent loading={isBusy} loadingLabel="등록 중">
               {isLastStep ? "✓ 등록" : "다음 →"}
             </ButtonLoadingContent>
-          </button>
+          </EmployeeWizardActionButton>
         </div>
       </div>
     </div>
