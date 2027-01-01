@@ -68,17 +68,14 @@ export async function readReadyQueue(path) {
 }
 const absent = (path) => assert.rejects(fs.lstat(path), { code: 'ENOENT' });
 const reducer = (rows, key) => rows.filter(([route]) => route === key).map(([, value]) => value);
-const rcloneWrapper = `#!/usr/bin/env node
-const { appendFileSync, existsSync, unlinkSync } = require('node:fs');
-const { spawnSync } = require('node:child_process');
-const args = process.argv.slice(2);
-appendFileSync('remote-calls', args[0] + '\\n');
-if (args[0] === 'copyto' && existsSync('delay-drive')) {
-    unlinkSync('delay-drive');
-    process.exit(9);
-}
-const child = spawnSync('rclone', ['--config', 'offline.conf', ...args], { stdio: 'inherit' });
-process.exit(child.status ?? 1);
+// A POSIX wrapper keeps each offline rclone call to one cheap exec. `rm` removes
+// the one-shot marker atomically, so only one copyto call observes the failure.
+const rcloneWrapper = `#!/bin/sh
+printf '%s\\n' "$1" >> remote-calls
+if [ "$1" = copyto ] && [ -e delay-drive ] && rm delay-drive 2>/dev/null; then
+    exit 9
+fi
+exec rclone --config offline.conf "$@"
 `;
 const clockShim = `const NativeDate = Date;
 const offset = Number(process.env.FIXTURE_READY_CLOCK) - NativeDate.now();
@@ -95,7 +92,7 @@ export async function fixture(t, initialise = true) {
     const lock = join(home, '.local/state/eformsign-backup/run.lock');
     const settings = {
         tokenFile: join(root, 'token'), archiveDir: join(root, 'public'), originalArchiveDir: join(root, 'private'),
-        stateDir: join(root, 'state'), rcloneRemote: 'fixture:drive', rcloneBin: join(root, 'local-rclone.cjs'),
+        stateDir: join(root, 'state'), rcloneRemote: 'fixture:drive', rcloneBin: join(root, 'local-rclone.sh'),
     };
     const guardPath = join(dirname(lock), 'raster-cutover.json');
     const configPath = join(root, 'settings.json');
