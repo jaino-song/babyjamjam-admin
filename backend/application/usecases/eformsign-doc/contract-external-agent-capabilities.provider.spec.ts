@@ -138,12 +138,14 @@ describe("ContractExternalAgentCapabilitiesProvider approval-bound dispatch", ()
         expect(createAndSend.execute).not.toHaveBeenCalled();
     });
 
-    it("exposes only dispatch and keeps a complete approval snapshot without contact", async () => {
+    it.each([
+        "2027-12-31T23:59:59.999Z",
+        "2028-01-01T00:00:00.000Z",
+    ])("exposes only dispatch and keeps a complete approval snapshot without contact at %s", async (inspectionTime) => {
         const { provider } = setup();
         const capabilities = provider.getCapabilities();
         expect(capabilities.map((entry) => entry.meta.name)).toEqual(["contracts.dispatch"]);
 
-        const inspectionTime = "2031-02-03T04:05:06.789Z";
         jest.useFakeTimers({ now: new Date(inspectionTime) });
         const { inspection } = await inspectDispatch(provider).finally(() => {
             jest.useRealTimers();
