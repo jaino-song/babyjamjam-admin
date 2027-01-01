@@ -34,8 +34,8 @@ extract_job() {
     local header_pattern="$1"
     local workflow_file="$2"
     awk -v header="$header_pattern" '
+        found && /^ ? ?[^[:space:]#]/ { exit }
         $0 ~ header { found=1; print; next }
-        found && /^  [a-z0-9-]*:$/ { exit }
         found { print }
     ' "$workflow_file"
 }
@@ -148,10 +148,105 @@ assert_production_provider_contract() {
     if grep -Eq 'continue-on-error:|verify-production-provider.*(\|\||&&|;)' <<<"$active_job"; then
         fail "deploy-lightnode must not ignore provider verification failure"
     fi
-    assert_contains "$workflow_file" 'node --test backend/deploy/ci/\*\.test\.mjs' \
-        "required checks must execute the production verifier tests"
 }
 assert_production_provider_contract "$WORKFLOW"
+
+assert_production_verifier_test_contract() {
+    local workflow_file="$1"
+    local checks_job integration_step expected_step
+    checks_job="$(extract_job '^  checks:$' "$workflow_file")"
+    integration_step="$(awk '
+        /^    [^[:space:]#]/ { in_steps=($0 == "    steps:"); in_step=0 }
+        in_steps && /^      - / {
+            in_step=($0 == "      - name: Run deployment contracts and PostgreSQL gates in parallel")
+            count+=in_step
+        }
+        in_step { print }
+        END { if (count != 1) exit 1 }
+    ' <<<"$checks_job")" || fail "required backend checks must define exactly one parallel integration step"
+
+    # Pin the whole step so the partition cannot be skipped, overwritten, or
+    # run with its failure ignored. The verifier is part of the deployment
+    # glob and the only exclusion belongs to the static lane.
+    expected_step="$(cat <<'EOF'
+      - name: Run deployment contracts and PostgreSQL gates in parallel
+        if: matrix.lane == 'integration'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Give each branch its own process group for runner cancellation.
+          set -m
+          cancel() {
+            trap '' INT TERM
+            local pid
+            while IFS= read -r pid; do
+              kill -TERM -- "-$pid" 2>/dev/null || true
+            done < <(jobs -p)
+            wait -f || true
+            exit "$1"
+          }
+          trap 'cancel 130' INT
+          trap 'cancel 143' TERM
+
+          # Contracts use stubbed services and scratch fixtures. Replay and
+          # authority use separate disposable clusters and read the checkout.
+          (
+            trap 'exit 143' TERM # Let the foreground test finish its cleanup.
+            trap 'printf "::error::Deployment automation contract failed: %s\n" "$BASH_COMMAND" >&2' ERR
+            echo 'Running backend deployment automation contracts'
+            backend/deploy/lightsail/ci-automation-contract.test.sh
+            backend/deploy/lightsail/lightsail-cli.test.sh
+            backend/deploy/fallback-server/contract.test.sh
+            backend/deploy/fallback-server/production-db-identity.test.sh
+            bash backend/deploy/fallback-server/controller/contract.test.sh
+            bash backend/deploy/fallback-server/controller/test-all.sh
+            backend/deploy/fallback-server/ci/workflow-contract.test.sh
+            backend/deploy/fallback-server/ci/ci-deployer-contract.test.sh
+            bash backend/deploy/fallback-server/ci/ci-deployer.behavior.test.sh
+            backend/deploy/ci/wait-database-patches.test.sh
+            # The static lane owns exactly one file from the deployment glob.
+            shopt -s failglob
+            deployment_tests=()
+            for test_file in backend/deploy/ci/*.test.mjs; do
+              if [[ "$test_file" != backend/deploy/ci/eformsign-backup-raster-mirror-static.test.mjs ]]; then
+                deployment_tests+=("$test_file")
+              fi
+            done
+            if (( ${#deployment_tests[@]} == 0 )); then
+              echo '::error::No integration deployment tests found in backend/deploy/ci'
+              exit 1
+            fi
+            node --test "${deployment_tests[@]}" backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs
+          ) &
+          contracts_pid=$!
+
+          (
+            trap 'exit 143' TERM # Let the foreground harness stop its cluster.
+            echo 'Running service-record patch replay on disposable PostgreSQL'
+            PG_BIN=/usr/lib/postgresql/16/bin backend/scripts/replay-service-record-patch.test.sh
+            echo 'Running Eformsign authority and retention PostgreSQL gate'
+            node backend/scripts/run-eformsign-contract-authority-pg.mjs
+          ) &
+          database_pid=$!
+
+          # Handle failures at wait, so errexit stays active inside both branches.
+          contracts_status=0
+          database_status=0
+          wait -f "$contracts_pid" || contracts_status=$?
+          wait -f "$database_pid" || database_status=$?
+          printf 'Integration exit codes: deployment contracts=%s, PostgreSQL gates=%s\n' "$contracts_status" "$database_status"
+          if (( contracts_status != 0 )); then
+            exit "$contracts_status"
+          fi
+          exit "$database_status"
+EOF
+)"
+    [[ "$integration_step" == "$expected_step" ]] \
+        || fail "required backend checks must run the exact deployment test partition, including the production verifier"
+    [[ -f "$REPOSITORY_ROOT/backend/deploy/ci/verify-production-provider.test.mjs" ]] \
+        || fail "the production verifier test must exist in the deployment test glob"
+}
+assert_production_verifier_test_contract "$WORKFLOW"
 
 lightnode_mutation="$(mktemp)"
 trap 'rm -f "$lightnode_mutation"' EXIT
@@ -179,6 +274,29 @@ for mutation in \
     fi
     if ( assert_production_provider_contract "$lightnode_mutation" ) >/dev/null 2>&1; then
         fail "the deploy-lightnode provider verification self-check must fail for mutation: $mutation"
+    fi
+done
+
+for mutation in \
+    's/^  checks:$/  unrelated-checks:/' \
+    '/^      - name: Run deployment contracts and PostgreSQL gates in parallel$/ { n; s/integration/static/; }' \
+    '/^      - name: Run deployment contracts and PostgreSQL gates in parallel$/a\        continue-on-error: true' \
+    '/^          exit "\$database_status"$/a\    # Step metadata\n        continue-on-error: true' \
+    's|for test_file in backend/deploy/ci/\*\.test\.mjs; do|for test_file in backend/deploy/ci/eformsign*.test.mjs; do|' \
+    's|eformsign-backup-raster-mirror-static\.test\.mjs \]\]; then|eformsign-backup-raster-mirror*.test.mjs ]]; then|' \
+    's|eformsign-backup-raster-mirror-static\.test\.mjs \]\]; then|eformsign-backup-raster-mirror-static.test.mjs \&\& "$test_file" != backend/deploy/ci/verify-production-provider.test.mjs ]]; then|' \
+    's/deployment_tests+=("\$test_file")/deployment_tests=("$test_file")/' \
+    '/^            node --test "\${deployment_tests\[@\]}"/i\            deployment_tests=()' \
+    '/^            node --test "\${deployment_tests\[@\]}"/i\            exit 0' \
+    's|node --test "\${deployment_tests\[@\]}"|node --test backend/deploy/ci/*.test.mjs|' \
+    's~^            node --test "\${deployment_tests\[@\]}".*$~& || true~' \
+    's/exit "\$contracts_status"/exit 0/'; do
+    sed "$mutation" "$WORKFLOW" > "$lightnode_mutation"
+    if cmp -s "$WORKFLOW" "$lightnode_mutation"; then
+        fail "production verifier test self-check mutation did not change backend checks: $mutation"
+    fi
+    if ( assert_production_verifier_test_contract "$lightnode_mutation" ) >/dev/null 2>&1; then
+        fail "the production verifier test contract self-check must fail for mutation: $mutation"
     fi
 done
 rm -f "$lightnode_mutation"
