@@ -820,7 +820,7 @@ export default function ClientsPage() {
                 </Alert>
             ) : null}
             <StatsBar
-                name="desktop_clients_page" density="responsive-square" showDocumentJobs="always"
+                name="desktop_clients_page" density="responsive-square" showDocumentJobs="always" overflow="scroll"
                 isLoading={isSummaryInitialLoading}
                 trailing={<ServiceRecordMissingStatMini name="desktop_clients_page" density="responsive-square" onSelectClient={handleSelectServiceRecordMissingClient} />}
                 items={[
