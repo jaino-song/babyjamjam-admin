@@ -65,7 +65,7 @@
     "@supabase/supabase-js": "2.121.0",
     "@types/uuid": "^10.0.0",
     "@typesafe-ai/sdk": "0.6.0",
-    "ai": "6.0.116",
+    "ai": "7.1.22",
     "bcrypt": "^6.0.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
