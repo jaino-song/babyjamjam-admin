@@ -1443,3 +1443,36 @@ html body .mobile-app-root[data-slot="app-root"] {
   min-height: 0;
   overflow: hidden;
 }
+
+/*
+ * iOS zooms the page when a focused text control's font size is under 16px
+ * and keeps that zoom after the keyboard closes. Hold text controls at 16px
+ * on iOS only. Controls that a large Tailwind text utility already sizes
+ * above 16px are left alone.
+ */
+@supports (-webkit-touch-callout: none) {
+  :is(
+      input:not(
+          [type="checkbox"],
+          [type="radio"],
+          [type="range"],
+          [type="button"],
+          [type="submit"],
+          [type="reset"],
+          [type="file"],
+          [type="color"],
+          [type="image"],
+          [type="hidden"]
+        ),
+      textarea,
+      select
+    ):not(
+      [class*="text-lg"],
+      [class*="text-xl"],
+      [class*="text-2xl"],
+      [class*="text-3xl"],
+      [class*="text-4xl"]
+    ) {
+    font-size: 16px !important;
+  }
+}
