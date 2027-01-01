@@ -40,12 +40,13 @@ interface RegisterSuccessActionsProps {
 /** Sends a finished registration on to the login page. */
 export function RegisterSuccessActions({ "data-component": dataComponent, onLogin }: RegisterSuccessActionsProps) {
   return (
-    <div className="auth-actions auth-success-actions" data-component={dataComponent}>
+    <div className="auth-actions auth-success-actions" data-component={dataComponent} data-slot="auth-actions">
       <button
         type="button"
         className="auth-btn full"
         onClick={onLogin}
         data-component={`${dataComponent}_login-button`}
+        data-slot="auth-btn"
       >
         로그인 페이지로 이동
       </button>
@@ -90,8 +91,8 @@ export function RegisterAccountStep({
   onEmailBlur,
 }: RegisterAccountStepProps) {
   return (
-    <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form} noValidate>
-      <div className="auth-input-group" data-component={`${form}_email-field`}>
+    <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form} data-slot="auth-form" noValidate>
+      <div className="auth-input-group" data-component={`${form}_email-field`} data-slot="auth-input-group">
         <div className="relative" data-component={`${form}_email-field_label-row`} data-slot="email-label-row">
           <FieldLabelRow
             data-component={`${form}_email-field`}
@@ -109,10 +110,11 @@ export function RegisterAccountStep({
             />
           ) : null}
         </div>
-        <div className="auth-input-wrap" data-component={`${form}_email-field_input-wrap`}>
+        <div className="auth-input-wrap" data-component={`${form}_email-field_input-wrap`} data-slot="auth-input-wrap">
           <input
             id="register-email"
             className={`auth-input ${slots.email?.tone === "err" ? "error" : ""}`}
+            data-slot="auth-input"
             type="email"
             placeholder="example@email.com"
             autoComplete="email"
@@ -130,7 +132,7 @@ export function RegisterAccountStep({
         {emailNote && <p role="note" data-component={`${form}_email-field_note`} data-slot="email-note">{emailNote}</p>}
       </div>
 
-      <div className="auth-input-group" data-component={`${form}_name-field`}>
+      <div className="auth-input-group" data-component={`${form}_name-field`} data-slot="auth-input-group">
         <FieldLabelRow
           data-component={`${form}_name-field`}
           htmlFor="register-name"
@@ -140,6 +142,7 @@ export function RegisterAccountStep({
         <input
           id="register-name"
           className={`auth-input ${slots.name?.tone === "err" ? "error" : ""}`}
+          data-slot="auth-input"
           type="text"
           placeholder="이름 입력"
           autoComplete="name"
@@ -151,7 +154,7 @@ export function RegisterAccountStep({
         />
       </div>
 
-      <div className="auth-input-group" data-component={`${form}_password-field`}>
+      <div className="auth-input-group" data-component={`${form}_password-field`} data-slot="auth-input-group">
         <FieldLabelRow
           data-component={`${form}_password-field`}
           htmlFor="register-password"
@@ -161,6 +164,7 @@ export function RegisterAccountStep({
         <input
           id="register-password"
           className={`auth-input ${slots.password?.tone === "err" ? "error" : ""}`}
+          data-slot="auth-input"
           type="password"
           placeholder="8자 이상"
           autoComplete="new-password"
@@ -172,7 +176,7 @@ export function RegisterAccountStep({
         />
       </div>
 
-      <div className="auth-input-group" data-component={`${form}_password-confirm-field`}>
+      <div className="auth-input-group" data-component={`${form}_password-confirm-field`} data-slot="auth-input-group">
         <FieldLabelRow
           data-component={`${form}_password-confirm-field`}
           htmlFor="register-password-confirm"
@@ -182,6 +186,7 @@ export function RegisterAccountStep({
         <input
           id="register-password-confirm"
           className={`auth-input ${slots.confirmPassword?.tone === "err" ? "error" : ""}`}
+          data-slot="auth-input"
           type="password"
           placeholder="비밀번호 다시 입력"
           autoComplete="new-password"
@@ -193,12 +198,13 @@ export function RegisterAccountStep({
         />
       </div>
 
-      <div className="auth-actions" data-component={`${form}_actions`}>
+      <div className="auth-actions" data-component={`${form}_actions`} data-slot="auth-actions">
         <button
           type="submit"
           className="auth-btn full"
           disabled={isLoading || isCheckingEmailDuplicate}
           data-component={`${form}_actions_next-button`}
+          data-slot="auth-btn"
         >
           다음
           <ChevronRight size={14} strokeWidth={2.5} />
@@ -238,8 +244,8 @@ export function RegisterProfileStep({
   onPrevious,
 }: RegisterProfileStepProps) {
   return (
-    <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form} noValidate>
-      <div className="auth-input-group" data-component={`${form}_phone-field`}>
+    <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form} data-slot="auth-form" noValidate>
+      <div className="auth-input-group" data-component={`${form}_phone-field`} data-slot="auth-input-group">
         <FieldLabelRow
           data-component={`${form}_phone-field`}
           htmlFor="register-phone"
@@ -249,6 +255,7 @@ export function RegisterProfileStep({
         <input
           id="register-phone"
           className={`auth-input ${slots.phone?.tone === "err" ? "error" : ""}`}
+          data-slot="auth-input"
           type="tel"
           placeholder="010-1234-5678"
           inputMode="numeric"
@@ -262,7 +269,7 @@ export function RegisterProfileStep({
         />
       </div>
 
-      <div className="auth-input-group" data-component={`${form}_birth-field`}>
+      <div className="auth-input-group" data-component={`${form}_birth-field`} data-slot="auth-input-group">
         <FieldLabelRow
           data-component={`${form}_birth-field`}
           htmlFor="register-birth"
@@ -272,6 +279,7 @@ export function RegisterProfileStep({
         <input
           id="register-birth"
           className={`auth-input ${slots.birthDate?.tone === "err" ? "error" : ""}`}
+          data-slot="auth-input"
           type="text"
           placeholder="1990-01-01"
           inputMode="numeric"
@@ -286,11 +294,11 @@ export function RegisterProfileStep({
       </div>
 
       <ActionRow data-slot="auth-actions" className="auth-actions" data-component={`${form}_actions`}>
-        <button type="button" className="auth-btn secondary" onClick={onPrevious} disabled={isLoading}>
+        <button type="button" className="auth-btn secondary" data-slot="auth-btn" onClick={onPrevious} disabled={isLoading}>
           <ChevronLeft size={14} strokeWidth={2.5} />
           이전
         </button>
-        <button type="submit" className="auth-btn" disabled={isLoading}>
+        <button type="submit" className="auth-btn" data-slot="auth-btn" disabled={isLoading}>
           다음
           <ChevronRight size={14} strokeWidth={2.5} />
         </button>
@@ -325,18 +333,19 @@ export function RegisterApprovalStep({
   onPrevious,
 }: RegisterApprovalStepProps) {
   return (
-    <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form}>
-      <div className="auth-input-group" data-component={`${form}_role-field`}>
+    <form className="auth-form auth-step-view active" onSubmit={onSubmit} data-component={form} data-slot="auth-form">
+      <div className="auth-input-group" data-component={`${form}_role-field`} data-slot="auth-input-group">
         <FieldLabelRow
           data-component={`${form}_role-field`}
           htmlFor="register-role"
           label="요청 권한"
           message={slots.role}
         />
-        <div className="auth-select-wrap" data-component={`${form}_role-field_select-wrap`}>
+        <div className="auth-select-wrap" data-component={`${form}_role-field_select-wrap`} data-slot="auth-select-wrap">
           <select
             id="register-role"
             className="auth-select"
+            data-slot="auth-select"
             value={role}
             onChange={onRoleChange}
             disabled={isLoading}
@@ -349,12 +358,12 @@ export function RegisterApprovalStep({
               </option>
             ))}
           </select>
-          <ChevronDown className="auth-select-chev" size={16} strokeWidth={2.5} aria-hidden="true" />
+          <ChevronDown className="auth-select-chev" data-slot="auth-select-chev" size={16} strokeWidth={2.5} aria-hidden="true" />
         </div>
       </div>
 
       <ActionRow data-slot="auth-actions" className="auth-actions" data-component={`${form}_actions`}>
-        <button type="button" className="auth-btn secondary" onClick={onPrevious} disabled={isLoading}>
+        <button type="button" className="auth-btn secondary" data-slot="auth-btn" onClick={onPrevious} disabled={isLoading}>
           <ChevronLeft size={14} strokeWidth={2.5} />
           이전
         </button>
@@ -366,6 +375,7 @@ export function RegisterApprovalStep({
           disabled={isLoading || isCheckingEmailDuplicate}
           aria-label={isLoading ? "회원가입 처리 중" : "회원가입"}
           data-component={`${form}_actions_submit-button`}
+          data-slot="auth-btn"
         >
           <ButtonLoadingContent loading={isLoading} loadingLabel="처리 중">회원가입</ButtonLoadingContent>
         </button>

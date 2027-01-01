@@ -31,22 +31,24 @@ export function BranchCardButton({
       onClick={onSelect}
       disabled={disabled}
       data-component={dataComponent}
+      data-slot="branch-card"
     >
       <div
         className="branch-card-icon"
         data-component={`${dataComponent}_icon`}
+        data-slot="branch-card-icon"
         style={{ background: iconColor }}
       >
         <Building2 size={20} strokeWidth={2.5} />
       </div>
-      <div className="branch-card-info" data-component={`${dataComponent}_info`}>
-        <div className="branch-card-name" data-component={`${dataComponent}_info_name`}>
+      <div className="branch-card-info" data-component={`${dataComponent}_info`} data-slot="branch-card-info">
+        <div className="branch-card-name" data-component={`${dataComponent}_info_name`} data-slot="branch-card-name">
           {name}
-          <span className="role-pill">{roleLabel}</span>
+          <span className="role-pill" data-slot="role-pill">{roleLabel}</span>
         </div>
       </div>
       {isSelected && (
-        <Check className="branch-card-check" size={24} strokeWidth={3} />
+        <Check className="branch-card-check" data-slot="branch-card-check" size={24} strokeWidth={3} />
       )}
     </button>
   );
