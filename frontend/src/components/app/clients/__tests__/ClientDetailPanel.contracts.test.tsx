@@ -967,7 +967,11 @@ describe("ClientDetailPanel contracts area: 이전 계약서", () => {
         expect(screen.getAllByTestId("contract-card")).toHaveLength(1);
 
         fireEvent.click(trigger);
-        expect(screen.getAllByTestId("contract-card")).toHaveLength(2);
+        const cards = screen.getAllByTestId("contract-card");
+        expect(cards).toHaveLength(2);
+        // The opened contract is inside the same box as its trigger; the current one is not.
+        expect(trigger.parentElement).toContainElement(cards[1]);
+        expect(trigger.parentElement).not.toContainElement(cards[0]);
     });
 
     it("keeps an older contract that still needs work in view", async () => {

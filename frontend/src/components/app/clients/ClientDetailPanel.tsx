@@ -1029,10 +1029,14 @@ function ClientContractsList({
             ) : null}
             {current.map((doc) => renderCard(doc, false))}
             {previous.length > 0 ? (
-                <Collapsible data-component={`${dataComponentPrefix}-contracts-previous`}>
+                // One bordered box for the trigger and what it opens, so the contracts read as its content.
+                <Collapsible
+                    data-component={`${dataComponentPrefix}-contracts-previous`}
+                    className="overflow-hidden rounded-[16px] border border-v3-border bg-white"
+                >
                     <CollapsibleTrigger
                         data-component={`${dataComponentPrefix}-contracts-previous_trigger`}
-                        className="group w-full justify-between rounded-[16px] border border-v3-border bg-white p-[calc(16px*var(--glint-ui-scale,1))] text-left"
+                        className="group w-full justify-between rounded-[16px] p-[calc(16px*var(--glint-ui-scale,1))] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:rounded-b-none data-[state=open]:bg-v3-dim-white"
                     >
                         <span className="min-w-0">
                             <span className="block text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">
@@ -1048,7 +1052,9 @@ function ClientContractsList({
                         />
                     </CollapsibleTrigger>
                     <CollapsibleContent>
-                        <div className="space-y-3 pt-3">{previous.map((doc) => renderCard(doc, true))}</div>
+                        <div className="border-t border-v3-border [&>*+*]:border-t [&>*+*]:border-v3-border">
+                            {previous.map((doc) => renderCard(doc, true))}
+                        </div>
                     </CollapsibleContent>
                 </Collapsible>
             ) : null}

@@ -78,7 +78,7 @@ interface ClientDocumentReviewCardProps {
     doc: LocalEformsignDocRecord;
     /** The document's detail is read only while its tab is open. */
     isActive: boolean;
-    /** An earlier, closed document: shown for reference, with no steps and no detail read. */
+    /** An earlier, closed document: shown inside the 이전 계약서 box, with no steps and no detail read. */
     isArchived?: boolean;
     /** Rows under the actions; the detail is undefined until it has loaded. */
     renderRows?: (detail: EformsignDocument | undefined) => ClientDocumentRow[];
@@ -211,6 +211,8 @@ export function ClientDocumentReviewCard({
                 </span>
             )}
             data-component={dataComponent}
+            // An archived document sits inside the 이전 계약서 box, which already draws the border.
+            className={isArchived ? "rounded-none border-0" : undefined}
         >
             {query.isError ? (
                 <QueryErrorState
