@@ -54,6 +54,13 @@ export async function linkedIntents(tx: Prisma.TransactionClient, a: AuthoritySt
 export function isExposedDraft(row: Pick<Intent, "action" | "uncertainReason">): boolean {
     return row.action === "create_draft" && row.uncertainReason === EMBEDDED_CONTRACT_CREATE_EXPOSED;
 }
+// Exposure outlives the authority and any earlier negative attestation.
+export const unresolvedExposedDraftWhere = {
+    action: "create_draft",
+    uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED,
+    status: { in: ["prepared", "started", "uncertain", "reconciled_not_delivered"] },
+} satisfies Prisma.eformsign_dispatch_intentWhereInput;
+
 export function provenNoEffect(row: Intent, allowIdleCreation = false): boolean {
     return !isExposedDraft(row) && row.providerDocumentId === null && ((row.status === "prepared" && (row.attemptCount === 0
         || (row.startedAt === null && row.action === "create_draft" && row.reconciliationReason === "draft_released_before_open")
@@ -105,8 +112,7 @@ export async function retireProvenNoEffect(tx: Prisma.TransactionClient, a: Auth
     const unresolved = await tx.eformsign_dispatch_intent.findFirst({ where: { branchId: a.branchId, clientId: a.clientId,
         action: { in: ["create", "create_draft"] }, OR: [
             { status: { in: ["started", "uncertain"] } },
-            // A historical or unlinked exposed draft can still send.
-            { action: "create_draft", uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED, status: { in: ["prepared", "reconciled_not_delivered"] } },
+            unresolvedExposedDraftWhere,
         ] }, select: { id: true } });
     if (unresolved) return false;
     // Examine every accepted receipt, so an earlier resolved row cannot hide a malformed one.

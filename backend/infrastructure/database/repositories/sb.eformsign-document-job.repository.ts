@@ -49,7 +49,7 @@ import { INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES, historicalInitialFinal
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { CONTRACT_GATE_IDLE_BEFORE_CLICK, ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { withoutEntityChangeHints } from "infrastructure/database/entity-change-suppression";
-import { normalizeVerifiedAuthority, retireProvenNoEffect } from "../utils/eformsign-contract-authority-release";
+import { normalizeVerifiedAuthority, retireProvenNoEffect, unresolvedExposedDraftWhere } from "../utils/eformsign-contract-authority-release";
 import { AuthorityConflictError, lockAuthorityScope, reserveAuthority } from "../utils/eformsign-contract-authority";
 import { saveContractCopaymentDate } from "../utils/save-contract-copayment-date";
 import {
@@ -234,8 +234,9 @@ function nonDeliveryJobSql(allowSendMarkers: boolean): Prisma.Sql {
                 AND ${i}.provider_accepted_at IS NULL AND (${i}.provider_receipt IS NULL OR ${i}.provider_receipt = 'null'::jsonb)
                 AND ${i}.reconciliation_reason = ${CONTRACT_GATE_IDLE_BEFORE_CLICK})`
             : Prisma.empty;
-        return Prisma.sql`(${i}.provider_document_id IS NULL AND (
-            (${i}.status = 'prepared' AND (${i}.attempt_count = 0 OR (${i}.started_at IS NULL AND ${i}.action = 'create_draft'
+        return Prisma.sql`(${i}.provider_document_id IS NULL
+            AND (${i}.action <> 'create_draft' OR ${i}.uncertain_reason IS DISTINCT FROM ${unresolvedExposedDraftWhere.uncertainReason})
+            AND ((${i}.status = 'prepared' AND (${i}.attempt_count = 0 OR (${i}.started_at IS NULL AND ${i}.action = 'create_draft'
                 AND ${i}.reconciliation_reason = 'draft_released_before_open') ${idleCreation}))
             OR (${i}.status = 'reconciled_not_delivered' AND ${i}.reconciled_outcome = 'not_delivered'
                 AND ${i}.reconciled_at IS NOT NULL AND ${i}.reconciled_by_user_id::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
@@ -273,6 +274,8 @@ function nonDeliveryJobSql(allowSendMarkers: boolean): Prisma.Sql {
               AND NOT EXISTS (
                   SELECT 1 FROM eformsign_dispatch_intent u WHERE u.branch_id = a.branch_id AND u.client_id = a.client_id
                     AND u.action IN ('create', 'create_draft') AND (u.status IN ('started', 'uncertain')
+                        OR (u.action = 'create_draft' AND u.uncertain_reason = ${unresolvedExposedDraftWhere.uncertainReason}
+                            AND u.status IN (${Prisma.join(unresolvedExposedDraftWhere.status.in)}))
                         OR (u.status = 'accepted' AND (u.provider_document_id IS NULL OR u.provider_document_id ~ U&'^[\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF]*$'))))
         )
     ), false)`;
@@ -663,7 +666,14 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             }
             // Only retireProvenNoEffect above replaces a previous job.
             // reserveAuthority refuses a still-open authority; refusal rolls back the new job.
-            const unresolved = await tx.eformsign_dispatch_intent.findFirst({ where: { branchId: input.branchId, clientId: input.clientId!, action: "create", status: { in: ["started", "uncertain"] } }, select: { id: true } });
+            // Check intent history under the client lock even if the previous authority is already closed.
+            const unresolved = await tx.eformsign_dispatch_intent.findFirst({
+                where: { branchId: input.branchId, clientId: input.clientId!, OR: [
+                    { action: "create", status: { in: ["started", "uncertain"] } },
+                    unresolvedExposedDraftWhere,
+                ] },
+                select: { id: true },
+            });
             if (unresolved) throw new ConflictException({ code: "REQUEST_CONFLICT" });
             priorDocumentId = client.eDocId; generation = randomUUID();
         }
