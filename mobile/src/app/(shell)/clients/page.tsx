@@ -150,7 +150,6 @@ export default function ClientsPage() {
       setSelectedClient(null);
       return;
     }
-    if (clientIdFromUrl === dismissedClientId) return;
 
     // Deletion also closes the sheet after an await. Commit the close so its inner layers
     // release their entries before replacing the linked URL.

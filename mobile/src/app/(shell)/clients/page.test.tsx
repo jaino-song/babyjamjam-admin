@@ -394,6 +394,46 @@ describe("ClientsPage URL-selected detail identity", () => {
     } as unknown as ReturnType<typeof useDeleteClient>);
   });
 
+  it("closes a tapped client's sheet while the dismissed linked URL is still pending", async () => {
+    mockedFetchClient.mockImplementation(async (id) => makeClient(id));
+    renderPage(new QueryClient());
+
+    expect(await screen.findByTestId("client-detail-1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith("/clients"));
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+
+    // The router has received the replace request, but useSearchParams still returns id=1.
+    fireEvent.click(screen.getByRole("button", { name: "고객 2" }));
+    expect(await screen.findByTestId("client-detail-2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+  });
+
+  it("reopens the same linked client after the URL drops and restores its id", async () => {
+    mockedFetchClient.mockResolvedValue(makeClient(1));
+    const queryClient = new QueryClient();
+    const view = render(<ClientsPage />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    expect(await screen.findByTestId("client-detail-1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith("/clients"));
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+
+    mockClientId = null;
+    view.rerender(<ClientsPage />);
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+
+    mockClientId = "1";
+    view.rerender(<ClientsPage />);
+    expect(await screen.findByTestId("client-detail-1")).toBeVisible();
+  });
+
   it("does not promote the initial URL client over a later URL identity", async () => {
     const requests = new Map<number, { resolve: (client: Client) => void }>();
     mockedFetchClient.mockImplementation((id) => new Promise<Client>((resolve) => {
