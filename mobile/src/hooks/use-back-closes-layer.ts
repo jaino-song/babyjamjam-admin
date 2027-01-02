@@ -68,6 +68,19 @@ function pushLayer(close: () => void): number {
   return token;
 }
 
+/**
+ * An entry whose layer is gone is a step that shows nothing: a screen that was left with a layer open
+ * and is returned to with Back comes up on it, with the layer closed. Step past it to the page's own.
+ */
+function leaveOrphanedEntry() {
+  const token = currentToken();
+  if (token === null || ownTraversals > 0 || layers.some((layer) => layer.token === token)) return;
+  ownTraversals += 1;
+  tokenAfterOwnTraversals = null;
+  startListening();
+  window.history.go(-1);
+}
+
 /** A layer closed by its own controls gives its history entry back, with those of the layers above it. */
 function releaseLayer(token: number) {
   const index = layers.findIndex((layer) => layer.token === token);
@@ -95,6 +108,9 @@ function releaseLayer(token: number) {
  * removes the entry again, so Back never has to be pressed twice. Nested layers
  * close innermost first.
  *
+ * A screen that is left with a layer open (a link inside the sheet) and returned
+ * to with Back skips the entry that layer left behind.
+ *
  * Pass `isOpen` only for layers opened by an interaction. A layer that is open
  * because of the URL (a deep link) already has its own entry.
  */
@@ -105,6 +121,10 @@ export function useBackClosesLayer(isOpen: boolean, onClose: () => void) {
     tokenRef.current = null;
     onClose();
   });
+
+  useEffect(() => {
+    leaveOrphanedEntry();
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;

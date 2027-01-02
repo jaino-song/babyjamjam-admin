@@ -145,12 +145,32 @@ describe("useBackClosesLayer", () => {
   });
 
   it("closes the layer on Back even when an older layer entry lies beneath it", () => {
-    window.history.replaceState({ __bjjLayer: 5 }, "");
     const onClose = jest.fn();
-    renderHook(() => useBackClosesLayer(true, onClose));
+    const { rerender } = renderHook(({ open }) => useBackClosesLayer(open, onClose), { initialProps: { open: false } });
+    window.history.replaceState({ __bjjLayer: 5 }, "");
+    rerender({ open: true });
     window.history.replaceState({ __bjjLayer: 5 }, "");
     firePopState();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("steps past an entry whose layer is gone when the screen mounts on it", () => {
+    window.history.replaceState({ __bjjLayer: 5 }, "");
+    const onClose = jest.fn();
+    renderHook(() => useBackClosesLayer(false, onClose), { reactStrictMode: true });
+    renderHook(() => useBackClosesLayer(false, onClose));
+    expect(goSpy).toHaveBeenCalledTimes(1);
+    expect(goSpy).toHaveBeenCalledWith(-1);
+    expect(pushSpy).not.toHaveBeenCalled();
+
+    goBackToPage();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not step back when a later hook mounts on an open layer's entry", () => {
+    renderHook(() => useBackClosesLayer(true, jest.fn()));
+    renderHook(() => useBackClosesLayer(false, jest.fn()));
+    expect(goSpy).not.toHaveBeenCalled();
   });
 
   it("keeps one entry when the effect runs twice for the same opening", () => {

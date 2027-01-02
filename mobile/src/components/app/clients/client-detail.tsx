@@ -1645,16 +1645,19 @@ export function ClientDetailContent({
                 badge={contractCard.label}
                 tone={contractCard.tone}
               />
-              <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_view-button`}
-                variant="v3-outline" size="sm" onClick={() => setPreviewDocumentId(client.eDocId ?? null)}>
-                문서 보기
-              </Button>
-              {canVoidContract ? (
-                <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-button`}
-                  variant="destructive" size="sm" onClick={() => setVoidModalDocumentId(contractDocument?.id ?? null)}>
-                  {CONTRACT_VOID_COPY.action}
+              <div className="flex flex-wrap items-center gap-3"
+                data-component={`${dataComponent}_tab-panel_contracts_contract-card_actions`}>
+                <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_view-button`}
+                  variant="v3-outline" size="sm" onClick={() => setPreviewDocumentId(client.eDocId ?? null)}>
+                  문서 보기
                 </Button>
-              ) : null}
+                {canVoidContract ? (
+                  <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-button`}
+                    variant="destructive" size="sm" onClick={() => setVoidModalDocumentId(contractDocument?.id ?? null)}>
+                    {CONTRACT_VOID_COPY.action}
+                  </Button>
+                ) : null}
+              </div>
             </InfoCard>
             <InfoCard data-component={`${dataComponent}_tab-panel_contracts_activity-card`} title="최근 진행 상황" delay={60}>
               <InfoRow label="현재 단계" value={contractCard.label} tone={contractCard.rowTone} />
