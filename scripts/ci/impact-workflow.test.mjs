@@ -81,6 +81,36 @@ function withStateIntegrityRealDatabaseStep(steps) {
 }
 const needs = job => typeof job.needs === 'string' ? [job.needs] : job.needs ?? [];
 const jobText = (text,id) => text.match(new RegExp(`^  ${id}:\\n[\\s\\S]*?(?=^  [a-zA-Z0-9_-]+:|$(?![\\s\\S]))`,'m'))?.[0];
+
+test('lane and mobile Playwright checkout depths are exact on both attempts', () => {
+  const laneDepth = "          fetch-depth: ${{ matrix.lane == 'static' && '0' || '1' }}";
+  for (const [file, id, input, replacements] of [
+    ...['frontend-ci.yml', 'mobile-ci.yml'].map(file => [file, 'checks', laneDepth, [
+      '          fetch-depth: 0',
+      '          fetch-depth: 1',
+      laneDepth.replace("'0'", '0'),
+      laneDepth.replace('==', '!='),
+    ]]),
+    ['mobile-ci.yml', 'e2e', "          GIT_HTTP_LOW_SPEED_TIME: '20'\n        with:", [
+      '        with:',
+      "          GIT_HTTP_LOW_SPEED_TIME: '20'\n        with:\n          fetch-depth: 0",
+    ]],
+  ]) {
+    const workflow = readRaw(file);
+    const job = jobText(workflow, id);
+    const [prefix, first, retry, ...remaining] = job.split(/(?=^      - )/m);
+    assert.ok(first.includes(input) && retry.includes(input), `${file} ${id}: expected input on both attempts`);
+    checkoutRetriesAtBase(workflow, file, id);
+    for (const replacement of replacements) {
+      const withFirstChanged = [prefix, first.replace(input, replacement), retry, ...remaining].join('');
+      const withRetryChanged = [prefix, first, retry.replace(input, replacement), ...remaining].join('');
+      assert.throws(() => checkoutRetriesAtBase(workflow.replace(job, () => withFirstChanged), file, id),
+        /exact first checkout/);
+      assert.throws(() => checkoutRetriesAtBase(workflow.replace(job, () => withRetryChanged), file, id),
+        /exact immediate checkout retry/);
+    }
+  }
+});
 function assertBackendChecksRunner(job) {
   assert.equal(job['runs-on'],'ubuntu-24.04','backend checks require the installed PG16 runner image');
 }
