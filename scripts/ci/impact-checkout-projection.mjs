@@ -2,17 +2,23 @@ import assert from 'node:assert/strict';
 
 const fullHistoryCheckoutJobs = {
   'backend-ci.yml': ['checks', 'verify'],
-  'frontend-ci.yml': ['checks', 'verify'],
-  'mobile-ci.yml': ['checks', 'verify', 'e2e'],
+  'frontend-ci.yml': ['verify'],
+  'mobile-ci.yml': ['verify'],
   'ci-impact.yml': ['classify'],
 };
 const shallowCheckoutJobs = {
   'backend-ci.yml': ['unit', 'real-database', 'auth-e2e'],
   'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
   'shared-contracts-ci.yml': ['shared-contracts'],
+  'mobile-ci.yml': ['e2e'],
   'mobile-unit-ci.yml': ['mobile-unit'],
   'playwright.yml': ['test'],
 };
+const laneCheckoutJobs = {
+  'frontend-ci.yml': ['checks'],
+  'mobile-ci.yml': ['checks'],
+};
+const laneDepth = "${{ matrix.lane == 'static' && '0' || '1' }}";
 const sparseCheckoutJobs = {
   'backend-ci.yml': { verify: 'scripts/ci' },
   'frontend-ci.yml': { verify: 'scripts/ci' },
@@ -46,7 +52,7 @@ const firstAttempt = [
 const retryCondition = "        if: steps.checkout.outcome != 'success'";
 const reportCondition = "        if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')";
 
-function checkoutInputs(shallow) {
+function checkoutInputs(shallow, depth = '0') {
   return shallow ? [
     '        env:',
     "          GIT_HTTP_LOW_SPEED_LIMIT: '1024'",
@@ -55,7 +61,7 @@ function checkoutInputs(shallow) {
     '          persist-credentials: false',
   ] : [
     '        with:',
-    '          fetch-depth: 0',
+    `          fetch-depth: ${depth}`,
     '          persist-credentials: false',
   ];
 }
@@ -68,7 +74,8 @@ function contentLines(step = '') {
 // Use current workflow text so this also runs in a depth-one checkout without Ruby.
 export function checkoutRetriesAtBase(workflow, fileName, onlyJob) {
   const shallowJobs = shallowCheckoutJobs[fileName] ?? [];
-  const jobs = [...(fullHistoryCheckoutJobs[fileName] ?? []), ...shallowJobs];
+  const laneJobs = laneCheckoutJobs[fileName] ?? [];
+  const jobs = [...laneJobs, ...(fullHistoryCheckoutJobs[fileName] ?? []), ...shallowJobs];
   if (onlyJob) assert.ok(jobs.includes(onlyJob), `${fileName}: ${onlyJob} has a checkout contract`);
   for (const jobId of onlyJob ? [onlyJob] : jobs) {
     const label = `${fileName} ${jobId}`;
@@ -79,7 +86,8 @@ export function checkoutRetriesAtBase(workflow, fileName, onlyJob) {
     assert.ok(stepsStart >= 0, `${label}: steps exist`);
     const prefix = job.slice(0, stepsStart + 1 + stepsHeader.length);
     const [first, retry, ...remaining] = job.slice(prefix.length).split(/(?=^      - )/m);
-    const inputs = checkoutInputs(shallowJobs.includes(jobId));
+    const laneCheckout = laneJobs.includes(jobId);
+    const inputs = checkoutInputs(shallowJobs.includes(jobId), laneCheckout ? laneDepth : '0');
     const sparsePath = sparseCheckoutJobs[fileName]?.[jobId];
     const sparseInput = sparsePath && `          sparse-checkout: ${sparsePath}`;
     if (sparseInput) inputs.push(sparseInput);
@@ -103,7 +111,11 @@ export function checkoutRetriesAtBase(workflow, fileName, onlyJob) {
       remaining[index] = remaining[index].replace(`${reportCondition}\n`, '        if: always()\n');
     }
 
-    const single = first.split('\n').filter(line => !firstAttempt.includes(line) && line !== sparseInput).join('\n').trimEnd();
+    // The pinned checks and mobile e2e snapshots used a single full-history checkout.
+    const historicalFullHistory = laneCheckout || (fileName === 'mobile-ci.yml' && jobId === 'e2e');
+    const single = historicalFullHistory
+      ? [checkout, ...checkoutInputs(false)].join('\n')
+      : first.split('\n').filter(line => !firstAttempt.includes(line) && line !== sparseInput).join('\n').trimEnd();
     const trailing = retry.slice(retry.trimEnd().length);
     const projected = prefix + single + trailing + remaining.join('');
     assert.doesNotMatch(projected, /^\s*(?:-\s+)?['"]?continue-on-error['"]?\s*:/m,

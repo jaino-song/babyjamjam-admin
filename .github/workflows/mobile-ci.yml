@@ -56,16 +56,14 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          # The e2e copy drift gate diffs against a base commit; the default
-          # depth-1 checkout has no history for it to resolve and the gate
-          # would silently skip.
-          fetch-depth: 0
+          # The static lane's e2e copy drift gate needs the base commit.
+          fetch-depth: ${{ matrix.lane == 'static' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 2
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.lane == 'static' && '0' || '1' }}
           persist-credentials: false
 
       - name: Setup pnpm
@@ -314,17 +312,19 @@ jobs:
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '20'
         with:
-          # Full history; the changed-spec selection below no longer depends on it
-          # (it asks the API instead), but keep it so any future git-based step works.
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         id: checkout_retry
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 2
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '20'
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup pnpm
