@@ -6,7 +6,7 @@
   "id": "/",
   "display": "standalone",
   "background_color": "#FFFFFF",
-  "theme_color": "#0047AB",
+  "theme_color": "#004BAD",
   "orientation": "portrait-primary",
   "icons": [
     {

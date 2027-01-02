@@ -37,7 +37,7 @@ describe("SI-EMP-08 mobile wizard SMS setting", () => {
         fireEvent.click(smsSwitch);
         expect(smsSwitch).not.toBeChecked();
         expect(useEmployeeWizardStore.getState().smsAutomationEnabled).toBe(false);
-        fireEvent.click(screen.getByRole("button", { name: "✓ 등록" }));
+        fireEvent.click(screen.getByRole("button", { name: "등록" }));
         await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
             smsAutomationEnabled: false,
         })));

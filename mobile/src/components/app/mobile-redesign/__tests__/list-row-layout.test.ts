@@ -3,6 +3,15 @@ import { join } from "node:path";
 
 const css = readFileSync(join(process.cwd(), "src/components/app/mobile-redesign/redesign.css"), "utf8");
 
+it("uses the app blue gradient for the menu profile card", () => {
+  const profileCard = css.match(/^\.profile-card \{([^}]+)\}/m)?.[1] ?? "";
+
+  expect(profileCard).toContain(
+    "background: linear-gradient(135deg, hsl(var(--v3-primary)), hsl(214 100% 50%));",
+  );
+  expect(profileCard).not.toContain("--v3-purple");
+});
+
 describe("mobile redesign list rows", () => {
   it("prevents shrinking in the base rule for every list card", () => {
     const baseRule = css.match(/^\.list-item \{([^}]+)\}/m)?.[1];
