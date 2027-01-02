@@ -1036,7 +1036,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 .menu-content::-webkit-scrollbar { display: none; }
 
 .profile-card {
-  background: linear-gradient(135deg, hsl(var(--v3-primary)), hsl(var(--v3-purple)));
+  background: linear-gradient(135deg, hsl(var(--v3-primary)), hsl(214 100% 50%));
   color: white;
   border-radius: 16px;
   padding: 12px 14px;

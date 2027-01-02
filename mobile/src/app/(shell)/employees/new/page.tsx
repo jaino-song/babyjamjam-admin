@@ -662,7 +662,7 @@ export default function NewEmployeePage() {
             data-loading={isBusy ? "" : undefined}
           >
             <ButtonLoadingContent loading={isBusy} loadingLabel="등록 중">
-              {isLastStep ? "✓ 등록" : "다음 →"}
+              {isLastStep ? "등록" : "다음"}
             </ButtonLoadingContent>
           </EmployeeWizardActionButton>
         </div>
