@@ -101,7 +101,7 @@ jobs:
 
       - name: Report Mobile CI Jest ownership
         if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}
-        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Mobile CI owns all mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Setup pnpm
         # Run fallback even on resolver failure, which still fails this job.
