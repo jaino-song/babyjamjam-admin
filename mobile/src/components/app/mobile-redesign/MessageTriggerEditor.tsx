@@ -10,6 +10,7 @@ import {
   normalizeApiError,
   type MessageTriggerTargetClientStatus,
 } from "@babyjamjam/shared";
+import { formatDateTimeKo } from "@babyjamjam/shared/utils/date";
 import type { CreateMessageTriggerRuleGroupDto, MessageTriggerRuleGroupView, MessageTriggerRecipientMode, MessageTriggerRecipientType, MessageTriggerTemplateKey, MessageTriggerRuleGroupPreviewResponse } from "@babyjamjam/shared/types/message";
 import { isAxiosError } from "axios";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -458,7 +459,7 @@ export function MessageTriggerEditor({
               <InfoRow label="연락처" value={recipient.recipientPhone ?? "연락처 없음"} />
               <InfoRow label="메시지 템플릿" value={templates.find((template) => template.key === recipient.templateKey)?.name ?? "템플릿 확인 필요"} />
               <InfoRow label="예상 건수" value={`${recipient.count}건`} />
-              <InfoRow label="발송 시각 (한국 시간)" value={recipient.scheduledFor ? new Date(recipient.scheduledFor).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) : "예약 없음"} />
+              <InfoRow label="발송 시각 (한국 시간)" value={recipient.scheduledFor ? formatDateTimeKo(recipient.scheduledFor) : "예약 없음"} />
               <InfoRow label="기준 일정" value={`${PREVIEW_ANCHOR_LABELS[recipient.anchorSource]} · ${recipient.anchorDate ?? "기준일 없음"}`} />
               <InfoRow label="처리" value={PREVIEW_OUTCOME_LABELS[recipient.outcome]} />
               {recipient.reason ? <InfoRow label="사유" value={previewReasonLabel(recipient.reason)} /> : null}

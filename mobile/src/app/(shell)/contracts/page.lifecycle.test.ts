@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 
@@ -8,16 +9,27 @@ import type { EformsignDocument } from "@/lib/eformsign/types";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { useFormStore, type ContractCreationPrefill } from "@/stores/form-store";
 
-const source = fs.readFileSync(require.resolve("./page"), "utf8");
+// The route is split across the page and the contract view components it composes; every
+// source contract below reads the whole route so a moved declaration is still pinned.
+const ROUTE_SOURCE_PATHS = [
+  require.resolve("./page"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-document-helpers.ts"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-detail-content.tsx"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-finalize-end-date-field.tsx"),
+];
+const routeSources = ROUTE_SOURCE_PATHS.map((file) => fs.readFileSync(file, "utf8"));
+const source = routeSources.join("\n");
 
 // Execute the page's actual pure helpers without exporting a non-route symbol
 // from a Next page or loading its UI/network dependencies. No helper is mocked.
-const parsedPage = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const helperSource = parsedPage.statements.filter((statement) =>
-  (ts.isFunctionDeclaration(statement) && statement.name !== undefined && /^[a-z]/.test(statement.name.text)) ||
-  (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declaration) =>
-    ts.isIdentifier(declaration.name) && declaration.name.text.startsWith("PAYMENT_RECEIPT_DATE_"))),
-).map((statement) => statement.getText(parsedPage)).join("\n");
+const helperSource = routeSources.map((routeSource) => {
+  const parsedRoute = ts.createSourceFile("route.tsx", routeSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  return parsedRoute.statements.filter((statement) =>
+    (ts.isFunctionDeclaration(statement) && statement.name !== undefined && /^[a-z]/.test(statement.name.text)) ||
+    (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declaration) =>
+      ts.isIdentifier(declaration.name) && declaration.name.text.startsWith("PAYMENT_RECEIPT_DATE_"))),
+  ).map((statement) => statement.getText(parsedRoute).replace(/^export\s+/, "")).join("\n");
+}).join("\n");
 const buildListReissuePrefill = vm.runInNewContext(
   ts.transpileModule(helperSource, { fileName: "helpers.tsx", compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React } }).outputText +
     "\nbuildContractCreationPrefillFromContract;",

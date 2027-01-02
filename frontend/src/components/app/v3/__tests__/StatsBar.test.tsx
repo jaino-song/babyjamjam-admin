@@ -122,7 +122,8 @@ describe("StatsBar document jobs card", () => {
 
     const card = screen.getByRole("button", CARD);
     const label = within(card).getByText("전자문서 처리중");
-    expect(card).toHaveClass("[&_[data-slot=stat-mini-label]]:min-h-[calc(34px*var(--glint-ui-scale,1))]");
+    expect(label).toHaveClass("break-words", "leading-[calc(16.8px*var(--glint-ui-scale,1))]");
+    expect(card).not.toHaveClass("[&_[data-slot=stat-mini-label]]:min-h-[calc(34px*var(--glint-ui-scale,1))]");
     await act(async () => { resolveSummary(makeSummary({ unresolvedJobIds: ["job-failed"] })); });
 
     expect(await screen.findByRole("button", { name: "문서 처리 실패 작업 보기" })).toBe(card);
@@ -321,5 +322,78 @@ describe("StatsBar trailing slot", () => {
     </JobsTestWrapper>);
     expect(document.querySelector('[data-component="desktop_clients_page_stats"]')).toBeNull();
     expect(screen.queryByText("추가 통계")).not.toBeInTheDocument();
+  });
+});
+
+describe("StatsBar overflow=\"scroll\"", () => {
+  const renderRow = (onClick = jest.fn()) => {
+    render(
+      <JobsTestWrapper queryClient={createTestQueryClient()}>
+        <StatsBar name="clients" items={ITEMS} overflow="scroll" trailing={<button type="button" onClick={onClick}>열기</button>} />
+      </JobsTestWrapper>,
+    );
+    const row = document.querySelector<HTMLElement>('[data-slot="stats-bar-scroll"]')!;
+    Object.defineProperty(row, "scrollWidth", { configurable: true, value: 900 });
+    Object.defineProperty(row, "clientWidth", { configurable: true, value: 400 });
+    return { row, onClick, button: screen.getByRole("button", { name: "열기" }) };
+  };
+  const pointer = (type: string, clientX: number) =>
+    Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }), { pointerType: "mouse" });
+
+  it("slides the row with a mouse drag and does not open the card under it", () => {
+    const { row, onClick, button } = renderRow();
+
+    fireEvent(button, pointer("pointerdown", 300));
+    fireEvent(window, pointer("pointermove", 180));
+    expect(row.scrollLeft).toBe(120);
+    fireEvent(window, pointer("pointerup", 180));
+    fireEvent.click(button);
+    expect(onClick).not.toHaveBeenCalled();
+
+    fireEvent(window, pointer("pointermove", 100));
+    expect(row.scrollLeft).toBe(120);
+  });
+
+  it("marks only the ends that still hide cards", () => {
+    const { row } = renderRow();
+    const scrollTo = (left: number) => {
+      row.scrollLeft = left;
+      fireEvent.scroll(row);
+      return [row.dataset.moreStart, row.dataset.moreEnd];
+    };
+
+    expect(scrollTo(0)).toEqual(["false", "true"]);
+    expect(scrollTo(200)).toEqual(["true", "true"]);
+    expect(scrollTo(500)).toEqual(["true", "false"]);
+
+    Object.defineProperty(row, "scrollWidth", { configurable: true, value: 400 });
+    expect(scrollTo(0)).toEqual(["false", "false"]);
+  });
+
+  it("keeps a plain click on a card", () => {
+    const { row, onClick, button } = renderRow();
+
+    fireEvent(button, pointer("pointerdown", 300));
+    fireEvent(window, pointer("pointermove", 298));
+    fireEvent(window, pointer("pointerup", 298));
+    fireEvent.click(button);
+    expect(row.scrollLeft).toBe(0);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the summary notice under the row instead of inside it", async () => {
+    setBranchCookie("branch-a");
+    jest.spyOn(eformsignApi, "getDocumentJobs").mockResolvedValue(makeJobList());
+    jest.spyOn(eformsignApi, "getDocumentJobSummary").mockRejectedValue(new Error("down"));
+    render(
+      <JobsTestWrapper queryClient={createTestQueryClient()}>
+        <StatsBar name="clients" items={ITEMS} overflow="scroll" showDocumentJobs="always" />
+      </JobsTestWrapper>,
+    );
+
+    const notice = await screen.findByText("전자문서 처리 현황을 불러오지 못했어요");
+    expect(document.querySelector('[data-slot="stats-bar-scroll"]')).not.toContainElement(notice);
+    setBranchCookie(null);
+    jest.restoreAllMocks();
   });
 });

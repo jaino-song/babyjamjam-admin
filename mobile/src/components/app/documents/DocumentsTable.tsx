@@ -3,7 +3,7 @@
 import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 
 import { useMemo, useState, useEffect } from "react";
-import { Plus, Upload, FileText, Image, File } from "lucide-react";
+import { Plus, Upload, FileText, Image as ImageIcon, File } from "lucide-react";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { Button } from "@/components/ui/button";
@@ -208,7 +208,7 @@ export function DocumentsTable() {
             return <FileText className="h-5 w-5 text-destructive" />;
         }
         if (mimeType.includes("image")) {
-            return <Image className="h-5 w-5 text-info" />;
+            return <ImageIcon className="h-5 w-5 text-info" />;
         }
         return <File className="h-5 w-5 text-muted-foreground" />;
     };

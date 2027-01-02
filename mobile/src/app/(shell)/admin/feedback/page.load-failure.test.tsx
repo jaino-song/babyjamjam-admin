@@ -46,10 +46,12 @@ it.each(['loading', 'paused'])('shows skeletons rather than empty or zero while 
 it('shows real zero and empty only after success, including search empty', () => {
   render(<AdminFeedbackPage />);
   expect(screen.getByText('피드백이 없습니다')).toBeInTheDocument();
+  expect(screen.getByText('등록된 피드백이 여기에 표시됩니다.')).toBeInTheDocument();
   expect(screen.getAllByText('0')).toHaveLength(2);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   fireEvent.change(screen.getByPlaceholderText('사용자, 코멘트 검색...'), { target: { value: 'missing' } });
   expect(screen.getByText('검색 결과가 없습니다')).toBeInTheDocument();
+  expect(screen.getByText('다른 검색어로 다시 찾아보세요.')).toBeInTheDocument();
 });
 
 it('shows unknown failed stats with their own inline notice and stats-only retry', () => {

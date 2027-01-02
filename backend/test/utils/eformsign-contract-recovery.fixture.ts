@@ -30,13 +30,17 @@ export function runtimeFixture() {
             uncertainAt: null, uncertainReason: null, providerReceipt: null, reconciledAt: null, reconciledOutcome: null, reconciledByUserId: null, reconciliationReason: null, createdAt: now, updatedAt: now }],
         failureEvents: [] as Array<{ branchId: string; jobId: string; ordinal: number; status: string }>,
         docs: [{ id: 11, documentId: "prior-doc", branchId: B, clientId: 2, statusType: "003", createdDate: new Date(now.getTime() - 1000), updatedDate: now, permanentPurgeRequestedAt: null, voidedAt: null }],
+        recordChunks: [],
     };
     const flags = { casZero: false, jobZero: false, insertZero: false };
     const emptyIntent = { ...structuredClone(state.intents[0]), localDocumentId: null, assignmentId: null, templateId: null, providerDocumentId: null };
     const emptyJob = structuredClone(state.jobs[0]);
     const normalize = (value: any) => value === Prisma.DbNull || value === Prisma.JsonNull ? null : value;
     const change = (row: any, values: any) => { for (const [key, value] of Object.entries(values)) row[key] = value && typeof value === "object" && "increment" in value ? row[key] + value.increment : normalize(value); };
-    const rows = (table: string, where: any = {}) => state[table].filter((row: any) => where.branchId_clientId ? row.branchId === where.branchId_clientId.branchId && row.clientId === where.branchId_clientId.clientId : matchesWhere(row, where));
+    const rows = (table: string, where: any = {}) => {
+        if (table === "intents" && where.providerReceipt?.equals === Prisma.AnyNull) where = { ...where, providerReceipt: null };
+        return state[table].filter((row: any) => where.branchId_clientId ? row.branchId === where.branchId_clientId.branchId && row.clientId === where.branchId_clientId.clientId : matchesWhere(row, where));
+    };
     const model = (table: string) => ({
         findUnique: jest.fn(async ({ where }) => structuredClone(rows(table, where)[0] ?? null)),
         findFirst: jest.fn(async ({ where = {} }) => structuredClone(rows(table, where).sort((a: any, b: any) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null)),
@@ -47,6 +51,7 @@ export function runtimeFixture() {
         upsert: jest.fn(async ({ where, create, update }) => { let row = rows(table, where)[0]; if (!row) { row = { id: 22, permanentPurgeRequestedAt: null, voidedAt: null, ...create }; state[table].push(row); events.push(`${table}.insert`); } else change(row, update); return structuredClone(row); }),
     });
     const tx: any = { client: model("clients"), eformsign_document_job: model("jobs"), eformsign_dispatch_intent: model("intents"), eformsign_contract_authority: model("authorities"), eformsign_doc: model("docs"),
+        service_record_snapshot_chunk: model("recordChunks"),
         employee_schedule: { findFirst: jest.fn().mockResolvedValue({ id: 9, terminatedAt: null, primaryEmployee: { phone: data.caretaker1Contact, branchId: B, deletedAt: null } }) },
         doc_template: { findFirst: jest.fn().mockResolvedValue(null) } };
     tx.$queryRaw = jest.fn(async (input: Prisma.Sql | TemplateStringsArray, ...values: unknown[]) => {
@@ -88,7 +93,13 @@ export function runtimeFixture() {
             const documents = query.values.filter(value => typeof value === "string" && value !== query.values[0]);
             return [{ conflict: state.authorities.some((row: any) => row.branchId !== query.values[0] && documents.includes(row.providerDocumentId)) || state.clients.some((row: any) => row.branchId !== query.values[0] && documents.includes(row.eDocId)) || state.docs.some((row: any) => row.branchId !== null && row.branchId !== query.values[0] && documents.includes(row.documentId)) }];
         }
-        if (text.includes("SELECT EXISTS") && text.includes("e_doc_id")) return [{ conflict: state.clients.some((row: any) => row.eDocId === query.values[0] && (row.id !== query.values[1] || row.branchId !== query.values[2])) || state.authorities.some((row: any) => row.providerDocumentId === query.values[0] && row.branchId !== query.values[2]) }];
+        if (text.includes("SELECT EXISTS") && text.includes("e_doc_id")) {
+            const [documentId, clientId, branchId] = query.values;
+            const checksAuthorityClient = text.includes("AND (client_id");
+            return [{ conflict: state.clients.some((row: any) => row.eDocId === documentId && (row.id !== clientId || row.branchId !== branchId))
+                || state.authorities.some((row: any) => row.providerDocumentId === documentId && (row.branchId !== branchId
+                    || (checksAuthorityClient && row.clientId !== clientId))) }];
+        }
         if (/FROM client\b/.test(text)) return state.clients.filter((row: any) => !ids.length || ids.includes(row.id)).sort((a: any, b: any) => a.id - b.id).map((row: any) => ({ id: row.id, e_doc_id: row.eDocId }));
         if (/FROM eformsign_contract_authority/.test(text)) return state.authorities.filter((row: any) => !ids.length || ids.includes(row.clientId)).map(snake);
         if (/FROM eformsign_document_job/.test(text) && /request_key|active_key/.test(text)) return state.jobs.filter((row: any) => query.values.includes(row.requestKey) || query.values.includes(row.activeKey)).map(snake);
@@ -119,12 +130,26 @@ export function runtimeFixture() {
         return 1;
     });
     const prisma: any = { ...tx, $transaction: jest.fn(async (run: any) => { const before = structuredClone(state); try { return await run(tx); } catch (error) { Object.assign(state, before); throw error; } }) };
-    const options: any = { getConfiguredContractIdentity: jest.fn(() => ({ companyId: "company-abc", creatorId: "service@example.test" })), resolveEffectiveTemplateId: jest.fn((template?: string) => template ?? "template_ABC"), generateDocumentOptions: jest.fn((_data, access, refresh, template = "template_ABC") => ({
-        company: { id: "company-abc" }, user: { id: "service@example.test", type: "01", access_token: access, refresh_token: refresh }, mode: { type: "01", template_id: template } })) };
+    const options: any = { getConfiguredContractIdentity: jest.fn(() => ({ companyId: "company-abc", creatorId: "service@example.test" })), resolveEffectiveTemplateId: jest.fn((template?: string) => template ?? "template_ABC"), generateDocumentOptions: jest.fn((contract, access, refresh, template = "template_ABC") => ({
+        company: { id: "company-abc" }, user: { id: "service@example.test", type: "01", access_token: access, refresh_token: refresh }, mode: { type: "01", template_id: template },
+        prefill: {
+            document_name: "계약서",
+            fields: [
+                { id: "이용자 성명", value: contract.customerName, enabled: true, extra: "PRIVATE_FIELD" },
+                { id: "이용자 연락처", value: contract.customerContact },
+                { id: "제공인력 1 연락처", value: contract.caretaker1Contact },
+            ],
+            recipients: [
+                { step_idx: "2", step_type: "05", name: contract.customerName, id: "", sms: contract.customerContact, use_sms: true, extra: "PRIVATE_RECIPIENT" },
+                { step_idx: "3", step_type: "06", name: "제공기관 확인", id: "service@example.test", use_sms: false, use_mail: false },
+            ],
+            extra: "PRIVATE_PREFILL",
+        } })) };
     const workflow = { form_id: "template_ABC", config: { step_settings: [{ seq: 1, type: "write", step_group: 0 }, { seq: 2, type: "participant", step_group: 1 }, { seq: 3, type: "reviewer", step_group: 2 }, { seq: 4, type: "complete", step_group: 3 }] } };
     const remote: any = { id: "bound-doc", template: { id: "template_ABC" }, creator: { id: "service@example.test", recipient_type: "01" }, created_date: Date.now(), updated_date: Date.now(),
         current_status: { status_type: "001", step_type: "00", step_index: "1", step_group: 0, step_name: "write", expired_date: 0 } };
-    const provider: any = { getTemplateWorkflowConfig: jest.fn(async () => structuredClone(workflow)), getDocument: jest.fn(async () => structuredClone(remote)) };
+    const provider: any = { getTemplateWorkflowConfig: jest.fn(async () => structuredClone(workflow)), getDocument: jest.fn(async () => structuredClone(remote)),
+        findDocumentsByTitle: jest.fn().mockResolvedValue([]) };
     const credentials: any = { withCredentials: jest.fn(async (_principal, _capability, run) => run({ accessToken: "PRIVATE_ACCESS", refreshToken: "PRIVATE_REFRESH" })) };
     const draft: any = { dispatchDraft: jest.fn(async (params) => { events.push("draft.beforeOpen"); if (!await params.beforeOpen()) return { ok: false, uncertain: false, reason: "open-denied", durationMs: 0 }; events.push("draft.sdk"); return { ok: true, candidateDocumentId: "bound-doc", durationMs: 1 }; }) };
     const repository = new SbEformsignContractRecoveryRepository(prisma, options);
@@ -135,4 +160,13 @@ export function runtimeFixture() {
     }
     function forward() { Object.assign(remote.current_status, { status_type: "060", step_type: "05", step_index: "2", step_group: 1 }); }
     return { state, tx, prisma, options, repository, service, draft, provider, credentials, remote, events, sql, flags, manual, forward, snapshots };
+}
+
+export function freshManualFixture(customerName = data.customerName) {
+    const f = runtimeFixture();
+    const freshPayload = { ...payload, contractData: { ...data, customerName } };
+    const fingerprint = createHash("sha256").update(canonical(freshPayload)).digest("hex");
+    Object.assign(f.state.jobs[0], { status: "failed", leaseToken: null, completedAt: new Date(), payload: freshPayload, payloadFingerprint: fingerprint });
+    f.state.authorities[0].fingerprint = fingerprint;
+    return f;
 }

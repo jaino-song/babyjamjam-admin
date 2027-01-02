@@ -50,10 +50,11 @@ export function buildEformsignDraftHtml(documentOption: Record<string, unknown>)
         return value;
     }).replace(/</g, "\\u003c");
     return `<!doctype html><html><head><meta charset="utf-8"><title>draft</title></head><body>
-<iframe id="eformsign_draft_iframe"></iframe>
+<iframe id="eformsign_draft_iframe" width="1200" height="800"></iframe>
 <script>
 (function () {
     var option = ${optionJson};
+    var inputStarted = false;
     var saving = false;
     var sdk;
     var ownedFrame = document.getElementById("eformsign_draft_iframe");
@@ -82,17 +83,36 @@ export function buildEformsignDraftHtml(documentOption: Record<string, unknown>)
             receipt: { action: "01", code: "-1" }
         };
     }
+    function matchesAction(item, code, name) {
+        return item.code === code && item.name === name;
+    }
     function advertised(response) {
         if (window.__eformsignDraftResult || saving) return;
         if (!response || response.type !== "document" || response.fn !== "actionCallback" ||
             !Array.isArray(response.data) || !response.data.length || response.data.length > 100 ||
             !response.data.every(function (item) {
                 return item && typeof item === "object" && typeof item.name === "string" && typeof item.code === "string";
-            }) || !response.data.some(function (item) { return item.code === "01"; })) {
+            })) {
             return fail("unsupported-action");
         }
-        saving = true; // Latch before SDK invocation; repeated advertisements cannot resave.
-        try { sdk.sendAction({ type: "01", code: "01" }); }
+        var actions = response.data;
+        // The SDK advertises a load notification before the editor actions are ready.
+        if (actions.length === 1 && matchesAction(actions[0], "999", "func_onload")) return;
+
+        // Latch before SDK invocation so reentrant or replayed callbacks cannot repeat either action.
+        var code;
+        if (actions.length === 3 && matchesAction(actions[0], "21", "입력 시작") &&
+            matchesAction(actions[1], "9999", "뒤로") && matchesAction(actions[2], "99", "func_get_return_fields")) {
+            if (inputStarted) return;
+            inputStarted = true;
+            code = "21";
+        } else if (actions.some(function (item) { return item.code === "01"; })) {
+            saving = true;
+            code = "01";
+        } else {
+            return fail("unsupported-action");
+        }
+        try { sdk.sendAction({ type: "01", code: code }); }
         catch (_) { fail("runtime-error"); }
     }
     function open() {

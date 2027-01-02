@@ -87,6 +87,7 @@ describe.each([390, 1280])('recovery without an editor at %spx', width => {
 
 async function expectNoEditorFocus(ending: '503' | 'verify_only' | 'expired', removeCta: boolean) {
   let finish!: () => void;
+  jest.spyOn(eformsignApi, 'verifyDocumentJobRecovery').mockResolvedValue({ kind: 'verified', jobId: RECOVERY_JOB.jobId, claimEpoch: '42' });
   jest.spyOn(eformsignApi, 'openDocumentJobRecovery').mockImplementation(() => new Promise((resolve, reject) => {
     finish = () => {
       if (ending === '503') reject({ isAxiosError: true, response: { status: 503 } });
@@ -791,16 +792,19 @@ describe("ContractDocumentJobsPopover", () => {
   });
 });
 
-test('verify_only refetches the job, closes recovery and updates the selected detail to 전송 완료', async () => {
+test('verified verify_only refetches the job, closes recovery and updates the selected detail to 전송 완료', async () => {
   mockPathname = '/contracts'; mockToast.mockClear();
   setBranchCookie('branch-a'); window.sessionStorage.clear();
   const job = makeJob({ ...RECOVERY_JOB, documentKind: 'service_contract', displayOperation: 'generate' });
   const getJobs = jest.spyOn(eformsignApi, 'getDocumentJobs').mockResolvedValue(makeJobList({ requiresAttention: [job] }));
   const getSummary = jest.spyOn(eformsignApi, 'getDocumentJobSummary').mockResolvedValue(makeSummary({ unresolvedCount: 1 }));
-  const open = jest.spyOn(eformsignApi, 'openDocumentJobRecovery').mockImplementation(async () => {
+  const open = jest.spyOn(eformsignApi, 'openDocumentJobRecovery').mockResolvedValue({
+    kind: 'verify_only', jobId: job.jobId, claimEpoch: '42', claimExpiresAt: new Date(Date.now() + 60000).toISOString(),
+  });
+  const verify = jest.spyOn(eformsignApi, 'verifyDocumentJobRecovery').mockImplementation(async () => {
     getJobs.mockResolvedValue(makeJobList({ recent: [{ ...job, status: 'completed', progressStep: 'sent' }] }));
     getSummary.mockResolvedValue(makeSummary());
-    return { kind: 'verify_only', jobId: job.jobId, claimEpoch: '42', claimExpiresAt: new Date(Date.now() + 60000).toISOString() };
+    return { kind: 'verified', jobId: job.jobId, claimEpoch: '42' };
   });
   try {
     renderBar({ items: [] });
@@ -812,6 +816,7 @@ test('verify_only refetches the job, closes recovery and updates the selected de
     expect(screen.queryByRole('dialog', { name: '전자문서 수동 전송' })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: '전자문서 작업' })).toBeInTheDocument();
     expect(open).toHaveBeenCalledTimes(1);
+    expect(verify.mock.calls).toEqual([[job.jobId, '42']]);
   } finally { setBranchCookie(null); jest.restoreAllMocks(); }
 });
 

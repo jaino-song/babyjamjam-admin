@@ -357,6 +357,8 @@ afterEach(() => {
 });
 
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
+// The detail menu and its dialogs are shared with the dashboard.
+const actionsSource = fs.readFileSync(require.resolve("@/components/app/clients/useClientDetailActions"), "utf8");
 const formSource = fs.readFileSync(
   require.resolve("../../../components/app/clients/ClientFormDialog"),
   "utf8",
@@ -364,9 +366,9 @@ const formSource = fs.readFileSync(
 
 describe("ClientsPage deletion conflicts", () => {
   it("should close the confirmation optimistically before awaiting deletion", () => {
-    const handler = source.slice(
-      source.indexOf("const handleDeleteConfirm"),
-      source.indexOf("const applyFilterChange"),
+    const handler = actionsSource.slice(
+      actionsSource.indexOf("const handleDeleteConfirm"),
+      actionsSource.indexOf("const handleMaternityContractSuccess"),
     );
 
     expect(handler).toContain("setDeleteTargetClientId(null)");
@@ -380,7 +382,8 @@ describe("ClientsPage deletion conflicts", () => {
     expect(handler).toContain("normalizeApiError");
     expect(handler).toContain('"고객 삭제에 실패했어요. 다시 시도해 주세요."');
     expect(handler).not.toContain("getApiErrorMessage");
-    expect(source).toContain('data-component="desktop_clients_page_modals_delete-error-notification"');
+    expect(actionsSource).toContain("data-component={`${dialogName}_modals_delete-error-notification`}");
+    expect(source).toContain('dialogName: "desktop_clients_page"');
   });
 });
 
@@ -402,20 +405,24 @@ describe("ClientsPage visual conventions", () => {
     );
   });
 
+  it("names the shared detail menu after this page", () => {
+    expect(source).toContain('menuName: "desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu"');
+  });
+
   it("uses the destructive dropdown variant for delete", () => {
-    const deleteMenuItem = source.slice(
-      source.indexOf('data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_delete"'),
-      source.indexOf("</DropdownMenuItem>", source.indexOf('data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_delete"')),
+    const deleteMenuItem = actionsSource.slice(
+      actionsSource.indexOf("data-component={`${menuName}_delete`}"),
+      actionsSource.indexOf("</DropdownMenuItem>", actionsSource.indexOf("data-component={`${menuName}_delete`}")),
     );
 
     expect(deleteMenuItem).toContain('variant="destructive"');
   });
 
   it("opens the read-only service-record editor from the customer menu", () => {
-    const marker = source.indexOf('data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_view-service-record"');
-    const menuItem = source.slice(
-      source.lastIndexOf("<DropdownMenuItem", marker),
-      source.indexOf("</DropdownMenuItem>", marker),
+    const marker = actionsSource.indexOf("data-component={`${menuName}_view-service-record`}");
+    const menuItem = actionsSource.slice(
+      actionsSource.lastIndexOf("<DropdownMenuItem", marker),
+      actionsSource.indexOf("</DropdownMenuItem>", marker),
     );
 
     expect(menuItem).toContain("asChild");
@@ -426,22 +433,22 @@ describe("ClientsPage visual conventions", () => {
   });
 
   it("offers the service-record schedule change right under the viewer, behind the same branch-management gate", () => {
-    const viewMarker = source.indexOf('data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_view-service-record"');
-    const scheduleMarker = source.indexOf('data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_edit-service-record-schedule"');
+    const viewMarker = actionsSource.indexOf("data-component={`${menuName}_view-service-record`}");
+    const scheduleMarker = actionsSource.indexOf("data-component={`${menuName}_edit-service-record-schedule`}");
     expect(viewMarker).toBeGreaterThan(-1);
     expect(scheduleMarker).toBeGreaterThan(viewMarker);
     // No other item sits between the viewer and the schedule item (only the schedule item's own opening tag does).
-    const between = source.slice(viewMarker, scheduleMarker);
+    const between = actionsSource.slice(viewMarker, scheduleMarker);
     expect(between.match(/<DropdownMenuItem/g)).toHaveLength(1);
 
     // The gate directly in front of the item is the branch-management gate AND the booking-confirmed gate:
     // a 예약 전 client has no service-record case yet, so the schedule change can never load for it.
-    const gateStart = source.lastIndexOf("{canManageBranchFeatures && canEditServiceRecordSchedule(activeSelectedClient) && (", scheduleMarker);
-    const scheduleItem = source.slice(source.lastIndexOf("<DropdownMenuItem", scheduleMarker), source.indexOf("</DropdownMenuItem>", scheduleMarker));
+    const gateStart = actionsSource.lastIndexOf("{canManageBranchFeatures && canEditServiceRecordSchedule(client) && (", scheduleMarker);
+    const scheduleItem = actionsSource.slice(actionsSource.lastIndexOf("<DropdownMenuItem", scheduleMarker), actionsSource.indexOf("</DropdownMenuItem>", scheduleMarker));
     expect(gateStart).toBeGreaterThan(viewMarker);
-    expect(source.slice(gateStart, scheduleMarker)).not.toContain("</DropdownMenuItem>");
+    expect(actionsSource.slice(gateStart, scheduleMarker)).not.toContain("</DropdownMenuItem>");
     expect(scheduleItem).toContain("제공기록지 일정 변경");
-    expect(scheduleItem).toContain("setServiceRecordScheduleClient(activeSelectedClient)");
+    expect(scheduleItem).toContain("setServiceRecordScheduleClient(client)");
   });
 });
 

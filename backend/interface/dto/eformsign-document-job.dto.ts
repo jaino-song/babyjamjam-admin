@@ -1,3 +1,4 @@
+import { CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE } from "domain/value-objects/eformsign-job-error-code";
 import type { InitialNoProviderDocumentProjection } from "domain/constants/service-record-initial-no-provider-document";
 import type { InitialDocumentRegenerationProjection } from "domain/repositories/eformsign-document-job.repository.interface";
 import { Transform, Type } from "class-transformer";
@@ -215,6 +216,7 @@ export interface EformsignDocumentJobResponseDto extends EformsignDocumentJobDis
     cancellable: boolean;
     /** Display hint only; retry proves non-delivery under locks. */
     retryable: boolean;
+    nonDeliveryConfirmation?: EformsignDocumentJobEntity["nonDeliveryConfirmation"];
     /** What staff may do with a stuck contract job; `null` for every other job. */
     recoveryKind: RecoveryClassification | null;
     /** Safe routing hint only; never exposes generation or recovery authority. */
@@ -268,7 +270,8 @@ export interface EformsignDocumentJobListResponseDto {
 export const toEformsignDocumentJobResponse = (
     job: EformsignDocumentJobEntity,
 ): EformsignDocumentJobResponseDto => {
-    const recoveryKind = classifyRecovery(job);
+    const recoveryKind = job.status === "failed" && job.lastErrorCode === CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE
+        ? null : classifyRecovery(job);
     let progressStep = job.progressStep;
     if (progressStep?.startsWith("manual_in_progress:")) {
         const claim = parseManualClaim(progressStep);

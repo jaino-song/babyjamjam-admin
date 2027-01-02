@@ -7,6 +7,7 @@ import { CursorCodec } from "infrastructure/realtime/entity-change-cursor-codec"
 import type {
     DeliveredBatch,
     EntityChangeTransport,
+    ReplayBatch,
     ReplayResult,
     TransportSignal,
 } from "infrastructure/realtime/entity-change-transport";
@@ -634,6 +635,42 @@ describe("RealtimeController", () => {
             entities: ["client"],
         });
         const idsAndTypes = (received: Received) => received.map((e) => [codec.decode(e.id as string), e.type]);
+
+        it.each([
+            ["old visible document and recent other branch", "branch-b", ["client"], undefined, true],
+            ["recent visible document", "branch-a", ["document"], undefined, false],
+            ["old broadcast", null, ["document"], true, false],
+            ["old mixed kinds", "branch-a", ["document", "message"], true, false],
+            ["missing proof", "branch-a", ["document"], undefined, false],
+            ["two old visible documents", "branch-a", ["document"], true, true],
+        ] as const)("marks only a fully settled visible replay: %s", async (_name, branch, kinds, settled, expected) => {
+            const since = "100-0@0123456789abcdef";
+            const first = "100-1@0123456789abcdef";
+            const second = "100-2@0123456789abcdef";
+            const heldCursor = "100-3@0123456789abcdef";
+            const liveCursor = "100-4@0123456789abcdef";
+            const old: ReplayBatch = { ...batch(first), entities: ["document"], replaySettled: true };
+            const other = { ...batch(second, branch), entities: [...kinds], ...(settled ? { replaySettled: settled } : {}) };
+            const transport = new ScriptedTransport();
+            transport.result = { honoured: true, batches: [old, other] };
+            const controller = new RealtimeController({ events$: new Subject() } as unknown as EntityChangeEventBus, transport);
+            const received: Received = [];
+            const subscription = controller.events({ branchId: "branch-a" }, codec.encode(since)).subscribe((e) => received.push(e));
+            transport.subject.next({ ...old, cursor: heldCursor });
+            await settle();
+            transport.subject.next({ ...old, cursor: liveCursor });
+            subscription.unsubscribe();
+
+            expect(received.map((e) => [codec.decode(e.id as string), e.type, e.data])).toEqual([
+                [since, "ready", { resumed: true }],
+                [branch === "branch-b" ? first : second, "entity-changed", {
+                    entities: branch !== "branch-b" && kinds.some((kind) => kind === "message") ? ["document", "message"] : ["document"],
+                    ...(expected ? { replaySettled: true } : {}),
+                }],
+                [heldCursor, "entity-changed", { entities: ["document"] }],
+                [liveCursor, "entity-changed", { entities: ["document"] }],
+            ]);
+        });
 
         it("excludes the resume cursor's batch from the merged replay", async () => {
             const since = "100-8@0123456789abcdef";

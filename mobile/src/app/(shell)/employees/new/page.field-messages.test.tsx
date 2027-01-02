@@ -44,14 +44,14 @@ describe("mobile employee wizard field messages", () => {
 
     expect(slotOf(field("employee-name"))).toBeEmptyDOMElement();
     expect(slotOf(field("employee-phone"))).toBeEmptyDOMElement();
-    expect(screen.getByRole("button", { name: "다음 →" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "다음" })).toBeEnabled();
   });
 
   it("renders the not-proceeding action first with the existing button classes", () => {
     render(<NewEmployeePage />);
 
     const previous = screen.getByRole("button", { name: "이전" });
-    const next = screen.getByRole("button", { name: "다음 →" });
+    const next = screen.getByRole("button", { name: "다음" });
     expect(previous).toHaveClass("actionButton", "secondary");
     expect(next).toHaveClass("actionButton", "primary");
     expect(previous.parentElement?.children[0]).toBe(previous);
@@ -81,7 +81,7 @@ describe("mobile employee wizard field messages", () => {
   it("on next shows every problem, focuses the first one and stays on the step", () => {
     render(<NewEmployeePage />);
 
-    fireEvent.click(screen.getByRole("button", { name: "다음 →" }));
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
 
     expect(slotOf(field("employee-name"))).toHaveTextContent("이름을 입력해 주세요");
     expect(slotOf(field("employee-phone"))).toHaveTextContent("연락처를 입력해 주세요");
@@ -96,7 +96,7 @@ describe("mobile employee wizard field messages", () => {
     const slot = document.getElementById("employee-work-area-message") as HTMLElement;
     expect(slot).toHaveTextContent("0개 선택됨 · 복수 선택 가능");
 
-    fireEvent.click(screen.getByRole("button", { name: "✓ 등록" }));
+    fireEvent.click(screen.getByRole("button", { name: "등록" }));
     expect(slot).toHaveTextContent("근무 지역을 선택해 주세요");
     expect(mockCreateEmployee).not.toHaveBeenCalled();
   });

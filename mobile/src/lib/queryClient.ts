@@ -1,4 +1,10 @@
-import { QueryClient, isServer } from "@tanstack/react-query";
+import {
+    QueryClient,
+    isServer,
+    type InvalidateOptions,
+    type InvalidateQueryFilters,
+    type QueryKey,
+} from "@tanstack/react-query";
 
 // 조회 실패는 최대 3번 자동 재시도한다(총 4회 시도). 그래도 실패하면 화면이
 // "불러오지 못했습니다" + [다시 시도] 상태로 넘어간다.
@@ -30,11 +36,28 @@ export function getQueryRetryDelay(failureCount: number): number {
     return Math.min(1000 * 2 ** failureCount, 4000);
 }
 
+export class InvalidationTrackingQueryClient extends QueryClient {
+    #invalidationCount = 0;
+
+    get invalidationCount(): number {
+        return this.#invalidationCount;
+    }
+
+    override invalidateQueries<TTaggedQueryKey extends QueryKey = QueryKey>(
+        filters?: InvalidateQueryFilters<TTaggedQueryKey>,
+        options?: InvalidateOptions,
+    ): Promise<void> {
+        // TanStack emits no second invalidate action for an already invalidated query.
+        this.#invalidationCount += 1;
+        return super.invalidateQueries(filters, options);
+    }
+}
+
 // SSR-safe QueryClient factory
 // - Server: Creates new instance per request (prevents state leakage)
 // - Client: Uses singleton for consistent cache
 function makeQueryClient() {
-    return new QueryClient({
+    return new InvalidationTrackingQueryClient({
         defaultOptions: {
             queries: {
                 staleTime: 1000 * 60 * 30, // 30분 (성능 최적화)

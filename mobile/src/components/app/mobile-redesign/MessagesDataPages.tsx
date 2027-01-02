@@ -1,7 +1,7 @@
 "use client";
 import { canRetryFailedHistory, getResendableJobId, retryMessageHistory } from "@/features/message-triggers/retry-history";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { normalizeApiError } from "@babyjamjam/shared";
 import {
   AlertCircle,
@@ -79,6 +79,7 @@ import {
 } from "@/components/ui/select";
 import { matchesSearchQuery } from "@/lib/search/korean-search";
 import { MessageHistoryRowSkeleton } from "@/components/app/mobile-redesign/MessageHistoryRowSkeleton";
+import { useUpcomingRowsHint } from "@/components/app/mobile-redesign/use-upcoming-rows-hint";
 import "@/components/app/mobile-redesign/redesign.css";
 
 interface StatusMeta {
@@ -569,6 +570,7 @@ function HistoryRow({
 }
 
 export function MessagesHistoryPage() {
+  const { skeletonRows: upcomingSkeletonRows, remember: rememberUpcomingRows } = useUpcomingRowsHint();
   const [selectedRecord, setSelectedRecord] = useState<MessageLogRecord | null>(null);
   const [statusFilter, setStatusFilter] = useState<MessageRecordStatusFilter>("all");
   const [jobPendingCancel, setJobPendingCancel] = useState<UpcomingMessageTriggerJob | null>(null);
@@ -614,6 +616,12 @@ export function MessagesHistoryPage() {
       ),
     [rawUpcomingData],
   );
+
+  useEffect(() => {
+    if (rawUpcomingData !== undefined && !isUpcomingError) {
+      rememberUpcomingRows(upcomingJobs.length);
+    }
+  }, [rawUpcomingData, isUpcomingError, upcomingJobs.length, rememberUpcomingRows]);
 
   const historyRecords = useMemo(
     () => (rawHistoryData ?? [])
@@ -997,7 +1005,7 @@ export function MessagesHistoryPage() {
                           />
                         ) : null}
                         {isUpcomingError && upcomingJobs.length === 0 ? null : isUpcomingZoneLoading && !isUpcomingError ? (
-                          Array.from({ length: 3 }, (_, index) => (
+                          Array.from({ length: upcomingSkeletonRows }, (_, index) => (
                             <MessageHistoryRowSkeleton
                               key={index}
                               dataComponent={`${HISTORY_LIST_BASE}_content_list-card_body_zone-upcoming_row-skeleton`}

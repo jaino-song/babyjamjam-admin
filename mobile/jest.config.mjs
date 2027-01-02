@@ -30,7 +30,7 @@ const customJestConfig = {
   testPathIgnorePatterns: ["<rootDir>/.next/", "<rootDir>/node_modules/", "<rootDir>/tests/"],
 };
 
-export default async () => {
+const buildJestConfig = async () => {
   const config = await createJestConfig(customJestConfig)();
   // react-markdown@10 (and its remark/unified/hast/mdast toolchain) ships
   // ESM-only. next/jest's default transformIgnorePatterns blocks all of
@@ -41,3 +41,5 @@ export default async () => {
   ];
   return config;
 };
+
+export default buildJestConfig;

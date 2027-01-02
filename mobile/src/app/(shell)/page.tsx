@@ -4,6 +4,7 @@ import { getLocale } from "@/app/actions/locale";
 import { getOptionalCurrentUser } from "@/lib/auth/cookies";
 import { Button } from "@/components/ui/button";
 import { PwaDashboardRedirect } from "@/components/app/root/pwa-dashboard-redirect";
+import { HomeIntroSubtitle, HomeIntroTitle } from "@/components/app/root/home-intro";
 
 export default async function Home() {
     // "Already signed in?" check: an unavailable backend counts as signed out.
@@ -21,12 +22,8 @@ export default async function Home() {
             data-component="mobile_home_page"
             className="flex flex-col items-center justify-center h-screen"
         >
-            <h1 className="mb-2 text-3xl font-bold text-foreground">
-                {t(locale, "common.title")}
-            </h1>
-            <p className="mb-4 text-lg text-muted-foreground">
-                {t(locale, "common.subtitle")}
-            </p>
+            <HomeIntroTitle>{t(locale, "common.title")}</HomeIntroTitle>
+            <HomeIntroSubtitle>{t(locale, "common.subtitle")}</HomeIntroSubtitle>
             <Button asChild size="lg" className="min-w-[160px]">
                 <Link href="/login">{t(locale, "common.start")}</Link>
             </Button>

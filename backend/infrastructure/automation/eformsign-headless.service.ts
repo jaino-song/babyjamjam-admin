@@ -7,6 +7,7 @@ import {
     assertStoredEformsignRecipients,
     isEformsignRecipientAllowlistEnforced,
 } from "infrastructure/config/eformsign-recipient-policy";
+import { CONTRACT_GATE_IDLE_BEFORE_CLICK } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { randomUUID } from "node:crypto";
 import {
@@ -15,7 +16,7 @@ import {
     type BrowserContext,
     type Page,
 } from "playwright-core";
-import { runEformsignCreationGates } from "./eformsign-creation-gates";
+import { EformsignIdleCreationGateTimeout, runEformsignCreationGates } from "./eformsign-creation-gates";
 import { runEformsignFinalizeGates } from "./eformsign-finalize-gates";
 import { runEformsignTempSaveGates } from "./eformsign-temp-save-gates";
 import type { VendorFieldWrite } from "application/policies/contract-review-edit-fields.policy";
@@ -57,9 +58,10 @@ export type EformsignGateOutcome =
 
 export type HeadlessDispatchResult =
     | { ok: true; durationMs: number; documentId?: string; gateOutcome?: EformsignGateOutcome }
-    | { ok: false; reason: string; durationMs: number; documentId?: string };
+    | { ok: false; reason: string; durationMs: number; documentId?: string; noSendProof?: typeof CONTRACT_GATE_IDLE_BEFORE_CLICK };
 
 export interface DispatchCreationParams {
+    beforeGateClick?: () => Promise<void>;
     documentOption: Record<string, unknown>;
     documentId?: string;
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>;
@@ -205,12 +207,32 @@ export class EformsignHeadlessService implements OnModuleDestroy {
             const start = Date.now();
             try {
                 const context = await this.newContext();
-                const page = await context.newPage();
+                let closed = false;
                 try {
-                    return await this.driveCreation(page, params, start);
+                    const page = await context.newPage();
+                    let unsafeOutcome = false;
+                    try {
+                        if (params.beforeGateClick) {
+                            const observeUnsafeOutcome = () => { unsafeOutcome = true; };
+                            page.on("pageerror", observeUnsafeOutcome);
+                            page.on("crash", observeUnsafeOutcome);
+                            await page.exposeBinding("__eformsignObserveCallback", observeUnsafeOutcome);
+                        }
+                        return await this.driveCreation(page, params, start);
+                    } catch (error) {
+                        if (!params.beforeGateClick || !(error instanceof EformsignIdleCreationGateTimeout)
+                            || params.documentId || unsafeOutcome || !await this.inspectAndDetachIdleCreationFrame(page)) throw error;
+                        const browser = context.browser();
+                        await context.close();
+                        closed = true;
+                        if (unsafeOutcome || !browser?.isConnected()) throw error;
+                        return { ok: false, reason: safeHeadlessFailureReason(error, "headless creation dispatch"),
+                            durationMs: Date.now() - start, noSendProof: CONTRACT_GATE_IDLE_BEFORE_CLICK };
+                    } finally {
+                        if (!closed) await page.close().catch(() => undefined);
+                    }
                 } finally {
-                    await page.close().catch(() => undefined);
-                    await context.close().catch(() => undefined);
+                    if (!closed) await context.close().catch(() => undefined);
                 }
             } catch (error) {
                 const reason = safeHeadlessFailureReason(error, "headless creation dispatch");
@@ -328,6 +350,22 @@ export class EformsignHeadlessService implements OnModuleDestroy {
         }
     }
 
+    private async inspectAndDetachIdleCreationFrame(page: Page): Promise<boolean> {
+        return page.evaluate(() => {
+            const w = window as unknown as {
+                __eformsignCallbackObserved?: boolean;
+                __eformsignBootError?: boolean;
+                __eformsignSuccess?: unknown;
+                __eformsignError?: unknown;
+            };
+            const frame = document.querySelector("iframe#eformsign_iframe");
+            if (!frame || w.__eformsignCallbackObserved !== false || w.__eformsignBootError
+                || w.__eformsignSuccess !== undefined || w.__eformsignError !== undefined) return false;
+            frame.remove();
+            return true;
+        });
+    }
+
     private async driveCreation(
         page: Page,
         params: DispatchCreationParams,
@@ -347,6 +385,7 @@ export class EformsignHeadlessService implements OnModuleDestroy {
                 eformsignFrame,
                 this.logger,
                 params.onProgress,
+                params.beforeGateClick,
             );
         } catch (gateError) {
             // Multi-step templates can submit directly from the top-level 전송
@@ -519,6 +558,13 @@ export class EformsignHeadlessService implements OnModuleDestroy {
         bootErrorPresent: false
     };
     window.__eformsignDiagnostics = diagnostics;
+    window.__eformsignCallbackObserved = false;
+    function observeCallback() {
+        window.__eformsignCallbackObserved = true;
+        if (typeof window.__eformsignObserveCallback === "function") {
+            void window.__eformsignObserveCallback().catch(function () {});
+        }
+    }
     function fail() {
         diagnostics.bootErrorPresent = true;
         window.__eformsignBootError = true;
@@ -558,6 +604,7 @@ export class EformsignHeadlessService implements OnModuleDestroy {
         return "unknown";
     }
     function classifyAction(response) {
+        observeCallback();
         diagnostics.actionPresent = true;
         try {
             if (!response || typeof response !== "object") {
@@ -604,6 +651,7 @@ export class EformsignHeadlessService implements OnModuleDestroy {
         }
     }
     function recordSuccess(response) {
+        observeCallback();
         diagnostics.successCountBucket = diagnostics.successCountBucket === "0"
             ? "1"
             : "2+";
@@ -646,6 +694,7 @@ export class EformsignHeadlessService implements OnModuleDestroy {
                 // undefined callback clears the current error latch, while a
                 // concrete callback latches a fixed boolean. The diagnostic
                 // flag records that a concrete error was observed separately.
+                observeCallback();
                 if (resp === undefined) {
                     window.__eformsignError = undefined;
                     return;

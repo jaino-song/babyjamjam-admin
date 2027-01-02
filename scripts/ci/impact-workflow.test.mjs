@@ -1,7 +1,8 @@
 import './isolate-git-env.mjs';
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -352,9 +353,6 @@ const backendChecksBase = () => execFileSync('git', ['show', '114637ec385695ea5a
 const backendIntegrationSteps = new Set([
   authorityPgSteps[0].name,
   'Migration idempotency gate',
-  replayPgStep.name,
-  standbyContractStep,
-  authorityPgSteps[1].name,
   'Migrations drift guard',
 ]);
 const backendAuthorityClientStep = {
@@ -362,6 +360,84 @@ const backendAuthorityClientStep = {
   if: "matrix.lane == 'integration'",
   run: 'pnpm --filter ./backend exec prisma generate',
 };
+const parallelIntegrationStep = 'Run deployment contracts and PostgreSQL gates in parallel';
+const deploymentContractToolsStep = {
+  name: 'Install PDF and archive tools for deployment contracts',
+  if: "matrix.lane == 'integration'",
+  shell: 'bash',
+  run: [
+    'sudo apt-get update',
+    'sudo apt-get install -y --no-install-recommends ghostscript qpdf rclone',
+    '/usr/bin/qpdf --version',
+    '/usr/bin/rclone version',
+    'gs --version',
+    'gs -h | grep -w pdfimage24',
+    '',
+  ].join('\n'),
+};
+const unitRedisStep = {
+  name: 'Install Redis for unit tests',
+  shell: 'bash',
+  run: [
+    'sudo apt-get update',
+    'sudo apt-get install -y --no-install-recommends redis-server',
+    'redis-server --version',
+    '',
+  ].join('\n'),
+};
+
+function expectedParallelIntegrationStep(deployment, replay, authority) {
+  return {
+    name: parallelIntegrationStep,
+    if: "matrix.lane == 'integration'",
+    shell: 'bash',
+    run: String.raw`set -euo pipefail
+# Give each branch its own process group for runner cancellation.
+set -m
+cancel() {
+  trap '' INT TERM
+  local pid
+  while IFS= read -r pid; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done < <(jobs -p)
+  wait -f || true
+  exit "$1"
+}
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+
+# Contracts use stubbed services and scratch fixtures. Replay and
+# authority use separate disposable clusters and read the checkout.
+(
+  trap 'exit 143' TERM # Let the foreground test finish its cleanup.
+  trap 'printf "::error::Deployment automation contract failed: %s\n" "$BASH_COMMAND" >&2' ERR
+  echo 'Running backend deployment automation contracts'
+${deployment.run.trimEnd().split('\n').map(line => `  ${line}`).join('\n')}
+) &
+contracts_pid=$!
+
+(
+  trap 'exit 143' TERM # Let the foreground harness stop its cluster.
+  echo 'Running service-record patch replay on disposable PostgreSQL'
+  ${replay.run}
+  echo 'Running Eformsign authority and retention PostgreSQL gate'
+  ${authority.run}
+) &
+database_pid=$!
+
+# Handle failures at wait, so errexit stays active inside both branches.
+contracts_status=0
+database_status=0
+wait -f "$contracts_pid" || contracts_status=$?
+wait -f "$database_pid" || database_status=$?
+printf 'Integration exit codes: deployment contracts=%s, PostgreSQL gates=%s\n' "$contracts_status" "$database_status"
+if (( contracts_status != 0 )); then
+  exit "$contracts_status"
+fi
+exit "$database_status"
+`,
+  };
+}
 
 function backendChecksAtBase(job, before) {
   const {steps, ...controls} = job;
@@ -372,15 +448,20 @@ function backendChecksAtBase(job, before) {
     strategy: {'fail-fast': false, matrix: {lane: ['static', 'integration']}},
   }, 'backend checks: exact job settings and lane matrix');
 
+  const deployment = baseSteps.find(step => step.name === standbyContractStep);
+  const replay = baseSteps.find(step => step.name === replayPgStep.name);
+  const authority = baseSteps.find(step => step.name === authorityPgSteps[1].name);
   const install = baseSteps.findIndex(step => step.name === 'Install dependencies');
-  const expected = baseSteps.map((step, index) => {
+  const expected = baseSteps.flatMap((step, index) => {
     if (index <= install) return step;
+    if (step === deployment || step === authority) return [];
+    if (step === replay) {
+      return [backendAuthorityClientStep, deploymentContractToolsStep, expectedParallelIntegrationStep(deployment, replay, authority)];
+    }
     const lane = backendIntegrationSteps.has(step.name) ? 'integration' : 'static';
     const laneCondition = `matrix.lane == '${lane}'`;
     return {...step, if: step.if ? `${laneCondition} && (${step.if})` : laneCondition};
   });
-  const authority = baseSteps.findIndex(step => step.name === authorityPgSteps[1].name);
-  expected.splice(authority, 0, backendAuthorityClientStep);
   assert.deepEqual(stepsWithHistoricalNodePin(steps, 'backend checks'), expected,
     'backend checks: exact shared setup, step order, commands, env and predicates');
 
@@ -424,6 +505,7 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.equal(job['continue-on-error'], undefined);
     const setup = structuredClone(steps.slice(0, 4));
     setup[0] = {...setup[0], with: {'persist-credentials': false}, env: backendCheckoutEnv};
+    if (id === 'unit') setup.push(unitRedisStep);
     assert.deepEqual(stepsWithHistoricalNodePin(job.steps.slice(0, -1), `backend ${id}`), setup,
       'dedicated jobs use the same dependency setup');
   }
@@ -704,13 +786,19 @@ test('backend auth E2E projection rejects changes to the parallel step', () => {
 function mobileUnitOwnershipAtBase(text) {
   const job = jobText(text, 'mobile-unit');
   assert.ok(job, 'mobile-unit: expected job');
-  const currentFallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
   const historicalFallback = "        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}";
   const changes = [
+    ['Jest resolver imports', [
+      "          import { spawnSync } from 'node:child_process';",
+      "          import { appendFileSync } from 'node:fs';",
+    ], ["          import { appendFileSync } from 'node:fs';"]],
     ['Jest owner decision', [
-      "          const devPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev';",
+      '          const base = process.env.PR_BASE_REF;',
+      "          const shardedPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' &&",
+      "            (base === 'dev' || base === 'preview' || (base?.startsWith('fix/') &&",
+      "              spawnSync('git', ['check-ref-format', 'refs/heads/' + base], { stdio: 'ignore' }).status === 0));",
       "          const devPush = process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/dev';",
-      "          const owner = devPullRequest || devPush ? 'mobile-ci' : 'standalone';",
+      "          const owner = shardedPullRequest || devPush ? 'mobile-ci' : 'standalone';",
     ], [
       "          const owner = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev'",
       "            ? 'mobile-ci'",
@@ -719,15 +807,23 @@ function mobileUnitOwnershipAtBase(text) {
     ['Jest owner report', [
       '      - name: Report Mobile CI Jest ownership',
       "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
-      `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+      `        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
     ], [
       '      - name: Report Jest coverage by required Mobile CI',
       "        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}",
       `        run: echo 'The required Mobile CI runs mobile Jest for dev pull requests.' >> "$GITHUB_STEP_SUMMARY"`,
     ]],
-    ...['Setup pnpm', 'Set up pnpm cache', 'Install dependencies', 'Unit tests'].map(name => {
+    ...[
+      ['Setup pnpm',
+        '        # Run fallback even on resolver failure, which still fails this job.',
+        "        if: ${{ !cancelled() && (steps.jest-owner.outcome == 'failure' || (success() && steps.jest-owner.outputs.owner != 'mobile-ci')) }}",
+        '        id: fallback-pnpm'],
+      ['Set up pnpm cache', "        if: ${{ !cancelled() && steps.fallback-pnpm.outcome == 'success' }}", '        id: fallback-cache'],
+      ['Install dependencies', "        if: ${{ !cancelled() && steps.fallback-cache.outcome == 'success' }}", '        id: fallback-install'],
+      ['Unit tests', "        if: ${{ !cancelled() && steps.fallback-install.outcome == 'success' }}"],
+    ].map(([name, ...conditions]) => {
       const step = `      - name: ${name}`;
-      return [name, [step, currentFallback], [step, historicalFallback]];
+      return [name, [step, ...conditions], [step, historicalFallback]];
     }),
   ];
   const projected = changes.reduce((workflowJob, [label, current, historical]) => {
@@ -781,8 +877,11 @@ for (const [file, ids] of Object.entries({
   if (file === 'mobile-unit-ci.yml') {
     for (const [line, replacement, error] of [
       ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],
+      ["base === 'preview'", "base?.startsWith('preview')", /expected Jest owner decision change/],
+      ["base?.startsWith('fix/')", "base?.toLowerCase().startsWith('fix/')", /expected Jest owner decision change/],
+      ["spawnSync('git', ['check-ref-format', 'refs/heads/' + base], { stdio: 'ignore' }).status === 0", 'true', /expected Jest owner decision change/],
       ['Mobile CI owns both mobile Jest shards', 'Mobile CI passed both mobile Jest shards', /expected Jest owner report change/],
-      ["steps.jest-owner.outcome != 'success' || ", '', /expected Setup pnpm change/],
+      ["steps.jest-owner.outcome == 'failure' || ", '', /expected Setup pnpm change/],
       ['      - name: Workflow contract tests\n', '      - name: Workflow contract tests\n        if: false\n', /workflow snapshot/],
       ['run: pnpm --filter ./mobile test\n', 'run: pnpm --filter ./mobile test --shard=1/2\n', /workflow snapshot/],
     ]) {
@@ -858,15 +957,21 @@ test('backend application checks retain their historical contract across both la
     ['fail-fast', job => {job.strategy['fail-fast'] = true;}],
     ['job continue-on-error', job => {job['continue-on-error'] = true;}],
     ['conditional install', job => {step(job, 'Install dependencies').if = "matrix.lane == 'static'";}],
-    ['missing step', job => removeStep(job, replayPgStep.name)],
+    ['missing step', job => removeStep(job, parallelIntegrationStep)],
+    ['missing deployment tools', job => removeStep(job, deploymentContractToolsStep.name)],
+    ['deployment tools in the wrong lane', job => {step(job, deploymentContractToolsStep.name).if = "matrix.lane == 'static'";}],
+    ['deployment tools after their consumer', job => {
+      const [tools] = removeStep(job, deploymentContractToolsStep.name);
+      job.steps.splice(job.steps.indexOf(step(job, parallelIntegrationStep)) + 1, 0, tools);
+    }],
     ['duplicated step', job => job.steps.push(structuredClone(step(job, 'Lint')))],
     ['disabled check', job => {step(job, 'Lint').if = false;}],
-    ['check moved to the wrong lane', job => {step(job, standbyContractStep).if = "matrix.lane == 'static'";}],
-    ['step continue-on-error', job => {step(job, authorityPgSteps[1].name)['continue-on-error'] = true;}],
+    ['check moved to the wrong lane', job => {step(job, parallelIntegrationStep).if = "matrix.lane == 'static'";}],
+    ['step continue-on-error', job => {step(job, parallelIntegrationStep)['continue-on-error'] = true;}],
     ['missing generated Prisma Client', job => removeStep(job, backendAuthorityClientStep.name)],
     ['Prisma Client generated after the authority gate', job => {
       const [generate] = removeStep(job, backendAuthorityClientStep.name);
-      job.steps.splice(job.steps.indexOf(step(job, authorityPgSteps[1].name)) + 1, 0, generate);
+      job.steps.splice(job.steps.indexOf(step(job, parallelIntegrationStep)) + 1, 0, generate);
     }],
     ['ungrouped protected events', job => {cutover(job).if = cutover(job).if.replace(/[()]/g, '');}],
     ['protected event leakage', job => {cutover(job).if = cutover(job).if.replace("'schedule'", "'merge_group'");}],
@@ -881,6 +986,124 @@ test('backend application checks retain their historical contract across both la
       assert.throws(() => backendChecksAtBase(mutant, before), {code: 'ERR_ASSERTION'});
     });
   }
+  for (const [label, original, replacement] of [
+    ['missing deployment command', standbyContractAnchor, ':'],
+    ['masked deployment failure', contractGlobApproved, `${contractGlobApproved} || true`],
+    ['changed replay command', replayPgStep.run, 'backend/scripts/replay-service-record-patch.test.sh'],
+    ['changed authority command', authorityPgSteps[1].run, 'true'],
+    ['missing database wait', 'wait -f "$database_pid" || database_status=$?', ':'],
+    ['missing cancellation wait', 'wait -f || true', ':'],
+  ]) {
+    await t.test(label, () => {
+      const mutant = structuredClone(job);
+      const integration = step(mutant, parallelIntegrationStep);
+      assert.ok(integration.run.includes(original), 'mutation target exists');
+      integration.run = integration.run.replace(original, replacement);
+      assert.throws(() => backendChecksAtBase(mutant, before), {code: 'ERR_ASSERTION'});
+    });
+  }
+});
+
+test('parallel integration overlaps the branches, waits for both, and propagates failures', async t => {
+  const {checks} = parse(read('backend-ci.yml')).jobs;
+  const {run} = checks.steps.find(step => step.name === parallelIntegrationStep);
+  const deployment = backendChecksBeforeMatrix().steps.find(step => step.name === standbyContractStep);
+  const shellContracts = deployment.run.trimEnd().split('\n').slice(0, -1).map(line => line.replace(/^bash /, ''));
+  const contracts = [...shellContracts, 'deployment-node'];
+
+  for (const [label, failure] of [
+    ['success', ''],
+    ['first deployment command fails', contracts[0]],
+    ['intermediate deployment command fails', contracts[4]],
+    ['replay fails before authority', 'replay'],
+    ['authority fails after replay', 'authority'],
+    ['runner interrupts both process groups', 'SIGINT'],
+    ['runner terminates both process groups', 'SIGTERM'],
+  ]) {
+    await t.test(label, async t => {
+      const dir = mkdtempSync(resolve(tmpdir(), 'backend-integration-'));
+      t.after(() => rmSync(dir, {recursive: true, force: true}));
+      const writeExecutable = (path, body) => {
+        const file = resolve(dir, path);
+        mkdirSync(resolve(file, '..'), {recursive: true});
+        writeFileSync(file, `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`, {mode: 0o755});
+      };
+      for (const contract of shellContracts) {
+        writeExecutable(contract, 'exec ./record contracts "$0"');
+      }
+      writeExecutable('backend/scripts/replay-service-record-patch.test.sh', [
+        '[[ "$PG_BIN" == /usr/lib/postgresql/16/bin ]]',
+        'exec ./record database replay',
+      ].join('\n'));
+      writeExecutable('node', String.raw`
+        case "$1" in
+          --test) exec ./record contracts deployment-node ;;
+          backend/scripts/run-eformsign-contract-authority-pg.mjs) exec ./record database authority ;;
+          *) exit 99 ;;
+        esac`);
+      writeExecutable('record', String.raw`
+        lane=$1
+        command=$2
+        printf '%s\n' "$command" >> "$lane"
+        case "$command" in
+          backend/deploy/lightsail/ci-automation-contract.test.sh|replay)
+            if [[ -n "$CANCEL" ]]; then
+              trap 'sleep 0.1; echo cleaned >> "$lane"; exit 143' TERM
+              echo "ready: $lane"
+            fi
+            # The first commands rendezvous, so serial execution cannot pass.
+            for ((attempt=0; attempt<100; attempt++)); do
+              if [[ -z "$CANCEL" && -s contracts && -s database ]]; then
+                break
+              fi
+              sleep 0.05
+            done
+            (( attempt < 100 )) || exit 98
+            ;;
+        esac
+        [[ "$command" != "$FAIL_COMMAND" ]] || exit 29
+      `);
+      const cancel = failure.startsWith('SIG');
+      const child = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run], {
+        cwd: dir,
+        env: {PATH: `${dir}:${process.env.PATH}`, FAIL_COMMAND: failure, CANCEL: cancel ? '1' : ''},
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let cleanedAtExit = false;
+      if (cancel) {
+        child.once('exit', () => {
+          cleanedAtExit = ['contracts', 'database'].every(lane => {
+            const path = resolve(dir, lane);
+            return existsSync(path) && readFileSync(path, 'utf8').endsWith('cleaned\n');
+          });
+        });
+      }
+      let stdout = '', stderr = '', signalled = false;
+      child.stdout.setEncoding('utf8').on('data', chunk => {
+        stdout += chunk;
+        if (cancel && !signalled && stdout.includes('ready: contracts') && stdout.includes('ready: database')) {
+          signalled = child.kill(failure);
+        }
+      });
+      child.stderr.setEncoding('utf8').on('data', chunk => {stderr += chunk;});
+      const [exitCode, signal] = await once(child, 'close');
+      assert.equal(signal, null, stderr);
+      const trace = lane => readFileSync(resolve(dir, lane), 'utf8').trim().split('\n');
+      if (cancel) {
+        assert.ok(signalled, stdout);
+        assert.equal(exitCode, failure === 'SIGINT' ? 130 : 143, stderr);
+        assert.ok(cleanedAtExit, 'the runner shell waits for both branch cleanups before exiting');
+        assert.deepEqual(trace('contracts'), [contracts[0], 'cleaned']);
+        assert.deepEqual(trace('database'), ['replay', 'cleaned']);
+        return;
+      }
+      const failedContract = contracts.indexOf(failure);
+      assert.equal(exitCode, failure ? 29 : 0, `${stdout}\n${stderr}`);
+      assert.deepEqual(trace('contracts'), failedContract < 0 ? contracts : contracts.slice(0, failedContract + 1));
+      assert.deepEqual(trace('database'), failure === 'replay' ? ['replay'] : ['replay', 'authority']);
+      assert.match(stdout, new RegExp(`deployment contracts=${failedContract < 0 ? 0 : 29}, PostgreSQL gates=${['replay', 'authority'].includes(failure) ? 29 : 0}`));
+    });
+  }
 });
 
 const backendCheckoutEnv = {GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20'};
@@ -893,6 +1116,22 @@ function assertBackendShardRouting(jobs) {
   assert.equal(jobs['real-database'].if, `${backendSelected} && ${scopeSucceeded} && ${dbSelected}`,
     'database requires selected backend with successful scope and explicit database selection');
 }
+
+test('backend unit setup requires unconditional Redis immediately before Jest', () => {
+  const jobs = parse(read('backend-ci.yml')).jobs;
+  const history = parse(old('backend-ci.yml')).jobs.verify.steps;
+  backendStepsAtBase(jobs, history);
+  for (const mutate of [
+    steps => steps.splice(-2, 1),
+    steps => { steps.at(-2).if = "matrix.shard == 0"; },
+    steps => { steps.splice(-3, 0, ...steps.splice(-2, 1)); },
+    steps => { steps.at(-2).run = steps.at(-2).run.replace('redis-server --version\n', ''); },
+  ]) {
+    const mutant = structuredClone(jobs);
+    mutate(mutant.unit.steps);
+    assert.throws(() => backendStepsAtBase(mutant, history), /same dependency setup/);
+  }
+});
 
 test('backend shard checkout stays shallow and retries slow HTTP only within the checkout step', () => {
   const jobs = parse(read('backend-ci.yml')).jobs;

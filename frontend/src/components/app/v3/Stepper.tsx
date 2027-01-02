@@ -8,6 +8,11 @@ export interface StepperStep {
   /** Display label below the circle. */
   label: string;
   /**
+   * Optional second line under the label (e.g. the date the step happened). Pass an empty
+   * string to keep the line's height while the value is unknown.
+   */
+  caption?: string;
+  /**
    * Whether this step is complete.
    * Ignored when `activeStep` is provided on the parent.
    */
@@ -211,6 +216,14 @@ export function Stepper({
             >
               {step.label}
             </span>
+            {step.caption !== undefined && (
+              <span
+                data-component={exposeDataComponents ? "desktop_v3_stepper_caption" : undefined}
+                className={cn("whitespace-nowrap text-center text-v3-text-muted", tokens.label)}
+              >
+                {step.caption || "\u00a0"}
+              </span>
+            )}
           </div>
 
           {visibleIndex < items.length - 1 && (

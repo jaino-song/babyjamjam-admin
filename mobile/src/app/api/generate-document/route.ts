@@ -1,6 +1,6 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { requestExpiredProblemResponse } from "@/lib/api/problem-responses";
 /** Browser provider primitives are retired in favour of dispatch-headless. */
-export async function POST(_request: NextRequest) {
+export const POST: (request: NextRequest) => Promise<NextResponse> = async () => {
     return requestExpiredProblemResponse("Use the server-mediated eformsign dispatch operation");
-}
+};

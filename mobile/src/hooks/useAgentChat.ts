@@ -175,6 +175,7 @@ export function useAgentCapabilities(): AgentDiscoveryState {
 export function useAgentChat() {
     const queryClient = useQueryClient();
     const [messages, setMessages] = useState<MobileAgentMessage[]>([]);
+    const [sessionRestoring, setSessionRestoring] = useState(false);
     const [status, setStatus] = useState<"ready" | "streaming" | "error">("ready");
     const [sessions, setSessions] = useState<MobileAgentSessionSummary[]>([]);
     const [errorState, setErrorState] = useState<MobileAgentError | null>(null);
@@ -673,9 +674,12 @@ export function useAgentChat() {
         if (typeof window === "undefined") return;
         const storedSessionId = window.sessionStorage.getItem(AGENT_SESSION_KEY);
         if (!storedSessionId) return;
+        setSessionRestoring(true);
         void selectSession(storedSessionId).catch(() => {
             sessionId.current = undefined;
             window.sessionStorage.removeItem(AGENT_SESSION_KEY);
+        }).finally(() => {
+            setSessionRestoring(false);
         });
     }, [selectSession]);
 
@@ -824,6 +828,7 @@ export function useAgentChat() {
     return {
         messages,
         currentSessionId: sessionId.current,
+        sessionRestoring,
         status,
         errorState,
         sendMessage,

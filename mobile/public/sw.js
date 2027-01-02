@@ -4,15 +4,18 @@
  * Handles:
  * - Push events (receiving notifications)
  * - Notification click events (opening URLs)
+ * - Offline page fallback for failed top-level navigations
  * - Service worker lifecycle
  */
 
 // Cache version - increment to force update
-const CACHE_VERSION = 'v7';
+const CACHE_VERSION = 'v8';
 const CACHE_NAME = `babyjamjam-admin-mobile-${CACHE_VERSION}`;
+const OFFLINE_URL = '/offline.html';
 
 // Assets to precache during install
 const PRECACHE_ASSETS = [
+    OFFLINE_URL,
     '/manifest.json',
     '/assets/icon-192.png',
     '/assets/icon-512.png',
@@ -91,6 +94,19 @@ self.addEventListener('fetch', (event) => {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
     if (url.origin !== self.location.origin) return;
     if (url.pathname.startsWith('/api/')) return;
+    if (url.pathname === '/eformsign-recovery-bridge.html' || url.pathname === '/eformsign-recovery-bridge.js') return;
+    // A failed top-level page load would show the browser's own error page. Answer it with the
+    // precached offline page instead; that page reloads this URL once the server is reachable.
+    if (request.mode === 'navigate' && request.destination === 'document') {
+        // fetch() rejects an only-if-cached request unless its mode is same-origin.
+        if (request.cache === 'only-if-cached') return;
+        event.respondWith(
+            fetch(request).catch(() =>
+                caches.match(OFFLINE_URL).then((offlinePage) => offlinePage || Response.error())
+            )
+        );
+        return;
+    }
     // Dev DX: don't cache in localhost dev, it can cause stale chunks/HMR issues.
     if (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') return;
     // Avoid caching Next dev/hmr endpoints even outside localhost.
@@ -218,7 +234,7 @@ self.addEventListener('notificationclick', (event) => {
  *
  * Track when user dismisses notification (for analytics).
  */
-self.addEventListener('notificationclose', (event) => {
+self.addEventListener('notificationclose', () => {
     console.log('[SW] Notification dismissed');
     // Could send analytics event here
 });

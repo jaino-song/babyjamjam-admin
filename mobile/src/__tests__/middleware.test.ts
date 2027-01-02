@@ -46,11 +46,20 @@ describe("middleware API route protection", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("redirects legacy feedback links to service records", async () => {
+    const response = await middleware(createRequest("/feedback/abc"));
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe("http://localhost/service-record/abc");
+    expect(response.headers.get("cache-control")).toBeNull();
+  });
+
   it("still redirects an unauthenticated visitor away from protected pages", async () => {
     const response = await middleware(createRequest("/clients"));
 
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe("http://localhost/login");
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
   it("creates a local development session before rendering the login page", async () => {
@@ -207,6 +216,7 @@ describe("middleware API route protection", () => {
 
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe("http://localhost/");
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
   it("allows an authenticated login POST to complete its server action response", async () => {
@@ -242,6 +252,41 @@ describe("middleware API route protection", () => {
 
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe("http://localhost/");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it.each([
+    ["/clients", "http://localhost/clients"],
+    ["/login", "http://localhost/"],
+  ])("redirects %s with rotated cookies after a successful refresh", async (path, location) => {
+    const accessToken = "refreshed-access";
+    const refreshToken = "refreshed-refresh";
+    const now = Math.floor(Date.now() / 1000);
+    mockJwtDecode.mockImplementation((token: string) => ({
+      sub: "user-1",
+      sid: "session-1",
+      role: "manager",
+      type: "access",
+      exp: token === accessToken ? now + 60 : now - 60,
+    }));
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ accessToken, refreshToken }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const response = await middleware(createRequest(
+      path,
+      "auth_token=expired; refresh_token=current; selected_branch_id=branch-1",
+    ));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(location);
+    expect(response.cookies.get("auth_token")?.value).toBe(accessToken);
+    expect(response.cookies.get("refresh_token")?.value).toBe(refreshToken);
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
   it("allows the login page without a valid access token", async () => {
@@ -267,6 +312,13 @@ describe("middleware API route protection", () => {
 
   it("allows the public receipt page without a session", async () => {
     const response = await middleware(createRequest("/receipt/efr_x"));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  it("allows the offline fallback to be precached without a session", async () => {
+    const response = await middleware(createRequest("/offline.html"));
 
     expect(response.status).toBe(200);
     expect(response.headers.get("x-middleware-next")).toBe("1");
@@ -310,6 +362,22 @@ describe("middleware API route protection", () => {
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ code: "BRANCH_SELECTION_REQUIRED", error: "Branch selection required" });
+  });
+
+  it("redirects a protected page to branch selection when the session has no selected branch", async () => {
+    mockJwtDecode.mockReturnValue({
+      sub: "user-1",
+      sid: "session-1",
+      role: "manager",
+      type: "access",
+      exp: Math.floor(Date.now() / 1000) + 60,
+    });
+
+    const response = await middleware(createRequest("/clients", "auth_token=session-token"));
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe("http://localhost/select-branch");
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
   it("allows protected API routes with auth and selected branch", async () => {
@@ -376,11 +444,37 @@ describe("middleware API route protection", () => {
       "auth_token=expired; refresh_token=current; selected_branch_id=branch-1",
     ));
 
-    expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("http://localhost/clients");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("location")).toBeNull();
     expect(response.headers.get("retry-after")).toBe("1");
     expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const body = await response.text();
+    expect(body).toContain('http-equiv="refresh"');
+    expect(body).toContain("로그인 상태를 확인하고 있어요");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     fetchMock.mockRestore();
+  });
+
+  it("returns the waiting page for a protected page POST during concurrent refresh", async () => {
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ code: "AUTH_REFRESH_REPLAY_CONCURRENT" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const response = await middleware(createRequest(
+      "/clients",
+      "refresh_token=current; selected_branch_id=branch-1",
+      "POST",
+    ));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("set-cookie")).toBeNull();
+    await expect(response.text()).resolves.toContain('http-equiv="refresh" content="1"');
   });
 
   describe("backend unavailable during session refresh", () => {
@@ -436,12 +530,29 @@ describe("middleware API route protection", () => {
 
         expect(response.status).toBe(307);
         expect(response.headers.get("location")).toBe("http://localhost/login");
+        expect(response.headers.get("cache-control")).toBe("no-store");
         const setCookie = response.headers.get("set-cookie") ?? "";
         expect(setCookie).toContain("auth_token=;");
         expect(setCookie).toContain("refresh_token=;");
         fetchMock.mockRestore();
       },
     );
+
+    it("signs the user out when the refresh endpoint rejects a reused token", async () => {
+      expiredAccessToken();
+      jest.spyOn(global, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ code: "AUTH_REFRESH_REUSED" }), { status: 401 }),
+      );
+
+      const response = await middleware(createRequest("/clients", "auth_token=expired; refresh_token=current; selected_branch_id=branch-1"));
+
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe("http://localhost/login");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const setCookie = response.headers.get("set-cookie") ?? "";
+      expect(setCookie).toContain("auth_token=;");
+      expect(setCookie).toContain("refresh_token=;");
+    });
 
     it("keeps the session cookies when the login page cannot refresh because the backend is unavailable", async () => {
       expiredAccessToken();

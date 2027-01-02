@@ -3,15 +3,19 @@ import path from "node:path";
 
 const css = fs.readFileSync(path.join(__dirname, "page.module.css"), "utf8");
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
-const rule = (selector: string) => {
-  const start = css.indexOf(`${selector} {`);
+const controls = fs.readFileSync(
+  path.join(__dirname, "../../../../components/app/employees/employee-wizard-controls.tsx"),
+  "utf8",
+);
+const rule = (selector: string, stylesheet = css) => {
+  const start = stylesheet.indexOf(`${selector} {`);
   expect(start).toBeGreaterThanOrEqual(0);
-  return css.slice(start, css.indexOf("}", start));
+  return stylesheet.slice(start, stylesheet.indexOf("}", start));
 };
 
 describe("mobile employees form unified styles", () => {
   it("keeps the navbar class with a 32px face and 44px hit area", () => {
-    expect(source).toContain("styles.navbarIconButton");
+    expect(controls).toContain("styles.navbarIconButton");
     expect(rule(".navbarIconButton")).toContain("width: 32px;");
     expect(rule(".navbarIconButton")).toContain("height: 32px;");
     expect(rule(".navbarIconButton")).toContain("position: relative;");
@@ -28,10 +32,12 @@ describe("mobile employees form unified styles", () => {
   });
 
   it("keeps the action classes with 40px pills and a 1:2 ratio", () => {
-    expect(source).toContain("styles.actionButton");
-    const secondaryAt = source.indexOf("styles.secondary)");
+    expect(controls).toContain("styles.actionButton");
+    expect(controls).toContain("styles.secondary");
+    expect(controls).toContain("styles.primary");
+    const secondaryAt = source.indexOf('tone="secondary"');
     expect(secondaryAt).toBeGreaterThanOrEqual(0);
-    expect(source.indexOf("styles.primary)")).toBeGreaterThan(secondaryAt);
+    expect(source.indexOf('tone="primary"')).toBeGreaterThan(secondaryAt);
     for (const declaration of ["border-radius: 9999px;", "height: 40px;", "min-height: 0;", "box-sizing: border-box;", "flex: 1 1 0;", "min-width: 0;"]) {
       expect(rule(".actionButton")).toContain(declaration);
     }
@@ -45,9 +51,36 @@ describe("mobile employees form unified styles", () => {
   });
 });
 
-it("preserves the employee secondary action colors", () => {
-  expect(rule(".secondary")).toContain("background: hsl(var(--v3-border));");
-  expect(rule(".secondary")).toContain("color: hsl(var(--v3-text));");
+it("matches the client wizard secondary action", () => {
+  const secondary = rule(".secondary");
+  expect(secondary).toContain("background: #fff;");
+  expect(secondary).toContain("color: #004bad;");
+  expect(secondary).toContain("border: 2px solid #004bad;");
+  expect(secondary).toContain("box-shadow: none;");
+});
+
+it("uses the blue progress gradient", () => {
+  expect(rule(".progressFill")).toContain(
+    "background: linear-gradient(90deg, hsl(var(--v3-primary)), hsl(214 100% 50%));",
+  );
+});
+
+it("does not use the purple hue in the wizard stylesheet", () => {
+  expect(css).not.toContain("hsl(267");
+});
+
+it("keeps the progress and secondary action declarations in sync with the client wizard", () => {
+  const clientCss = fs.readFileSync(path.join(__dirname, "../../clients/new/page.module.css"), "utf8");
+
+  const progressBackground = /^\s*background: [^;]+;/gm;
+  expect(rule(".progressFill").match(progressBackground)).toEqual(
+    rule(".progressFill", clientCss).match(progressBackground),
+  );
+
+  const secondaryDeclarations = /^\s*(?:background|color|border|box-shadow): [^;]+;/gm;
+  expect(rule(".secondary").match(secondaryDeclarations)).toEqual(
+    rule(".secondaryButton", clientCss).match(secondaryDeclarations),
+  );
 });
 
 it("keeps the label class with 12px type and no uppercase transformation", () => {

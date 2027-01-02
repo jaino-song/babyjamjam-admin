@@ -18,25 +18,14 @@ import {
   DetailPanel,
   RecentActivitiesPanel,
 } from "@/components/app/v3";
-import { ClientDetailPanel } from "@/components/app/clients/ClientDetailPanel";
+import { DashboardClientDetail } from "@/components/app/dashboard/DashboardClientDetail";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import type { ClientDetailUnresolvedState } from "@/components/app/clients/ClientDetailUnresolvedContent";
 import {
   Users,
   Calendar,
   Send,
-  MoreVertical,
-  ExternalLink,
 } from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import Link from "next/link";
-
-import { Button } from "@/components/ui/button";
 import { Block } from "@/components/app/v3/Block";
 
 const DASHBOARD_STAT_KEYS = [
@@ -343,6 +332,10 @@ export default function DashboardPage() {
       : current);
   }, []);
 
+  const handleClientDeleted = (clientId: number) => {
+    if (selectedClientData?.id === clientId) handleClearSelectedClient();
+  };
+
   if (!user) {
     redirect("/logout");
   }
@@ -407,7 +400,7 @@ export default function DashboardPage() {
 
           {selectedClientData || (linkedClientState && dashboardClientId !== null) ? (
             // One mounted frame from the first pending paint to the resolved client.
-            <ClientDetailPanel
+            <DashboardClientDetail
               client={selectedClientData}
               unresolved={selectedClientData || !linkedClientState || dashboardClientId === null ? undefined : {
                 state: linkedClientState,
@@ -415,42 +408,8 @@ export default function DashboardPage() {
                 onRetry: () => void lookup.refetch(),
                 isRetrying: Boolean(lookup.isFetching),
               }}
-              stableGeometry
-              dataComponentPrefix="desktop_dashboard_client-detail_panel"
-              messageHistoryDataComponentPrefix="desktop_dashboard_client-detail_panel_message-history"
-              idPrefix="dashboard-client-detail"
-              tabsAriaLabel="고객 상세 정보"
               onBookingConfirmed={handleBookingConfirmed}
-              trailing={
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      disabled={!selectedClientData}
-                      // Unresolved: keep the slot (same size, same DOM) but expose no trigger.
-                      aria-hidden={selectedClientData ? undefined : true}
-                      tabIndex={selectedClientData ? undefined : -1}
-                      data-component="desktop_dashboard_client-detail_panel_menu"
-                      className={selectedClientData ? "transition-none [&_svg]:size-5" : "invisible transition-none [&_svg]:size-5"}
-                      aria-label="고객 상세 메뉴"
-                    >
-                      <MoreVertical className="w-5 h-5 text-v3-text-muted" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  {selectedClientData ? (
-                    <DropdownMenuContent align="end" className="min-w-[140px]">
-                      <DropdownMenuItem asChild className="gap-2">
-                        <Link href={`/clients?id=${selectedClientData.id}`}>
-                          <ExternalLink className="w-4 h-4" />
-                          고객 상세 보기
-                        </Link>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  ) : null}
-                </DropdownMenu>
-              }
+              onDeleted={handleClientDeleted}
             />
           ) : (
             <DetailPanel data-component="desktop_dashboard_split-layout_detail-panel"

@@ -94,7 +94,8 @@ describe("GET /api/realtime/events", () => {
   describe("resume cursor", () => {
     const upstreamUrlFor = async (search: string, headers?: Record<string, string>) => {
       mockFetch.mockResolvedValue(new Response(sseBody(), { status: 200 }));
-      await GET(createRequest({ search, headers }));
+      const response = await GET(createRequest({ search, headers }));
+      await response.text();
       return mockFetch.mock.calls[0] as [string, RequestInit];
     };
 

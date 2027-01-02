@@ -8,6 +8,7 @@ import {
   Phone,
   ShieldAlert,
 } from "lucide-react";
+import { formatDateTimeKo } from "@babyjamjam/shared/utils/date";
 import { ContentPaper } from "@/components/app/root/content-paper";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -48,10 +49,7 @@ const STATUS_META = {
 } as const;
 
 function formatDate(value: string | null) {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleString("ko-KR");
+  return formatDateTimeKo(value, "") || null;
 }
 
 export function MessageSenderApprovalSettings({

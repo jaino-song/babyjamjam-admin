@@ -2,8 +2,10 @@ const { statSync } = require('node:fs');
 const { isAbsolute, relative, resolve, sep } = require('node:path');
 
 const backendRoot = resolve(__dirname, '../../backend');
+const standaloneReceipt = 'test/prisma/standalone-receipt-issue.real-db.spec.ts';
+// Preserve the grouping from the successful hosted baseline. These weights
+// define fixture placement, so re-estimating them can mix incompatible suites.
 const databaseSeconds = new Map([
-  // Rounded up from a 33.8s Jest run on disposable PostgreSQL 18.
   ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 35],
   ['test/integrity/sms/receipt-recovery.real-db.spec.ts', 110],
   ['test/integrity/sms/service-record-link-recovery.real-db.spec.ts', 34],
@@ -37,13 +39,24 @@ function selectShard(paths, {mode, shard, root = backendRoot}) {
   tests.sort((a, b) => b.weight - a.weight || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
   // Heaviest first. Equal loads choose the lowest shard index.
-  const shards = Array.from({length: model.count}, () => ({paths: [], load: 0}));
+  const shards = Array.from({length: model.count}, () => ({tests: [], load: 0}));
   for (const test of tests) {
     const lightest = shards.reduce((best, candidate) => candidate.load < best.load ? candidate : best);
-    lightest.paths.push(test.path);
+    lightest.tests.push(test);
     lightest.load += test.weight;
   }
-  return {filtered: shards[Number(shard) - 1].paths};
+
+  // Move only the branch-scoped receipt suite (~16 s median) so the remaining
+  // suites keep their baseline neighbors in the shared database.
+  if (mode === 'real-database' && shards[1].tests.length > 1) {
+    const receiptIndex = shards[1].tests.findIndex(test => test.key === standaloneReceipt);
+    if (receiptIndex !== -1) {
+      const [receipt] = shards[1].tests.splice(receiptIndex, 1);
+      shards[0].tests.push(receipt);
+    }
+  }
+
+  return {filtered: shards[Number(shard) - 1].tests.map(test => test.path)};
 }
 
 module.exports = {selectShard};

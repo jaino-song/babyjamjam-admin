@@ -1608,14 +1608,16 @@ const ContractCreationFormBody = ({
           }
           throw error;
         }
-        if (accepted.existing && !isRetry) {
+        if (!isReplaced()) {
           creationRequestRef.current = null;
-          throw new AuthoredSubmissionError("이 고객의 전자문서 작업이 이미 진행 중이에요. 처리중 목록에서 확인해 주세요.");
+          hadUncertainEnqueueRef.current = false;
         }
-        if (accepted.existing && (accepted.status === "failed" || accepted.status === "requires_attention")) {
+        if (accepted.status === "failed" || accepted.status === "requires_attention") {
           throw new AuthoredSubmissionError("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.");
         }
-        creationRequestRef.current = null;
+        if (accepted.existing && !isRetry && ["queued", "processing", "reconciling"].includes(accepted.status)) {
+          throw new AuthoredSubmissionError("이 고객의 전자문서 작업이 이미 진행 중이에요. 처리중 목록에서 확인해 주세요.");
+        }
         toast({ description: supersedeDocumentId ? "계약서 재발행을 시작했어요" : "전자문서 생성을 시작했어요" });
         if (isReplaced()) return;
         handleVoucherTypeChange("");

@@ -174,5 +174,6 @@ describe("mobile shell realtime subscription", () => {
     const providerSource = readFileSync(providerPath, "utf8");
 
     expect(providerSource.match(/<RealtimeInvalidation\s*\/>/g)).toHaveLength(1);
+    expect(providerSource.match(/<ServiceWorkerRegistration\s*\/>/g)).toHaveLength(1);
   });
 });

@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { SbEformsignDocumentJobRepository } from "infrastructure/database/repositories/sb.eformsign-document-job.repository";
 import type { PrismaService } from "infrastructure/database/prisma.service";
 
@@ -18,12 +19,15 @@ describe("authorizeForDispatch transaction timeout", () => {
     });
 });
 
-describe("claimDue transaction timeout", () => {
-    it("allows 20 seconds to return large record payloads", async () => {
+describe("claimDue transaction options", () => {
+    it("allows 20 seconds while reading committed state after acquiring the claim lock", async () => {
         const tx = { $executeRaw: jest.fn().mockResolvedValue(0), $queryRaw: jest.fn().mockResolvedValue([{ count: 3 }]) };
         const transaction = jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx));
         const repository = new SbEformsignDocumentJobRepository({ $transaction: transaction } as unknown as PrismaService);
         await expect(repository.claimDue()).resolves.toEqual([]);
-        expect(transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 20000 });
+        expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+            timeout: 20000,
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        });
     });
 });

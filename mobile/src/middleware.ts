@@ -9,6 +9,7 @@ import {
   getRefreshSessionMaxAgeSeconds,
 } from "@/lib/auth/session-policy";
 import { tryLocalAutoLogin } from "@/lib/auth/local-auto-login";
+import { createAuthRefreshPendingResponse } from "@/lib/auth/refresh-pending-response";
 import { createAuthServiceUnavailableResponse } from "@/lib/auth/service-unavailable-response";
 
 interface TokenPayload {
@@ -219,6 +220,9 @@ const PUBLIC_ROUTES = [
   "/favicon.ico",
   "/manifest.json",
   "/sw.js",
+  // The service worker precaches this during install, even before sign-in.
+  // Redirecting to /login would cache the login page as the offline page.
+  "/offline.html",
   "/service-record",
   "/receipt",
   // The PDF preview loads this as a Web Worker. A redirect here would not just
@@ -257,6 +261,17 @@ function isRouteMatch(pathname: string, route: string): boolean {
 
 function isApiRoute(pathname: string): boolean {
   return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+/**
+ * Redirect whose target depends on the session. `no-store` keeps the browser from
+ * replaying a stored redirect on a history-type navigation (tab restore, back/forward):
+ * a stored redirect to the same URL loops until the browser's redirect limit.
+ */
+function sessionRedirect(url: Parameters<typeof NextResponse.redirect>[0]): NextResponse {
+  const response = NextResponse.redirect(url);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
 }
 
 /**
@@ -335,7 +350,7 @@ export async function middleware(request: NextRequest) {
     && authToken
     && !isTokenExpired(authToken)
   ) {
-    return NextResponse.redirect(new URL("/", request.url));
+    return sessionRedirect(new URL("/", request.url));
   }
   if (
     isRouteMatch(pathname, LOGIN_ROUTE)
@@ -347,7 +362,7 @@ export async function middleware(request: NextRequest) {
     if (loginRefreshToken) {
       const refreshAttempt = await tryRefreshAuthSession(loginRefreshToken);
       if (refreshAttempt?.kind === "success") {
-        const response = NextResponse.redirect(new URL("/", request.url));
+        const response = sessionRedirect(new URL("/", request.url));
         setSessionCookies(response, {
           accessToken: refreshAttempt.accessToken,
           refreshToken: refreshAttempt.refreshToken,
@@ -403,10 +418,12 @@ export async function middleware(request: NextRequest) {
 
   if (needsRefresh && refreshToken) {
     const refreshAttempt = await tryRefreshAuthSession(refreshToken);
+    // Browsers follow redirects immediately despite Retry-After, so a stale
+    // cookie would keep looping until the browser's redirect limit.
     if (refreshAttempt?.kind === "concurrent") {
       const response = isApiRoute(pathname)
         ? apiCodeResponse("AUTH_REFRESH_REPLAY_CONCURRENT", "Authentication refresh already in progress", 409)
-        : NextResponse.redirect(request.nextUrl);
+        : createAuthRefreshPendingResponse();
       response.headers.set("Retry-After", "1");
       return response;
     }
@@ -422,7 +439,7 @@ export async function middleware(request: NextRequest) {
       refreshedSession = refreshAttempt;
       authToken = refreshAttempt.accessToken;
       if (request.method === "GET" || request.method === "HEAD") {
-        const response = NextResponse.redirect(request.nextUrl);
+        const response = sessionRedirect(request.nextUrl);
         setSessionCookies(response, {
           accessToken: refreshAttempt.accessToken,
           refreshToken: refreshAttempt.refreshToken,
@@ -442,7 +459,7 @@ export async function middleware(request: NextRequest) {
     }
 
     const loginUrl = new URL("/login", request.url);
-    const response = NextResponse.redirect(loginUrl);
+    const response = sessionRedirect(loginUrl);
     clearAuthCookies(response);
     return response;
   }
@@ -474,7 +491,7 @@ export async function middleware(request: NextRequest) {
     }
 
     const selectBranchUrl = new URL("/select-branch", request.url);
-    const response = NextResponse.redirect(selectBranchUrl);
+    const response = sessionRedirect(selectBranchUrl);
     if (refreshedSession) {
       setSessionCookies(response, {
         accessToken: refreshedSession.accessToken,

@@ -29,6 +29,10 @@ export interface ReconcileEformsignDispatchIntentInput {
     providerDocumentId?: string | null;
 }
 
+export interface OperatorDispatchIntentReconciliation extends ReconcileEformsignDispatchIntentInput {
+    jobId?: string;
+}
+
 export interface IEformsignDispatchIntentRepository {
     prepare(input: PrepareEformsignDispatchIntentInput): Promise<EformsignDispatchIntentEntity>;
     claim(
@@ -56,6 +60,7 @@ export interface IEformsignDispatchIntentRepository {
         reason: string,
     ): Promise<EformsignDispatchIntentEntity | null>;
     reconcile(input: ReconcileEformsignDispatchIntentInput): Promise<EformsignDispatchIntentEntity | null>;
+    reconcileForOperator(input: OperatorDispatchIntentReconciliation): Promise<EformsignDispatchIntentEntity | null>;
     findById(branchId: string, intentId: string): Promise<EformsignDispatchIntentEntity | null>;
 }
 

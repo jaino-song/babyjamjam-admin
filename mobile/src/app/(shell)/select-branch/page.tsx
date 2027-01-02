@@ -3,11 +3,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, Check } from "lucide-react";
+import { Building2 } from "lucide-react";
 import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 
 import { LoadingState } from "@/components/app/ui/LoadingState";
-import { Button, ButtonLoadingContent } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import {
+  BranchCardButton,
+  BranchConfirmButton,
+  BranchLogoutButton,
+  BranchRefreshButton,
+} from "@/components/app/select-branch/branch-controls";
 import { useInitialUser } from "@/providers/UserProvider";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
@@ -233,27 +239,16 @@ export default function SelectBranchPage() {
           <p style={{ fontSize: "0.74rem" }}>권한이 부여되면 이 페이지를 새로고침하세요.</p>
         </div>
         <div className="branch-actions" data-component={`${SELECT_BRANCH_BASE}_actions`} data-slot="branch-actions">
-          <button
-            type="button"
-            className="branch-btn"
+          <BranchRefreshButton
             data-component={`${SELECT_BRANCH_BASE}_actions_refresh`}
-            data-slot="branch-btn"
             onClick={() => window.location.reload()}
-          >
-            새로고침
-          </button>
-          <button
-            type="button"
-            className={`logout-link${loggingOut ? " relative" : ""}`}
+          />
+          <BranchLogoutButton
             data-component={`${SELECT_BRANCH_BASE}_actions_logout`}
-            data-slot="logout-link"
-            onClick={handleLogout}
+            loading={loggingOut}
             disabled={isPageBusy}
-            aria-busy={loggingOut || undefined}
-            data-loading={loggingOut ? "" : undefined}
-          >
-            <ButtonLoadingContent loading={loggingOut} loadingLabel="로그아웃 중"><span>로그아웃</span></ButtonLoadingContent>
-          </button>
+            onClick={handleLogout}
+          />
         </div>
       </div>
     );
@@ -291,62 +286,35 @@ export default function SelectBranchPage() {
           const iconColor = BRANCH_ICON_COLORS[idx % BRANCH_ICON_COLORS.length];
           const isSelected = branch.id === selectedBranch.id;
           return (
-            <button
+            <BranchCardButton
               key={branch.id}
-              type="button"
-              className={`branch-card ${isSelected ? "selected" : ""}`}
-              onClick={() => setSelectedId(branch.id)}
+              data-component={SELECT_BRANCH_ROW}
+              name={branch.name}
+              roleLabel={getRoleLabel(branch.role)}
+              iconColor={iconColor}
+              isSelected={isSelected}
               disabled={isPageBusy}
-              data-component={`${SELECT_BRANCH_ROW}`}
-            >
-              <div
-                className="branch-card-icon"
-                data-component={`${SELECT_BRANCH_ROW}_icon`}
-                style={{ background: iconColor }}
-              >
-                <Building2 size={20} strokeWidth={2.5} />
-              </div>
-              <div className="branch-card-info" data-component={`${SELECT_BRANCH_ROW}_info`}>
-                <div className="branch-card-name" data-component={`${SELECT_BRANCH_ROW}_info_name`}>
-                  {branch.name}
-                  <span className="role-pill">{getRoleLabel(branch.role)}</span>
-                </div>
-              </div>
-              {isSelected && (
-                <Check className="branch-card-check" size={24} strokeWidth={3} />
-              )}
-            </button>
+              onSelect={() => setSelectedId(branch.id)}
+            />
           );
         })}
       </div>
 
       <div className="branch-actions" data-component={`${SELECT_BRANCH_BASE}_actions`} data-slot="branch-actions">
-        <button
-          type="button"
-          className={`branch-btn${submitting ? " relative" : ""}`}
+        <BranchConfirmButton
           data-component={`${SELECT_BRANCH_BASE}_actions_confirm`}
-          data-slot="branch-btn"
-          aria-busy={submitting || undefined}
-          data-loading={submitting ? "" : undefined}
+          loading={submitting}
+          disabled={isPageBusy}
           onClick={() => confirmSelectBranch(selectedBranch.id)}
-          disabled={isPageBusy}
         >
-          <ButtonLoadingContent loading={submitting} loadingLabel="이동 중">
-            {`${selectedBranch.name}으로 이동`}
-          </ButtonLoadingContent>
-        </button>
-        <button
-          type="button"
-          className={`logout-link${loggingOut ? " relative" : ""}`}
+          {`${selectedBranch.name}으로 이동`}
+        </BranchConfirmButton>
+        <BranchLogoutButton
           data-component={`${SELECT_BRANCH_BASE}_actions_logout`}
-          data-slot="logout-link"
-          onClick={handleLogout}
+          loading={loggingOut}
           disabled={isPageBusy}
-          aria-busy={loggingOut || undefined}
-          data-loading={loggingOut ? "" : undefined}
-        >
-          <ButtonLoadingContent loading={loggingOut} loadingLabel="로그아웃 중"><span>로그아웃</span></ButtonLoadingContent>
-        </button>
+          onClick={handleLogout}
+        />
       </div>
     </div>
   );
