@@ -227,6 +227,26 @@ describe("NotificationBell layer history", () => {
     expectBackLeavesPage();
   });
 
+  it("catches outside taps at every width while the popover is open", () => {
+    const outsideTapCatcher = () => document.body.querySelector(":scope > .fixed.inset-0.top-16");
+    render(<NotificationBell />);
+    expect(outsideTapCatcher()).not.toBeInTheDocument();
+    openPopover();
+
+    const catcher = outsideTapCatcher();
+    if (!catcher) throw new Error("Expected the notification popover's outside-tap catcher");
+    expect(catcher).toHaveClass("bg-black/30", "backdrop-blur-[4px]");
+    expect(catcher).toHaveClass("sm:bg-transparent", "sm:backdrop-blur-none");
+    expect(catcher).not.toHaveClass("sm:hidden");
+
+    fireEvent.click(catcher);
+    expect(screen.queryByTestId("notification-popover")).not.toBeInTheDocument();
+    expect(outsideTapCatcher()).not.toBeInTheDocument();
+    flushTimers();
+    completeTraversal();
+    expectBackLeavesPage();
+  });
+
   it("expands a notification without a URL and Back still closes the popover", () => {
     mockNotification = { ...notification, data: null };
     render(<NotificationBell />);

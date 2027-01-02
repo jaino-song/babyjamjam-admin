@@ -231,6 +231,156 @@ describe("useBackClosesLayer", () => {
   });
 });
 
+describe("opening a layer after Forward", () => {
+  const previousPage = { page: "previous" };
+  const currentPage = { page: "current" };
+  let history: unknown[];
+  let position: number;
+  let traversals: number[];
+  let push: jest.SpyInstance;
+  let go: jest.SpyInstance;
+
+  beforeEach(() => {
+    resetBackClosesLayerForTests();
+    history = [previousPage, currentPage];
+    position = 1;
+    traversals = [];
+    window.history.replaceState(currentPage, "");
+    push = jest.spyOn(window.history, "pushState").mockImplementation((state) => {
+      history.splice(position + 1, history.length, state);
+      position += 1;
+      window.history.replaceState(state, "");
+    });
+    go = jest.spyOn(window.history, "go").mockImplementation((offset) => {
+      if (offset === undefined) throw new Error("Expected a history traversal offset");
+      traversals.push(offset);
+    });
+  });
+
+  afterEach(() => {
+    resetBackClosesLayerForTests();
+    push.mockRestore();
+    go.mockRestore();
+  });
+
+  function completeTraversal() {
+    const offset = traversals.shift();
+    if (offset === undefined) throw new Error("No traversal to complete");
+    position += offset;
+    if (position < 0 || position >= history.length) throw new Error(`Traversal went past history at ${position}`);
+    window.history.replaceState(history[position], "");
+    firePopState();
+  }
+
+  function userTraverse(offset: number) {
+    expect(traversals).toEqual([]);
+    window.history.go(offset);
+    completeTraversal();
+  }
+
+  function renderLayer(closeDisabled = false) {
+    const layer = renderHook(({ disabled }) => {
+      const [open, setOpen] = useState(false);
+      useBackClosesLayer(open, () => setOpen(false), { closeDisabled: disabled });
+      return { open, setOpen };
+    }, { initialProps: { disabled: closeDisabled } });
+    return {
+      open: () => {
+        act(() => layer.result.current.setOpen(true));
+        return window.history.state as unknown;
+      },
+      isOpen: () => layer.result.current.open,
+      enableClose: () => layer.rerender({ disabled: false }),
+    };
+  }
+
+  function openPastClosedInnerLayer(closeDisabled = false) {
+    const outer = renderLayer();
+    const inner = renderLayer();
+    const next = renderLayer(closeDisabled);
+    const outerEntry = outer.open();
+    const innerEntry = inner.open();
+    userTraverse(-1);
+    expect(inner.isOpen()).toBe(false);
+    userTraverse(1);
+    expect(window.history.state).toEqual(innerEntry);
+    expect(inner.isOpen()).toBe(false);
+    expect(outer.isOpen()).toBe(true);
+    const nextEntry = next.open();
+    return { outer, next, outerEntry, nextEntry };
+  }
+
+  it("skips the closed entry so each Back closes the next visible layer", () => {
+    const { outer, next, outerEntry } = openPastClosedInnerLayer();
+    userTraverse(-1);
+    expect(next.isOpen()).toBe(false);
+    expect(outer.isOpen()).toBe(true);
+    expect(traversals).toEqual([-1]);
+    completeTraversal();
+    expect(window.history.state).toEqual(outerEntry);
+
+    userTraverse(-1);
+    expect(outer.isOpen()).toBe(false);
+    expect(window.history.state).toEqual(currentPage);
+    userTraverse(-1);
+    expect(window.history.state).toEqual(previousPage);
+  });
+
+  it("counts the closed entry when restoring a disabled layer after a two-entry jump", () => {
+    const { outer, next, outerEntry, nextEntry } = openPastClosedInnerLayer(true);
+    userTraverse(-2);
+    expect(window.history.state).toEqual(outerEntry);
+    expect(traversals).toEqual([2]);
+    completeTraversal();
+    expect(window.history.state).toEqual(nextEntry);
+    expect(next.isOpen()).toBe(true);
+    expect(outer.isOpen()).toBe(true);
+    expect(push).toHaveBeenCalledTimes(3);
+
+    next.enableClose();
+    userTraverse(-1);
+    expect(traversals).toEqual([-1]);
+    completeTraversal();
+    expect(window.history.state).toEqual(outerEntry);
+    expect(next.isOpen()).toBe(false);
+    expect(outer.isOpen()).toBe(true);
+  });
+
+  it("returns to the page after closing a new layer opened on a closed entry", () => {
+    const first = renderLayer();
+    const next = renderLayer();
+    const firstEntry = first.open();
+    userTraverse(-1);
+    expect(first.isOpen()).toBe(false);
+    userTraverse(1);
+    expect(window.history.state).toEqual(firstEntry);
+    expect(first.isOpen()).toBe(false);
+    next.open();
+
+    userTraverse(-1);
+    expect(next.isOpen()).toBe(false);
+    expect(traversals).toEqual([-1]);
+    completeTraversal();
+    expect(window.history.state).toEqual(currentPage);
+    userTraverse(-1);
+    expect(window.history.state).toEqual(previousPage);
+  });
+
+  it("lets Back return to the page after Forward when no new layer opens", () => {
+    const layer = renderLayer();
+    const layerEntry = layer.open();
+    userTraverse(-1);
+    expect(layer.isOpen()).toBe(false);
+    userTraverse(1);
+    expect(window.history.state).toEqual(layerEntry);
+    expect(layer.isOpen()).toBe(false);
+
+    userTraverse(-1);
+    expect(window.history.state).toEqual(currentPage);
+    expect(traversals).toEqual([]);
+  });
+});
+
 describe("layer history coordination", () => {
   let pushSpy: jest.SpyInstance;
   let goSpy: jest.SpyInstance;

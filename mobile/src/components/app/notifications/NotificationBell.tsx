@@ -499,7 +499,7 @@ export function NotificationBell({
         <>
             {isOpen && createPortal(
                 <div
-                    className="fixed inset-0 top-16 bg-black/30 backdrop-blur-[4px] z-40 opacity-100 visible sm:hidden transition-all duration-300"
+                    className="fixed inset-0 top-16 bg-black/30 backdrop-blur-[4px] z-40 opacity-100 visible sm:bg-transparent sm:backdrop-blur-none transition-all duration-300"
                     onClick={() => handleOpenChange(false)}
                 />,
                 document.body

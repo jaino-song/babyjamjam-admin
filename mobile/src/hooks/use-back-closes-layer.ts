@@ -112,6 +112,11 @@ function pushLayer(layer: Layer): LayerEntry {
   const entry = { token, layer };
   // A push discards forward history. A different page also starts its own stack.
   entries.length = entries.findLastIndex((existing) => existing.token <= (previousToken ?? Number.NEGATIVE_INFINITY)) + 1;
+  // Forward can put us on a closed layer's entry. Once covered by a new layer, it
+  // counts toward both the Back skip and the distance to restore a disabled layer.
+  if (previousToken !== null && entries.at(-1)?.token !== previousToken) {
+    entries.push({ token: previousToken, layer: null });
+  }
   entries.push(entry);
   startListening();
   return entry;

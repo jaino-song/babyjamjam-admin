@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { User, Users, Workflow } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 
 import { useClientDetailController } from "@/components/app/clients/client-detail-controller";
 import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
@@ -109,7 +109,6 @@ function hasContractRequiredBadge(c: Client): boolean {
 }
 
 export default function ClientsPage() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const clientIdFromUrl = parsePositiveIntQueryParam(searchParams.get("id"));
 
@@ -157,7 +156,7 @@ export default function ClientsPage() {
       setSelectedClient(null);
       setDismissedClientId(clientIdFromUrl);
     });
-    runAfterLayerRelease(() => router.replace("/clients"));
+    runAfterLayerRelease(() => window.history.replaceState(null, "", "/clients"));
   };
 
   // A client opened by a tap has no URL of its own, so Back would leave the screen. A client opened
