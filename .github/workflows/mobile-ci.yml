@@ -134,7 +134,7 @@ jobs:
       # After setup succeeds, collect Jest results even if a static check fails.
       - name: Unit tests (2/2)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
-        run: pnpm --filter ./mobile test --shard=2/2 --maxWorkers=100%
+        run: pnpm --filter ./mobile test --shard=2/2
         env:
           CI: true
 
