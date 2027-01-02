@@ -38,13 +38,24 @@ function externalActionReferences(workflow, fileName) {
 }
 
 function externalServiceImages(workflow, fileName) {
-    return workflow.split("\n").flatMap((line, index) => {
-        const match = line.match(/^\s*image:\s+([^\s#]+)(?:\s+#\s*(.*))?$/);
-        if (!match || match[1].startsWith("./")) {
+    const lines = workflow.split("\n");
+    const checks = fileName === "backend-ci.yml" ? jobBlock(workflow, "checks", fileName) : [];
+    const services = checks.indexOf("    services:");
+    const conditionalImageLine = services >= 0 && checks[services + 1] === "      postgres:"
+        ? lines.indexOf("  checks:") + services + 2
+        : -1;
+
+    return lines.flatMap((line, index) => {
+        const match = line.match(/^\s*image:\s*([^#]*?)(?:\s+#\s*(.*))?$/);
+        const image = match?.[1].trim();
+        if (!match || image.startsWith("./")) {
             return [];
         }
 
-        return [{ fileName, line: index + 1, reference: match[1], comment: match[2]?.trim() ?? "" }];
+        const conditionalPin = index === conditionalImageLine
+            ? image.match(/^\$\{\{ matrix\.lane == 'integration' && '(postgres@sha256:[0-9a-f]{64})' \|\| '' \}\}$/)?.[1]
+            : undefined;
+        return [{ fileName, line: index + 1, reference: conditionalPin ?? image, comment: match[2]?.trim() ?? "" }];
     });
 }
 
@@ -153,6 +164,47 @@ test("designated CI jobs require the exact bounded checkout pair", async () => {
     }
 });
 
+test("sparse checkout inputs are validated on both attempts before projection", async (t) => {
+    for (const [fileName, jobId] of [
+        ["backend-ci.yml", "verify"],
+        ["frontend-ci.yml", "verify"],
+        ["mobile-ci.yml", "verify"],
+        ["ci-impact.yml", "classify"],
+    ]) {
+        await t.test(`${fileName} ${jobId}`, async () => {
+            const workflow = await readWorkflow(fileName);
+            const job = jobBlock(workflow, jobId, fileName);
+            const jobText = job.join("\n");
+            const projected = checkoutRetriesAtBase(workflow, fileName);
+            assert.doesNotMatch(jobBlock(projected, jobId, fileName).join("\n"), /sparse-checkout:/);
+
+            const attempts = stepBlocks(job, jobId, fileName).slice(0, 2);
+            for (const [index, lines] of attempts.entries()) {
+                const attempt = lines.join("\n");
+                const sparse = lines.find((line) => line.startsWith("          sparse-checkout: "));
+                assert.ok(sparse, "the checkout attempt has an explicit sparse input");
+                const error = index === 0 ? /exact first checkout/ : /exact immediate checkout retry/;
+                const wrongScope = jobId === "classify"
+                    ? sparse.replace("'frontend'", "'frontend-auth-lifecycle'")
+                    : "          sparse-checkout: scripts";
+                for (const [label, replacement] of [
+                    ["missing sparse input", ""],
+                    ["wrong sparse scope", wrongScope],
+                    ["duplicate sparse input", sparse + "\n" + sparse],
+                    ["non-cone sparse mode", sparse + "\n          sparse-checkout-cone-mode: false"],
+                    ["filter override", sparse + "\n          filter: tree:0"],
+                    ["disabled workspace cleanup", sparse + "\n          clean: false"],
+                ]) {
+                    const changed = attempt.replace(sparse, () => replacement);
+                    assert.notEqual(changed, attempt, label);
+                    const mutant = workflow.replace(jobText, () => jobText.replace(attempt, () => changed));
+                    assert.throws(() => checkoutRetriesAtBase(mutant, fileName), error, label);
+                }
+            }
+        });
+    }
+});
+
 test("checkout contract rejects unsafe or ineffective retries", async (t) => {
     const fileName = "backend-ci.yml";
     const workflow = await readWorkflow(fileName);
@@ -174,6 +226,7 @@ test("checkout contract rejects unsafe or ineffective retries", async (t) => {
         ["extra authentication input", retry.replace("          fetch-depth: 0", "          ssh-key: unapproved\n          fetch-depth: 0")],
         ["changed fetch depth", retry.replace("fetch-depth: 0", "fetch-depth: 1")],
         ["disabled workspace cleanup", retry.replace("          fetch-depth: 0", "          clean: false\n          fetch-depth: 0")],
+        ["sparse application checkout", retry.replace("          fetch-depth: 0", "          sparse-checkout: scripts/ci\n          fetch-depth: 0")],
         ["changed pin", retry.replace(/@[0-9a-f]{40}/, "@v4")],
     ]) {
         await t.test(label, () => {
@@ -775,6 +828,11 @@ test("backend pull requests and merge queues cannot receive the protected cutove
         /^      [A-Z0-9_]+:.*secrets\.AGENT_CUTOVER_MANIFEST_JSON/m,
         `${fileName} must not expose the cutover manifest at job scope`,
     );
+    for (const name of ["Install rclone for static raster mirror contracts", "Run static raster mirror contracts"]) {
+        const matching = steps.filter((step) => stepName(step) === name);
+        assert.equal(matching.length, 1, `${fileName} must define exactly one ${name} step`);
+        assert.deepEqual(secretNames(matching[0]), [], `${name} must run without repository secrets`);
+    }
 });
 
 test("only environment branches trigger push CI and the backend nightly cannot deploy", async () => {

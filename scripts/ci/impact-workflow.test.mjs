@@ -375,6 +375,24 @@ const deploymentContractToolsStep = {
     '',
   ].join('\n'),
 };
+const staticRasterMirrorPath = 'backend/deploy/ci/eformsign-backup-raster-mirror-static.test.mjs';
+const staticRasterMirrorToolsStep = {
+  name: 'Install rclone for static raster mirror contracts',
+  if: "matrix.lane == 'static'",
+  shell: 'bash',
+  run: [
+    'sudo apt-get update',
+    'sudo apt-get install -y --no-install-recommends rclone',
+    '/usr/bin/rclone version',
+    '',
+  ].join('\n'),
+};
+const staticRasterMirrorStep = {
+  name: 'Run static raster mirror contracts',
+  if: "matrix.lane == 'static'",
+  run: `node --test ${staticRasterMirrorPath}`,
+};
+const integrationNodeCommand = 'node --test "${deployment_tests[@]}" backend/deploy/fallback-server/ci/*.test.mjs backend/deploy/cloudrun/*.test.mjs';
 const unitRedisStep = {
   name: 'Install Redis for unit tests',
   shell: 'bash',
@@ -387,6 +405,24 @@ const unitRedisStep = {
 };
 
 function expectedParallelIntegrationStep(deployment, replay, authority) {
+  const baseCommands = deployment.run.trimEnd().split('\n');
+  assert.equal(baseCommands.pop(), contractGlobApproved, 'pinned deployment step ends with all Node contract globs');
+  const contractCommands = [
+    ...baseCommands,
+    '# The static lane owns exactly one file from the deployment glob.',
+    'shopt -s failglob',
+    'deployment_tests=()',
+    'for test_file in backend/deploy/ci/*.test.mjs; do',
+    `  if [[ "$test_file" != ${staticRasterMirrorPath} ]]; then`,
+    '    deployment_tests+=("$test_file")',
+    '  fi',
+    'done',
+    'if (( ${#deployment_tests[@]} == 0 )); then',
+    "  echo '::error::No integration deployment tests found in backend/deploy/ci'",
+    '  exit 1',
+    'fi',
+    integrationNodeCommand,
+  ];
   return {
     name: parallelIntegrationStep,
     if: "matrix.lane == 'integration'",
@@ -412,7 +448,7 @@ trap 'cancel 143' TERM
   trap 'exit 143' TERM # Let the foreground test finish its cleanup.
   trap 'printf "::error::Deployment automation contract failed: %s\n" "$BASH_COMMAND" >&2' ERR
   echo 'Running backend deployment automation contracts'
-${deployment.run.trimEnd().split('\n').map(line => `  ${line}`).join('\n')}
+${contractCommands.map(line => `  ${line}`).join('\n')}
 ) &
 contracts_pid=$!
 
@@ -446,7 +482,14 @@ function backendChecksAtBase(job, before) {
     ...baseControls,
     name: 'backend application checks · ${{ matrix.lane }}',
     strategy: {'fail-fast': false, matrix: {lane: ['static', 'integration']}},
-  }, 'backend checks: exact job settings and lane matrix');
+    services: {
+      ...baseControls.services,
+      postgres: {
+        ...baseControls.services.postgres,
+        image: "${{ matrix.lane == 'integration' && '" + baseControls.services.postgres.image + "' || '' }}",
+      },
+    },
+  }, 'backend checks: exact job settings, lane matrix, and services');
 
   const deployment = baseSteps.find(step => step.name === standbyContractStep);
   const replay = baseSteps.find(step => step.name === replayPgStep.name);
@@ -462,6 +505,7 @@ function backendChecksAtBase(job, before) {
     const laneCondition = `matrix.lane == '${lane}'`;
     return {...step, if: step.if ? `${laneCondition} && (${step.if})` : laneCondition};
   });
+  expected.push(staticRasterMirrorToolsStep, staticRasterMirrorStep);
   assert.deepEqual(stepsWithHistoricalNodePin(steps, 'backend checks'), expected,
     'backend checks: exact shared setup, step order, commands, env and predicates');
 
@@ -470,11 +514,12 @@ function backendChecksAtBase(job, before) {
 }
 
 function backendChecksBeforeMatrix() {
-  return parse(checkoutRetriesAtBase(backendChecksBase(), 'backend-ci.yml')).jobs.checks;
+  return parse(checkoutRetriesAtBase(backendChecksBase(), 'backend-ci.yml', 'checks')).jobs.checks;
 }
 
 function backendStepsAtBase(jobs, previousSteps) {
-  const steps = structuredClone(backendChecksAtBase(jobs.checks, backendChecksBeforeMatrix()));
+  const beforeChecks = backendChecksBeforeMatrix();
+  const steps = structuredClone(backendChecksAtBase(jobs.checks, beforeChecks));
   const contracts = steps.findIndex(step => step.name === 'CI impact routing contracts');
   assert.deepEqual(steps[contracts], {
     name: 'CI impact routing contracts',
@@ -509,7 +554,7 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.deepEqual(stepsWithHistoricalNodePin(job.steps.slice(0, -1), `backend ${id}`), setup,
       'dedicated jobs use the same dependency setup');
   }
-  assert.deepEqual(database.services, jobs.checks.services, 'both jobs keep a dedicated ephemeral PostgreSQL service');
+  assert.deepEqual(database.services, beforeChecks.services, 'real-database keeps the historical ephemeral PostgreSQL service');
   const databaseStep = database.steps.at(-1);
   const { SHARD, ...databaseEnv } = databaseStep.env;
   assert.equal(SHARD, '${{ matrix.shard }}');
@@ -987,12 +1032,35 @@ test('backend checks runner pin rejects latest, 26.04, missing and array values'
     assert.throws(()=>assertBackendChecksRunner(mutant.jobs.checks),/backend checks require the installed PG16 runner image/);
   }
 });
+test('backend checks start only the pinned PostgreSQL image on the integration lane', async t => {
+  const before = backendChecksBeforeMatrix();
+  const job = parse(read('backend-ci.yml')).jobs.checks;
+  backendChecksAtBase(job, before);
+
+  const pin = before.services.postgres.image;
+  for (const [label, image] of [
+    ['unconditional image', pin],
+    ['inverted lane', "${{ matrix.lane == 'static' && '" + pin + "' || '' }}"],
+    ['disabled integration', "${{ matrix.lane == 'integration' && '' || '' }}"],
+    ['changed digest', "${{ matrix.lane == 'integration' && 'postgres@sha256:" + '0'.repeat(64) + "' || '' }}"],
+  ]) {
+    await t.test(label, () => {
+      const mutant = structuredClone(job);
+      mutant.services.postgres.image = image;
+      assert.throws(() => backendChecksAtBase(mutant, before), /exact job settings, lane matrix, and services/);
+    });
+  }
+});
+
 test('backend application checks retain their historical contract across both lanes', async t => {
   const file = 'backend-ci.yml';
   const before = backendChecksBeforeMatrix();
   const job = parse(read(file)).jobs.checks;
   backendChecksAtBase(job, before);
-  assert.equal(jobText(readRaw(file), 'verify'), jobText(backendChecksBase(), 'verify'), 'required verify job stays byte-identical');
+  const historicalInputs = '          fetch-depth: 0\n          persist-credentials: false\n';
+  const expectedVerify = jobText(backendChecksBase(), 'verify')
+    .replaceAll(historicalInputs, historicalInputs + '          sparse-checkout: scripts/ci\n');
+  assert.equal(jobText(readRaw(file), 'verify'), expectedVerify, 'required verify job adds only sparse inputs to both attempts');
 
   const step = (job, name) => job.steps.find(step => step.name === name);
   const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
@@ -1010,6 +1078,24 @@ test('backend application checks retain their historical contract across both la
       const [tools] = removeStep(job, deploymentContractToolsStep.name);
       job.steps.splice(job.steps.indexOf(step(job, parallelIntegrationStep)) + 1, 0, tools);
     }],
+    ['missing static rclone installation', job => removeStep(job, staticRasterMirrorToolsStep.name)],
+    ['missing static rclone verification', job => {
+      const tools = step(job, staticRasterMirrorToolsStep.name);
+      tools.run = tools.run.replace('/usr/bin/rclone version\n', '');
+    }],
+    ['static test before its tools', job => {
+      const [tools] = removeStep(job, staticRasterMirrorToolsStep.name);
+      job.steps.push(tools);
+    }],
+    ['static tests before existing checks', job => {
+      const [tools] = removeStep(job, staticRasterMirrorToolsStep.name);
+      const [tests] = removeStep(job, staticRasterMirrorStep.name);
+      job.steps.splice(job.steps.indexOf(step(job, 'Lint')), 0, tools, tests);
+    }],
+    ['missing static tests', job => removeStep(job, staticRasterMirrorStep.name)],
+    ['static tests in the integration lane', job => {step(job, staticRasterMirrorStep.name).if = "matrix.lane == 'integration'";}],
+    ['static tests run the integration file', job => {step(job, staticRasterMirrorStep.name).run = staticRasterMirrorStep.run.replace('-static.test.mjs', '.test.mjs');}],
+    ['static tests receive protected evidence', job => {step(job, staticRasterMirrorStep.name).env = cutover(job).env;}],
     ['duplicated step', job => job.steps.push(structuredClone(step(job, 'Lint')))],
     ['disabled check', job => {step(job, 'Lint').if = false;}],
     ['check moved to the wrong lane', job => {step(job, parallelIntegrationStep).if = "matrix.lane == 'static'";}],
@@ -1034,7 +1120,12 @@ test('backend application checks retain their historical contract across both la
   }
   for (const [label, original, replacement] of [
     ['missing deployment command', standbyContractAnchor, ':'],
-    ['masked deployment failure', contractGlobApproved, `${contractGlobApproved} || true`],
+    ['masked deployment failure', integrationNodeCommand, `${integrationNodeCommand} || true`],
+    ['unpartitioned integration glob', integrationNodeCommand, contractGlobApproved],
+    ['integration excludes the wrong file', staticRasterMirrorPath, staticRasterMirrorPath.replace('-static.test.mjs', '.test.mjs')],
+    ['integration excludes files by wildcard', staticRasterMirrorPath, 'backend/deploy/ci/eformsign-backup-raster-mirror*.test.mjs'],
+    ['integration allows an unmatched glob', 'shopt -s failglob', 'shopt -s nullglob'],
+    ['integration allows an empty partition', '${#deployment_tests[@]} == 0', '${#deployment_tests[@]} < 0'],
     ['changed replay command', replayPgStep.run, 'backend/scripts/replay-service-record-patch.test.sh'],
     ['changed authority command', authorityPgSteps[1].run, 'true'],
     ['missing database wait', 'wait -f "$database_pid" || database_status=$?', ':'],
@@ -1056,11 +1147,20 @@ test('parallel integration overlaps the branches, waits for both, and propagates
   const deployment = backendChecksBeforeMatrix().steps.find(step => step.name === standbyContractStep);
   const shellContracts = deployment.run.trimEnd().split('\n').slice(0, -1).map(line => line.replace(/^bash /, ''));
   const contracts = [...shellContracts, 'deployment-node'];
+  const primaryTests = [
+    'backend/deploy/ci/eformsign-backup-raster-mirror-static-extra.test.mjs',
+    'backend/deploy/ci/eformsign-backup-raster-mirror.test.mjs',
+    'backend/deploy/ci/future deployment.test.mjs',
+  ];
+  const fallbackTest = 'backend/deploy/fallback-server/ci/future-fallback.test.mjs';
+  const cloudRunTest = 'backend/deploy/cloudrun/future-cloudrun.test.mjs';
 
   for (const [label, failure] of [
     ['success', ''],
     ['first deployment command fails', contracts[0]],
     ['intermediate deployment command fails', contracts[4]],
+    ['empty integration partition fails', 'empty-partition'],
+    ['unmatched deployment glob fails', 'unmatched-glob'],
     ['replay fails before authority', 'replay'],
     ['authority fails after replay', 'authority'],
     ['runner interrupts both process groups', 'SIGINT'],
@@ -1077,13 +1177,25 @@ test('parallel integration overlaps the branches, waits for both, and propagates
       for (const contract of shellContracts) {
         writeExecutable(contract, 'exec ./record contracts "$0"');
       }
+      writeExecutable(staticRasterMirrorPath, 'exit 99');
+      for (const file of [
+        ...(failure === 'empty-partition' ? [] : primaryTests),
+        ...(failure === 'unmatched-glob' ? [] : [fallbackTest]),
+        cloudRunTest,
+      ]) {
+        writeExecutable(file, 'exit 99');
+      }
       writeExecutable('backend/scripts/replay-service-record-patch.test.sh', [
         '[[ "$PG_BIN" == /usr/lib/postgresql/16/bin ]]',
         'exec ./record database replay',
       ].join('\n'));
       writeExecutable('node', String.raw`
         case "$1" in
-          --test) exec ./record contracts deployment-node ;;
+          --test)
+            shift
+            printf '%s\n' "$@" > deployment-node-args
+            exec ./record contracts deployment-node
+            ;;
           backend/scripts/run-eformsign-contract-authority-pg.mjs) exec ./record database authority ;;
           *) exit 99 ;;
         esac`);
@@ -1144,10 +1256,18 @@ test('parallel integration overlaps the branches, waits for both, and propagates
         return;
       }
       const failedContract = contracts.indexOf(failure);
-      assert.equal(exitCode, failure ? 29 : 0, `${stdout}\n${stderr}`);
-      assert.deepEqual(trace('contracts'), failedContract < 0 ? contracts : contracts.slice(0, failedContract + 1));
+      const discoveryFailed = ['empty-partition', 'unmatched-glob'].includes(failure);
+      const contractsStatus = discoveryFailed ? 1 : failedContract < 0 ? 0 : 29;
+      assert.equal(exitCode, discoveryFailed ? 1 : failure ? 29 : 0, `${stdout}\n${stderr}`);
+      assert.deepEqual(trace('contracts'), discoveryFailed ? shellContracts :
+        failedContract < 0 ? contracts : contracts.slice(0, failedContract + 1));
       assert.deepEqual(trace('database'), failure === 'replay' ? ['replay'] : ['replay', 'authority']);
-      assert.match(stdout, new RegExp(`deployment contracts=${failedContract < 0 ? 0 : 29}, PostgreSQL gates=${['replay', 'authority'].includes(failure) ? 29 : 0}`));
+      assert.match(stdout, new RegExp(`deployment contracts=${contractsStatus}, PostgreSQL gates=${['replay', 'authority'].includes(failure) ? 29 : 0}`));
+      if (contractsStatus === 0) {
+        assert.deepEqual(trace('deployment-node-args'), [...primaryTests, fallbackTest, cloudRunTest]);
+      } else {
+        assert.equal(existsSync(resolve(dir, 'deployment-node-args')), false);
+      }
     });
   }
 });
@@ -1410,7 +1530,7 @@ function assertReusableScope(workflow, previous, previousScope) {
   assert.deepEqual(workflow.jobs.classify.outputs, {...previous.jobs.classify.outputs, ...scopeOutputs},
     'classification exports the scope step outcome and data');
   assert.deepEqual(workflow.jobs.classify.steps, [...previous.jobs.classify.steps, {...previousScope, if: scopeCondition}],
-    'scope follows validation and the artifact handoff on the unchanged full-history credential-free checkout');
+    'scope follows validation and the artifact handoff with the historical full-history credential-free checkout inputs');
 }
 
 test('reusable backend scope shares protected classification history and only exports approved outputs', () => {
@@ -1420,7 +1540,7 @@ test('reusable backend scope shares protected classification history and only ex
   const previousScope = atBase('backend-ci.yml').jobs['test-scope'].steps.find(step => step.id === 'scope');
   assertReusableScope(reusable, previous, previousScope);
   for (const [change, error] of [
-    [job => { job.steps[0].with['fetch-depth'] = 1; }, /unchanged full-history/],
+    [job => { job.steps[0].with['fetch-depth'] = 1; }, /full-history credential-free checkout/],
     [job => { job.steps[0].with['persist-credentials'] = true; }, /credential-free checkout/],
     [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("github.event_name != 'pull_request' || ", ''); }, /scope follows validation/],
     [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("inputs.component == 'backend' && ", ''); }, /scope follows validation/],

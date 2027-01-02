@@ -13,6 +13,14 @@ const shallowCheckoutJobs = {
   'mobile-unit-ci.yml': ['mobile-unit'],
   'playwright.yml': ['test'],
 };
+const sparseCheckoutJobs = {
+  'backend-ci.yml': { verify: 'scripts/ci' },
+  'frontend-ci.yml': { verify: 'scripts/ci' },
+  'mobile-ci.yml': { verify: 'scripts/ci' },
+  'ci-impact.yml': {
+    classify: "${{ (inputs.component == 'frontend' || inputs.component == 'mobile') && 'scripts/ci' || '' }}",
+  },
+};
 const checkoutReports = {
   'mobile-ci.yml': {
     e2e: ['Upload Playwright report', 'Upload operational copilot Playwright report', 'Upload backend log']
@@ -58,9 +66,11 @@ function contentLines(step = '') {
 
 // Validate all authored checkout fields before restoring the single-step snapshots.
 // Use current workflow text so this also runs in a depth-one checkout without Ruby.
-export function checkoutRetriesAtBase(workflow, fileName) {
+export function checkoutRetriesAtBase(workflow, fileName, onlyJob) {
   const shallowJobs = shallowCheckoutJobs[fileName] ?? [];
-  for (const jobId of [...(fullHistoryCheckoutJobs[fileName] ?? []), ...shallowJobs]) {
+  const jobs = [...(fullHistoryCheckoutJobs[fileName] ?? []), ...shallowJobs];
+  if (onlyJob) assert.ok(jobs.includes(onlyJob), `${fileName}: ${onlyJob} has a checkout contract`);
+  for (const jobId of onlyJob ? [onlyJob] : jobs) {
     const label = `${fileName} ${jobId}`;
     const job = workflow.match(new RegExp(`^  ${jobId}:\\n[\\s\\S]*?(?=^  [\\w-]+:|(?![\\s\\S]))`, 'm'))?.[0];
     assert.ok(job, `${label}: job exists`);
@@ -70,6 +80,9 @@ export function checkoutRetriesAtBase(workflow, fileName) {
     const prefix = job.slice(0, stepsStart + 1 + stepsHeader.length);
     const [first, retry, ...remaining] = job.slice(prefix.length).split(/(?=^      - )/m);
     const inputs = checkoutInputs(shallowJobs.includes(jobId));
+    const sparsePath = sparseCheckoutJobs[fileName]?.[jobId];
+    const sparseInput = sparsePath && `          sparse-checkout: ${sparsePath}`;
+    if (sparseInput) inputs.push(sparseInput);
     const reports = checkoutReports[fileName]?.[jobId] ?? [];
 
     assert.deepEqual(contentLines(first), [checkout, ...firstAttempt, ...inputs], `${label}: exact first checkout`);
@@ -90,7 +103,7 @@ export function checkoutRetriesAtBase(workflow, fileName) {
       remaining[index] = remaining[index].replace(`${reportCondition}\n`, '        if: always()\n');
     }
 
-    const single = first.split('\n').filter(line => !firstAttempt.includes(line)).join('\n').trimEnd();
+    const single = first.split('\n').filter(line => !firstAttempt.includes(line) && line !== sparseInput).join('\n').trimEnd();
     const trailing = retry.slice(retry.trimEnd().length);
     const projected = prefix + single + trailing + remaining.join('');
     assert.doesNotMatch(projected, /^\s*(?:-\s+)?['"]?continue-on-error['"]?\s*:/m,
