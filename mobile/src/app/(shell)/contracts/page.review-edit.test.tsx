@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
 import type { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { EformsignDocument } from "@/lib/eformsign/types";
-import { eformsignApi } from "@/services/api";
+import { eformsignApi, settingsApi } from "@/services/api";
 
 import ContractsPage from "./page";
 
@@ -30,6 +30,17 @@ const mockUseBackClosesLayer = jest.fn<void, Parameters<typeof useBackClosesLaye
 
 jest.mock("@/hooks/use-back-closes-layer", () => ({
   useBackClosesLayer: (...args: Parameters<typeof useBackClosesLayer>) => mockUseBackClosesLayer(...args),
+}));
+
+jest.mock("@/components/app/mobile-redesign/ContractAutomationsPanel", () => ({
+  ContractAutomationsPanel: ({ "data-component": dataComponent, onEdit }: {
+    "data-component": string;
+    onEdit: () => void;
+  }) => (
+    <button type="button" data-component={dataComponent} onClick={onEdit}>
+      계약 종료일 자동 완료
+    </button>
+  ),
 }));
 
 jest.mock("@/hooks/useInfiniteContracts", () => ({
@@ -120,7 +131,9 @@ interface DocOptions {
   stepName?: string;
   displayStatus?: string;
   voidedAt?: string;
+  templateId?: string;
   templateName?: string;
+  customerName?: string;
 }
 
 function reviewDoc({
@@ -129,12 +142,14 @@ function reviewDoc({
   stepName = "제공기관 확인",
   displayStatus = "review",
   voidedAt,
+  templateId = "tpl",
   templateName = "산모 계약서",
+  customerName,
 }: DocOptions = {}): EformsignDocument {
   return {
     id: "d1",
     document_number: "NO-d1",
-    template: { id: "tpl", name: templateName },
+    template: { id: templateId, name: templateName },
     document_name: "김가나 계약서",
     creator: { id: "c", name: "작성자" },
     created_date: 1_700_000_000_000,
@@ -144,7 +159,7 @@ function reviewDoc({
     display_status: displayStatus,
     voided_at: voidedAt ?? null,
     contract_end_date: "2026-12-30",
-    fields: [],
+    fields: customerName ? [{ id: "고객명", value: customerName }] : [],
     next_status: [],
     previous_status: [],
     histories: [],
@@ -165,12 +180,13 @@ function byDataComponent(value: string): HTMLElement | null {
   return document.querySelector(`[data-component="${value}"]`);
 }
 
-function renderContracts(options: DocOptions) {
+function renderContracts(options: DocOptions, additionalDocuments: EformsignDocument[] = []) {
   const doc = reviewDoc(options);
+  const documents = [doc, ...additionalDocuments];
   mockUseInfiniteContracts.mockReturnValue({
-    data: { pages: [{ documents: [doc] }] },
-    documents: [doc],
-    totalRows: 1,
+    data: { pages: [{ documents }] },
+    documents,
+    totalRows: documents.length,
     branchId: "branch-1",
     isLoading: false,
     isSuccess: true,
@@ -182,7 +198,7 @@ function renderContracts(options: DocOptions) {
     refetch: jest.fn().mockResolvedValue(undefined),
     fetchNextPage: jest.fn().mockResolvedValue(undefined),
   });
-  mockGetDocument.mockResolvedValue(doc);
+  mockGetDocument.mockImplementation(async (id: string) => documents.find((item) => item.id === id) ?? doc);
   render(
     <QueryClientProvider client={queryClient}>
       <ContractsPage />
@@ -270,6 +286,30 @@ describe("browser Back in contracts", () => {
     expect(row).toBeVisible();
   });
 
+  it("closes the automation editor sheet and returns to the automation list", async () => {
+    const policies = jest.spyOn(settingsApi, "getContractAutomationPolicies").mockResolvedValue({
+      autoFinalize: { enabled: true, graceDays: 1, maxAttempts: 3 },
+    });
+    try {
+      renderContracts({});
+      expectLayer("closeDetailSheet", false, false);
+      fireEvent.click(screen.getByRole("button", { name: "자동화" }));
+      const row = screen.getByRole("button", { name: "계약 종료일 자동 완료" });
+      fireEvent.click(row);
+      expect(await screen.findByLabelText("실행 시점")).toBeVisible();
+      const close = expectLayer("closeDetailSheet", true, false);
+
+      act(close);
+
+      expectLayer("closeDetailSheet", false, false);
+      expect(sheetIsOpen()).toBe(false);
+      expect(screen.queryByLabelText("실행 시점")).not.toBeInTheDocument();
+      expect(row).toBeVisible();
+    } finally {
+      policies.mockRestore();
+    }
+  });
+
   it("closes only the values editor and holds both layers while saving", async () => {
     mockSaveValues.mockReturnValueOnce(new Promise(() => undefined));
     await openDetail();
@@ -348,6 +388,71 @@ describe("browser Back in contracts", () => {
     expectLayer(callback, false, false);
     expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument();
     expect(sheetIsOpen()).toBe(true);
+  });
+
+  it.each([
+    {
+      title: "최종 확인",
+      callback: "closeFinalizeDialog",
+      templateName: "산모 계약서",
+      templateId: "tpl",
+      dateInput: "261230",
+      endDate: "2026-12-30",
+    },
+    {
+      title: "완료할까요?",
+      callback: "cancelServiceRecordFinalize",
+      templateName: "제공기록지",
+      templateId: "svc-template",
+      dateInput: undefined,
+      endDate: undefined,
+    },
+  ])("holds the $title confirmation while another document's finalize fallback is pending", async ({
+    title, callback, templateName, templateId, dateInput, endDate,
+  }) => {
+    let rejectFallback!: (error: Error) => void;
+    const fallback = new Promise<never>((_resolve, reject) => { rejectFallback = reject; });
+    const finalize = jest.spyOn(eformsignApi, "finalizeHeadless").mockResolvedValueOnce({
+      ok: false, fallbackHint: "iframe", durationMs: 1,
+    });
+    const generate = jest.spyOn(eformsignApi, "generateStaffDocument").mockReturnValueOnce(fallback);
+    mockOpenEventSource.mockResolvedValueOnce({ addEventListener: jest.fn(), close: jest.fn() });
+    try {
+      renderContracts({ templateName, templateId, customerName: "김가나" }, [{
+        ...reviewDoc({ templateName, templateId, customerName: "이나다" }),
+        id: "d2",
+        document_number: "NO-d2",
+        document_name: `이나다 ${templateName}`,
+      }]);
+      fireEvent.click(screen.getByRole("button", { name: templateName }));
+      fireEvent.click(await screen.findByRole("button", { name: /김가나/ }));
+      fireEvent.click(byDataComponent(`${ACTIONS}_sign`)!);
+      const initialConfirm = within(screen.getByRole("dialog", { name: title }));
+      expectLayer(callback, true, false);
+      if (dateInput) {
+        fireEvent.change(initialConfirm.getByLabelText("서비스 종료일"), { target: { value: dateInput } });
+      }
+      fireEvent.click(initialConfirm.getByRole("button", { name: "완료" }));
+      expect(screen.getByRole("heading", { name: "최종 확인 처리 중" })).toBeVisible();
+      await tick();
+      expect(generate).toHaveBeenCalledWith("d1", endDate);
+      expect(screen.queryByRole("heading", { name: "최종 확인 처리 중" })).not.toBeInTheDocument();
+
+      fireEvent.click(sheetClose());
+      fireEvent.click(await screen.findByRole("button", { name: /이나다/ }));
+      fireEvent.click(byDataComponent(`${ACTIONS}_sign`)!);
+      const confirmation = within(screen.getByRole("dialog", { name: title }));
+      expectLayer(callback, true, true);
+      expect(confirmation.getByRole("button", { name: "취소" })).toBeDisabled();
+
+      await act(async () => { rejectFallback(new Error("socket hang up")); });
+
+      expectLayer(callback, true, false);
+      expect(confirmation.getByRole("button", { name: "취소" })).toBeEnabled();
+    } finally {
+      finalize.mockRestore();
+      generate.mockRestore();
+    }
   });
 
   it("closes only the receipt confirmation and holds it while sending", async () => {
