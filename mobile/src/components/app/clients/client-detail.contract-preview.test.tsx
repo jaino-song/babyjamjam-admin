@@ -54,6 +54,7 @@ function mount(props: Partial<ComponentProps<typeof ClientDetailContent>> = {}) 
 }
 
 beforeEach(() => mockUseBackClosesLayer.mockClear());
+const contractPreviewBack = () => mockUseBackClosesLayer.mock.calls.slice(-9)[0];
 
 describe("contract document in the client detail", () => {
   const withContract = { ...client, eDocId: "doc-9", documentStatus: "completed" as Client["documentStatus"], hasSigned: true };
@@ -66,7 +67,7 @@ describe("contract document in the client detail", () => {
   it("opens the document in place of the tabs and returns to them", () => {
     mount({ client: withContract, contractDocument: signedDocument });
     expect(screen.queryByRole("region", { name: "계약서 PDF 미리보기" })).not.toBeInTheDocument();
-    expect(mockUseBackClosesLayer).toHaveBeenLastCalledWith(false, expect.any(Function));
+    expect(contractPreviewBack()).toEqual([false, expect.any(Function)]);
 
     fireEvent.click(screen.getByRole("button", { name: "문서 보기" }));
     const preview = screen.getByRole("region", { name: "계약서 PDF 미리보기" });
@@ -75,7 +76,7 @@ describe("contract document in the client detail", () => {
     expect(screen.queryByRole("navigation", { name: "탭" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("actions")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "문서 보기" })).not.toBeInTheDocument();
-    expect(mockUseBackClosesLayer).toHaveBeenLastCalledWith(true, expect.any(Function));
+    expect(contractPreviewBack()).toEqual([true, expect.any(Function)]);
 
     fireEvent.click(screen.getByRole("button", { name: "고객 상세로 돌아가기" }));
     expect(screen.queryByRole("region", { name: "계약서 PDF 미리보기" })).not.toBeInTheDocument();
@@ -86,9 +87,10 @@ describe("contract document in the client detail", () => {
   it("closes the document when the browser goes back", () => {
     mount({ client: withContract, contractDocument: signedDocument });
     fireEvent.click(screen.getByRole("button", { name: "문서 보기" }));
-    const closeFromBack = mockUseBackClosesLayer.mock.calls.at(-1)?.[1] as () => void;
+    const closeFromBack = contractPreviewBack()[1] as () => void;
     act(() => closeFromBack());
     expect(screen.queryByRole("region", { name: "계약서 PDF 미리보기" })).not.toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "탭" })).toBeInTheDocument();
   });
 });
 

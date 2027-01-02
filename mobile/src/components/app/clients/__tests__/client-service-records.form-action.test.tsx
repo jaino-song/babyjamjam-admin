@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { fetchServiceRecordFormPages } from "@/features/service-records/form/form-pages.api";
 import { encodeTestPng } from "@/features/service-records/form/form-pixels.testing";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { useClientServiceRecords } from "@/hooks/useServiceRecords";
 import type { Client } from "@/lib/client/types";
 import type { ServiceRecordAssignment, ServiceRecordCase, ServiceRecordOverview } from "@babyjamjam/shared/types/service-record";
@@ -10,6 +11,7 @@ import type { ServiceRecordAssignment, ServiceRecordCase, ServiceRecordOverview 
 import { ClientServiceRecords } from "../client-service-records";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/use-back-closes-layer");
 
 const mockUseGetAuthUser = jest.fn();
 const mockUseClientServiceRecords = jest.fn<ServiceRecordOverview | undefined, Parameters<typeof useClientServiceRecords>>();
@@ -95,6 +97,21 @@ const viewButton = () => screen.getByRole("button", { name: VIEW_LABEL });
 const noViewButton = () => expect(screen.queryByRole("button", { name: VIEW_LABEL })).not.toBeInTheDocument();
 const editLink = () => screen.getByRole("link", { name: EDIT_LABEL });
 const viewer = () => screen.getByRole("dialog", { name: "제공기록지 양식" });
+
+it("closes the form viewer on Back and keeps the service records tab", async () => {
+    const viewerBack = () => jest.mocked(useBackClosesLayer).mock.calls.at(-2)!;
+    render(tab());
+    expect(viewerBack()).toEqual([false, expect.any(Function)]);
+    fireEvent.click(viewButton());
+    expect(viewerBack()).toEqual([true, expect.any(Function)]);
+    expect(viewer()).toBeVisible();
+    await screen.findByRole("img", { name: "제공기록지 1쪽" });
+
+    act(() => viewerBack()[1]());
+    expect(viewerBack()[0]).toBe(false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(viewButton()).toBeVisible();
+});
 
 function componentNames(root: Element) {
     const elements = [root, ...root.querySelectorAll("*")];

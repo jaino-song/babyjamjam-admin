@@ -3,10 +3,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { toast } from "@/hooks/use-toast";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { Client } from "@/lib/client/types";
 
 import { ClientDetailContent } from "../client-detail";
 
+jest.mock("@/hooks/use-back-closes-layer");
 jest.mock("@tanstack/react-query", () => ({
   ...jest.requireActual("@tanstack/react-query"),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
@@ -166,6 +168,27 @@ describe("ClientDetailContent 예약 확정 (rule 고객-04)", () => {
   });
 
   describe("confirming", () => {
+    it("closes only the booking confirmation on Back and blocks Back while confirming", () => {
+      const bookingBack = () => jest.mocked(useBackClosesLayer).mock.calls.at(-4)!;
+      const { rerender } = render(<Harness initial={baseClient} />);
+      expect(bookingBack()).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+      act(() => screen.getByRole("button", CONFIRM_BUTTON).click());
+      expect(bookingBack()).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+
+      mockIsPending = true;
+      rerender(<Harness initial={baseClient} />);
+      expect(bookingBack()).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+      act(() => bookingBack()[1]());
+      expect(screen.getByRole("dialog", { name: "예약을 확정할까요?" })).toBeVisible();
+
+      mockIsPending = false;
+      rerender(<Harness initial={baseClient} />);
+      act(() => bookingBack()[1]());
+      expect(bookingBack()[0]).toBe(false);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", CONFIRM_BUTTON)).toBeVisible();
+    });
+
     it("asks first, and cancelling calls nothing", async () => {
       const user = userEvent.setup();
       renderDetail();

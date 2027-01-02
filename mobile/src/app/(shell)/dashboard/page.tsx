@@ -13,6 +13,7 @@ import { formatDashboardDueLabel, type DashboardDueGroup } from "@babyjamjam/sha
 import { dashboardQueryKeys, useDashboardDue } from "@/hooks/useDashboardDue";
 import { clientQueryKeys, useDeleteClient } from "@/hooks/useClients";
 import { useClientMessageHistory } from "@/hooks/useClientMessageHistory";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import type { Client } from "@/lib/client/types";
 import { useLocale } from "@/providers/LocaleProvider";
@@ -131,6 +132,16 @@ export default function DashboardPage() {
     void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
   }, [queryClient]);
   const closeDetail = useCallback(() => setSelectedClient(null), []);
+  const closeFormDialog = useCallback(() => {
+    setFormDialogOpen(false);
+    setEditingClient(null);
+  }, []);
+  const cancelDelete = useCallback(() => setDeleteTargetClientId(null), []);
+
+  useBackClosesLayer(selectedClient !== null, closeDetail);
+  useBackClosesLayer(deleteTargetClientId != null, cancelDelete, { closeDisabled: deleteClient.isPending });
+  useBackClosesLayer(formDialogOpen, closeFormDialog);
+
   const handleEdit = useCallback((c: Client) => {
     setEditingClient(c);
     setFormDialogOpen(true);
@@ -324,19 +335,16 @@ export default function DashboardPage() {
         loading={deleteClient.isPending}
         onOpenChange={(open) => {
           if (!open && !deleteClient.isPending) {
-            setDeleteTargetClientId(null);
+            cancelDelete();
           }
         }}
-        onCancel={() => setDeleteTargetClientId(null)}
+        onCancel={cancelDelete}
         onConfirm={handleDeleteConfirm}
       />
 
       <ClientFormDialog
         open={formDialogOpen}
-        onClose={() => {
-          setFormDialogOpen(false);
-          setEditingClient(null);
-        }}
+        onClose={closeFormDialog}
         client={editingClient}
       />
     </>

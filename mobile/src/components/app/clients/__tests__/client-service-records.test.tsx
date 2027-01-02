@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { ClientServiceRecords } from "../client-service-records";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { useClientServiceRecords } from "@/hooks/useServiceRecords";
 import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
@@ -30,6 +31,7 @@ const TEST_VERIFIED_AT = "2026-07-16T15:10:00+09:00";
 const TEST_EXPIRY = "2026-07-30T20:00:00+09:00";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/use-back-closes-layer");
 jest.mock("@/hooks/useServiceRecords", () => ({
     useClientServiceRecords: (...args: Parameters<typeof useClientServiceRecords>) => ({
         data: mockUseClientServiceRecords(...args), isLoading: false, isError: false,
@@ -541,6 +543,32 @@ describe("ClientServiceRecords", () => {
         });
     });
 
+    it("closes only the resend approval and protects it from Back while sending", async () => {
+        const approvalBack = () => jest.mocked(useBackClosesLayer).mock.calls.at(-1)!;
+        const send = () => screen.getByRole("button", { name: "제공기록지 링크 발송" });
+        const dialog = () => screen.queryByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" });
+        const user = userEvent.setup();
+        renderComponent({ assignments: [createAssignment(2, "sent")] });
+        expect(approvalBack()).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+        await user.click(send());
+        expect(approvalBack()).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+        act(() => approvalBack()[1]());
+        expect(approvalBack()[0]).toBe(false);
+        expect(dialog()).not.toBeInTheDocument();
+        expect(send()).toBeVisible();
+
+        let finish!: (value: unknown) => void;
+        mockMutateAsync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await user.click(send());
+        await user.click(screen.getByRole("button", { name: "메시지 재전송" }));
+        expect(approvalBack()).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+        act(() => approvalBack()[1]());
+        expect(dialog()).toBeVisible();
+        await act(async () => finish({}));
+        expect(dialog()).not.toBeInTheDocument();
+        expect(send()).toBeVisible();
+    });
+
     it("identifies each selected child in the visible and accessible resend question", async () => {
         const user = userEvent.setup();
         const assignment = createAssignment(1, "sent");
@@ -771,6 +799,22 @@ describe("ClientServiceRecords", () => {
         expect(backButton.querySelector("span")).toHaveTextContent("‹");
         expect(screen.getByText("완료")).toBeInTheDocument();
         expect(screen.queryByText("✓ 완료")).not.toBeInTheDocument();
+    });
+
+    it("closes the session detail on Back and keeps the session list", async () => {
+        const back = jest.mocked(useBackClosesLayer);
+        back.mockClear();
+        renderComponent({ assignments: [createAssignment(1, "sent")] });
+        expect(back.mock.calls[0]).toEqual([false, expect.any(Function)]);
+
+        back.mockClear();
+        await userEvent.setup().click(screen.getByRole("button", { name: /1회차/ }));
+        const sessionBack = back.mock.calls[0];
+        expect(sessionBack).toEqual([true, expect.any(Function)]);
+        expect(screen.getByText("1회차 제공기록")).toBeVisible();
+        act(() => sessionBack[1]());
+        expect(screen.queryByText("1회차 제공기록")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /1회차/ })).toBeVisible();
     });
 
     it.each([
