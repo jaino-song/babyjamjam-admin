@@ -3190,6 +3190,45 @@ describe("SbEformsignDocRepository", () => {
         });
     });
 
+    it("selects only provider lookup fields and uses the first schedule per client", async () => {
+        const scheduleFindMany = jest.fn().mockResolvedValue([
+            { clientId: 55, branchId: "branch-1", primaryEmployee: { name: "Newest provider", branchId: "branch-1" } },
+            { clientId: 55, branchId: "branch-1", primaryEmployee: { name: "Older provider", branchId: "branch-1" } },
+        ]);
+        const clients = [
+            { id: 55, name: "Scheduled client", phone: null, endDate: null },
+            { id: 56, name: "Unscheduled client", phone: null, endDate: null },
+        ];
+        eformsignDocModel.findMany.mockResolvedValueOnce(clients.map(({ id }) => ({
+            documentId: `doc-${id}`,
+            clientId: id,
+            stepRecipientName: "",
+            documentKind: "contract",
+            serviceRecordCase: null,
+        }))).mockResolvedValueOnce([]);
+        repository = new SbEformsignDocRepository({
+            eformsign_doc: eformsignDocModel,
+            client: { findMany: jest.fn().mockResolvedValue(clients) },
+            employee_schedule: { findMany: scheduleFindMany },
+        } as unknown as PrismaService);
+
+        const result = await repository.findClientNamesByBranch("branch-1");
+
+        expect(result.map(({ documentId, providerName }) => [documentId, providerName])).toEqual([
+            ["doc-55", "Newest provider"],
+            ["doc-56", null],
+        ]);
+        expect(scheduleFindMany.mock.calls).toStrictEqual([[{
+            where: { clientId: { in: [55, 56] }, branchId: "branch-1", replaced: false },
+            select: {
+                clientId: true,
+                branchId: true,
+                primaryEmployee: { select: { name: true, branchId: true } },
+            },
+            orderBy: { id: "desc" },
+        }]]);
+    });
+
     it("gives the client's end date only to the client's current contract, not to an older one", async () => {
         const listed = [
             { documentId: "contract-new", clientId: 55, stepRecipientName: "", documentKind: "contract", serviceRecordCase: null },

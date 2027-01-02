@@ -785,8 +785,10 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                     branchId: branchid,
                     replaced: false,
                 },
-                include: {
-                    primaryEmployee: true,
+                select: {
+                    clientId: true,
+                    branchId: true,
+                    primaryEmployee: { select: { name: true, branchId: true } },
                 },
                 orderBy: { id: "desc" },
             })
