@@ -138,6 +138,14 @@ finish. All four can run independently after success or failure of the harness
 and skip when the workflow is cancelled. Deferring the two matrix entries frees
 two additional early runner slots.
 
+Backend CI runs `eformsign-backup-raster-mirror-static.test.mjs` after the
+existing static checks and an explicit install and version check of
+`/usr/bin/rclone`. The integration lane continues to discover the other
+deployment Node tests from the same globs and runs them alongside the
+PostgreSQL gates. Local discovery with `backend/deploy/ci/*.test.mjs` includes
+both mirror suites, and the required backend verification still depends on
+both lanes.
+
 The frontend checks matrix runs `jest-1`, `jest-2`, and `static` with up to three
 concurrent jobs. The `static` lane runs Build after the static checks using the
 same checkout and install, removing the need to queue a fourth job. Build runs

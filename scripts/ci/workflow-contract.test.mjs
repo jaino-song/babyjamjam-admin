@@ -775,6 +775,11 @@ test("backend pull requests and merge queues cannot receive the protected cutove
         /^      [A-Z0-9_]+:.*secrets\.AGENT_CUTOVER_MANIFEST_JSON/m,
         `${fileName} must not expose the cutover manifest at job scope`,
     );
+    for (const name of ["Install rclone for static raster mirror contracts", "Run static raster mirror contracts"]) {
+        const matching = steps.filter((step) => stepName(step) === name);
+        assert.equal(matching.length, 1, `${fileName} must define exactly one ${name} step`);
+        assert.deepEqual(secretNames(matching[0]), [], `${name} must run without repository secrets`);
+    }
 });
 
 test("only environment branches trigger push CI and the backend nightly cannot deploy", async () => {
