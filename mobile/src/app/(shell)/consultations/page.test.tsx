@@ -43,8 +43,25 @@ jest.mock("@/hooks/useListInfiniteScroll", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/primitives", () => ({
-  ListCard: ({ beforeFilters, children, count, filters }: { beforeFilters?: React.ReactNode; children: React.ReactNode; count: React.ReactNode; filters: Array<{ label: string; count: string; skeleton?: boolean }> }) => (
-    <div data-component="test-consultations-list-card"><span data-testid="title-count">{count}</span><div data-testid="pills">{filters.map((filter) => <span key={filter.label}>{filter.label}:{filter.skeleton ? "…" : filter.count}</span>)}</div>{beforeFilters}{children}</div>
+  ListCard: ({ beforeFilters, children, count, filters, onFilterChange }: {
+    beforeFilters?: React.ReactNode;
+    children: React.ReactNode;
+    count: React.ReactNode;
+    filters: Array<{ label: string; count: string; skeleton?: boolean }>;
+    onFilterChange: (label: string) => void;
+  }) => (
+    <div data-component="test-consultations-list-card">
+      <span data-testid="title-count">{count}</span>
+      <div data-testid="pills">
+        {filters.map((filter) => (
+          <button type="button" key={filter.label} onClick={() => onFilterChange(filter.label)}>
+            {filter.label}:{filter.skeleton ? "…" : filter.count}
+          </button>
+        ))}
+      </div>
+      {beforeFilters}
+      {children}
+    </div>
   ),
   ListItemRow: ({ name, onClick }: { name: React.ReactNode; onClick?: () => void }) => (
     <button type="button" onClick={onClick}>{name}</button>
@@ -126,10 +143,21 @@ describe("mobile consultations page", () => {
     mockUseConsultationInquiries.mockReturnValue({ data: { data: [], total: 0 }, isLoading: false, isError: false });
     const { container } = render(<ConsultationsPage />);
     expect(screen.getByText("상담 문의가 없습니다.")).toBeInTheDocument();
+    const empty = container.querySelector('[data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_empty"]');
+    expect(empty).toHaveTextContent("상담 문의가 없습니다.");
+    expect(empty).toHaveTextContent("새 문의가 접수되면 여기에 표시됩니다.");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]')).map((el) => el.textContent)).toEqual(["0", "0", "0", "0"]);
     expect(screen.getByTestId("title-count")).toHaveTextContent("0건");
     expect(screen.getByTestId("pills")).toHaveTextContent("전체:0미확인:0확인:0");
+  });
+
+  it("explains what appears in the empty confirmed filter", () => {
+    render(<ConsultationsPage />);
+    fireEvent.click(screen.getByRole("button", { name: "확인:0" }));
+
+    expect(screen.getByText("상담 문의가 없습니다.")).toBeInTheDocument();
+    expect(screen.getByText("확인한 문의가 여기에 표시됩니다.")).toBeInTheDocument();
   });
 
   it("shows a named Spinner status without an alert or empty text during a no-data retry", () => {
@@ -202,6 +230,8 @@ describe("mobile consultations page", () => {
     fireEvent.change(search, { target: { value: "없는 고객" } });
 
     expect(screen.queryByRole("button", { name: "김상담" })).not.toBeInTheDocument();
+    expect(screen.getByText("상담 문의가 없습니다.")).toBeInTheDocument();
+    expect(screen.getByText("다른 검색어로 다시 찾아보세요.")).toBeInTheDocument();
   });
 
   it("does not expose placeholder actions that do not perform real work", () => {

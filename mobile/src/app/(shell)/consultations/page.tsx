@@ -5,7 +5,7 @@ import { CalendarDays, CircleCheck, CircleHelp, MessageCircle } from "lucide-rea
 
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { ListCard, ListCountSkeleton, ListItemRow, ListLoadMoreSentinel, ListRowsSkeleton } from "@/components/app/mobile-redesign/primitives";
-import { StatsBar } from "@/components/app/v3";
+import { ListEmptyState, StatsBar } from "@/components/app/v3";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import {
   MobileSearchBar,
@@ -320,17 +320,16 @@ export default function ConsultationsPage() {
                   isRetrying={isFetching}
                 />
               ) : visibleSections.length === 0 ? (
-                <div
-                  style={{
-                    padding: "32px 16px",
-                    textAlign: "center",
-                    fontSize: "0.82rem",
-                    color: "hsl(var(--v3-text-muted))",
-                  }}
-                  data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_empty"
-                >
-                  상담 문의가 없습니다.
-                </div>
+                <ListEmptyState
+                  name="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_empty"
+                  icon={MessageCircle}
+                  message="상담 문의가 없습니다."
+                  hint={search.trim()
+                    ? "다른 검색어로 다시 찾아보세요."
+                    : activeFilter === "확인"
+                      ? "확인한 문의가 여기에 표시됩니다."
+                      : "새 문의가 접수되면 여기에 표시됩니다."}
+                />
               ) : (
                 <>
                   {visibleSections.map((section) => (

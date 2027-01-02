@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Phone, PhoneIncoming } from "lucide-react";
 
 import {
   FilterPills,
@@ -16,6 +17,7 @@ import { DraftRow, RecordRow } from "@/components/app/call-inbox/CallInboxRows";
 import { CallLogSheet } from "@/components/app/call-inbox/CallLogSheet";
 import { CallReviewSheet } from "@/components/app/call-inbox/CallReviewSheet";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
+import { ListEmptyState } from "@/components/app/v3";
 import {
   useCallRecords,
   useClientDrafts,
@@ -239,12 +241,18 @@ export default function CallsPage() {
                 isRetrying={activeQuery.isFetching}
               />
             ) : loadedCount === 0 ? (
-              <div
-                className="detail-empty-state"
-                data-component={`${LIST_BODY_BASE}_${isQueue ? "queue" : "log"}-empty`}
-              >
-                {isQueue ? "검토할 통화가 없습니다" : "통화 기록이 없습니다"}
-              </div>
+              <ListEmptyState
+                name={`${LIST_BODY_BASE}_${isQueue ? "queue" : "log"}-empty`}
+                icon={isQueue ? PhoneIncoming : Phone}
+                message={isQueue ? "검토할 통화가 없습니다" : "통화 기록이 없습니다"}
+                hint={isQueue
+                  ? "검토가 필요한 통화가 생기면 여기에 표시됩니다."
+                  : searchTerm
+                    ? "다른 검색어로 다시 찾아보세요."
+                    : categoryLabel !== ALL_CATEGORY
+                      ? "다른 분류를 선택해 보세요."
+                      : "녹음된 통화가 처리되면 여기에 표시됩니다."}
+              />
             ) : (
               // display:contents, so the rows stay direct children of the
               // scroll container the reveal measures against.
