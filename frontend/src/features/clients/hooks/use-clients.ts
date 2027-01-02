@@ -304,8 +304,10 @@ export function useClientDocumentSummary() {
       if (!branchId || !isBranchContextAligned(branchId)) {
         throw new Error('Branch selection required');
       }
-      const response = await clientsApi.documentSummary();
-      return response.data;
+      const { data } = await clientsApi.documentSummary();
+      // The filter counts are a side read: a malformed body must not take the client list down.
+      if (!data?.counts || !Array.isArray(data.clients)) throw new Error('Malformed client document summary');
+      return data;
     },
     enabled: branchContextReady,
     staleTime: CLIENT_QUERY_STALE_TIME_MS,

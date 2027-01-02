@@ -139,25 +139,32 @@ export function useInfiniteContracts({
         ...(section ? { section } : {}),
         ...(normalizedSearch ? { search: normalizedSearch } : {}),
       };
-      switch (filterType) {
-        case "in-progress":
-          return await eformsignApi.getInProgressDocuments(params);
-        case "completed":
-          return await eformsignApi.getCompletedDocuments(params);
-        case "expired":
-          return await eformsignApi.getExpiredDocuments(params);
-        case null:
-        default:
-          return await eformsignApi.getAllDocuments({
-            ...params,
-            type: null,
-            // A permanent delete scrubs the contract and leaves a 049 tombstone.
-            // Without this the All tab shows that emptied row back to the user
-            // right after they deleted it; the 기간 만료 tab is where deleted
-            // contracts are meant to appear. Mobile has always sent this.
-            excludeDeleted: true,
-            ...(unlinked ? { unlinked } : {}),
-          });
+      const page = await fetchContractsPage();
+      // A malformed page is a failed load, not something for the list to crash on.
+      if (!Array.isArray(page?.documents)) throw new Error("Malformed contracts page");
+      return page;
+
+      function fetchContractsPage(): Promise<EformsignDocumentsResponse> {
+        switch (filterType) {
+          case "in-progress":
+            return eformsignApi.getInProgressDocuments(params);
+          case "completed":
+            return eformsignApi.getCompletedDocuments(params);
+          case "expired":
+            return eformsignApi.getExpiredDocuments(params);
+          case null:
+          default:
+            return eformsignApi.getAllDocuments({
+              ...params,
+              type: null,
+              // A permanent delete scrubs the contract and leaves a 049 tombstone.
+              // Without this the All tab shows that emptied row back to the user
+              // right after they deleted it; the 기간 만료 tab is where deleted
+              // contracts are meant to appear. Mobile has always sent this.
+              excludeDeleted: true,
+              ...(unlinked ? { unlinked } : {}),
+            });
+        }
       }
     },
     getNextPageParam: getNextContractsPageParam,
