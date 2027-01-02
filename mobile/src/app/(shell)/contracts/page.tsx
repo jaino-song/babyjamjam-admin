@@ -1583,10 +1583,11 @@ export default function ContractsPage() {
               setSelectedDoc(null);
             }}
           />
-          {activeSection === "maternal-contracts" && branchId && isAuthenticated ? (
+          {activeSection === "maternal-contracts" && branchId && (isAuthenticated || isAuthLoading) ? (
             <ContractDocumentJobsNotice
               key={branchId}
               branchId={branchId}
+              enabled={isAuthenticated}
               onContractsChanged={refreshContractsFromEvent}
               data-component="mobile_contracts_detail-sheet_stack_list-page_content_document-jobs"
             />

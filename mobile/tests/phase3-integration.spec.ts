@@ -535,7 +535,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     });
 
     await page.goto("/messages/history");
-    await expect(page.locator('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveCount(3, { timeout: 10_000 });
+    await expect(page.locator('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveCount(0, { timeout: 10_000 });
     await expect(page.locator('[data-component$="_zone-past_row-skeleton"]')).toHaveCount(4, { timeout: 10_000 });
     mode = "empty";
     await page.reload();

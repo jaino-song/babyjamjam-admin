@@ -7,6 +7,7 @@ import EditSystemTemplatePage from "../system-templates/[templateKey]/page";
 import NewTemplatePage from "../templates/new/page";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import type { BranchRoleAuthQuery } from "@/lib/auth/branch-role-policy";
+import { rememberLayoutCount } from "@/lib/layout-count-hint";
 import { settingsApi } from "@/services/api";
 
 const mockBack = jest.fn();
@@ -82,6 +83,8 @@ function holdApproval() {
 
 describe("MessagesPermissionGuard", () => {
   beforeEach(() => {
+    window.localStorage.clear();
+    document.cookie = "selected_branch_id=; Max-Age=0; path=/";
     mockBack.mockClear();
     mockPush.mockClear();
     mockReplace.mockClear();
@@ -536,6 +539,24 @@ describe("MessagesPermissionGuard", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  it.each([[null, 0], [2, 2]] as const)("reserves upcoming history rows during approval with hint %s", async (hint, rows) => {
+    mockPathname = "/messages/history";
+    const branch = "qa-branch";
+    document.cookie = `selected_branch_id=${branch}; path=/`;
+    if (hint !== null) rememberLayoutCount(`messages-upcoming:${branch}`, hint);
+    const approve = holdApproval();
+
+    const { container } = renderGuard();
+
+    expect(screen.getByRole("status", { name: "메시지 발송 권한 확인 중" })).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-component*="_body_upcoming_row-"][data-source-component="MessageHistoryRowSkeleton"]')).toHaveLength(rows);
+    expect(container.querySelectorAll('[data-component*="_body_past_row-"][data-source-component="MessageHistoryRowSkeleton"]')).toHaveLength(4);
+    expect(screen.queryByTestId("messages-route-child")).not.toBeInTheDocument();
+
+    await approve();
+    expect(await screen.findByTestId("messages-route-child")).toBeInTheDocument();
+  });
 
   it("gates /messages/history behind sender approval, just like other protected routes", async () => {
     // /messages/history is the merged 발송 예정/발송 기록 screen. It used to be

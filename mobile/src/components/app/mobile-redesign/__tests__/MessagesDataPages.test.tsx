@@ -16,6 +16,9 @@ import {
   useUpcomingMessageTriggerJobs,
 } from "@/features/message-triggers/hooks/use-message-triggers";
 import { toast } from "@/hooks/use-toast";
+import { readLayoutCountHint, rememberLayoutCount } from "@/lib/layout-count-hint";
+
+import { MessageHistoryRowSkeleton } from "../MessageHistoryRowSkeleton";
 import { MessagesHistoryPage } from "../MessagesDataPages";
 
 // jsdom lacks PointerEvent (the touch tap needs pointerType) and ResizeObserver (Radix Popper).
@@ -57,6 +60,9 @@ const mockUseResendMessageTriggerJob = useResendMessageTriggerJob as jest.Mock;
 const mockUseUpcomingMessageTriggerJobs = useUpcomingMessageTriggerJobs as jest.Mock;
 const mockUseCancelMessageTriggerJob = useCancelMessageTriggerJob as jest.Mock;
 const mockToast = toast as jest.Mock;
+
+const branchId = "qa-branch";
+const upcomingHintKey = `messages-upcoming:${branchId}`;
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -171,12 +177,18 @@ function mockNoResendMutation() {
 
 describe("mobile message data pages (merged 발송 기록 screen)", () => {
   beforeEach(() => {
+    window.localStorage.clear();
+    document.cookie = `selected_branch_id=${branchId}; path=/`;
     mockUseMessageHistory.mockReturnValue({ data: [], isLoading: false, isError: false });
     mockUseUpcomingMessageTriggerJobs.mockReturnValue({ data: [], isLoading: false, isError: false });
     mockNoCancelMutation();
     mockNoRetryMutation();
     mockNoResendMutation();
     mockToast.mockReset();
+  });
+
+  afterEach(() => {
+    document.cookie = "selected_branch_id=; Max-Age=0; path=/";
   });
 
   it("shows the Korean fallback in a failed upcoming job for an English-only reason", () => {
@@ -349,11 +361,41 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     expect(screen.queryByText("표시할 메시지가 없습니다.")).not.toBeInTheDocument();
     expect(container.querySelector('[data-component$="_zone-upcoming"]')).toBeInTheDocument();
     expect(container.querySelector('[data-component$="_zone-past"]')).toBeInTheDocument();
-    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(0);
+    expect(container.querySelector('[data-component$="_zone-upcoming_header_count"]')).toHaveAttribute("data-source-component", "ListCountSkeleton");
     expect(container.querySelectorAll('[data-component$="_zone-past_row-skeleton"]')).toHaveLength(4);
     expect(screen.getByRole("status")).toHaveTextContent("불러오고 있습니다");
     // The filter pills must not publish confident zeros next to skeletons.
     expect(container.querySelectorAll('.filter-pill-skeleton')).toHaveLength(5);
+  });
+
+  it.each([[2, 2], [9, 6]])("reserves upcoming rows from a remembered %i, showing %i skeletons", (hint, rows) => {
+    rememberLayoutCount(upcomingHintKey, hint);
+    mockUseUpcomingMessageTriggerJobs.mockReturnValue({ isLoading: true, isError: false, data: undefined });
+
+    const { container } = render(<MessagesHistoryPage />);
+
+    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(rows);
+    expect(container.querySelector('[data-component$="_zone-upcoming_header_count"]')).toHaveAttribute("data-source-component", "ListCountSkeleton");
+  });
+
+  it("remembers the number of SMS jobs after the upcoming request resolves", () => {
+    mockUseUpcomingMessageTriggerJobs.mockReturnValue({ isLoading: true, isError: false, data: undefined });
+    const { rerender } = render(<MessagesHistoryPage />);
+    expect(readLayoutCountHint(upcomingHintKey)).toBeNull();
+
+    mockUseUpcomingMessageTriggerJobs.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: [
+        cancelableJob,
+        manualScheduledJob,
+        { ...cancelableJob, id: "non-sms", templateKey: "NON_SMS_TEMPLATE" },
+      ],
+    });
+    rerender(<MessagesHistoryPage />);
+
+    expect(readLayoutCountHint(upcomingHintKey)).toBe(2);
   });
 
   it("shows a zone's error message with no fabricated count", () => {
@@ -423,7 +465,8 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     expect(screen.getByRole("alert").querySelector('[data-slot="description"]')).toHaveTextContent("메시지 발송 기록이 100페이지");
     expect(container.querySelector('[data-component$="_zone-past_header_count"]')).not.toBeInTheDocument();
     expect(container.querySelectorAll('[data-component$="_zone-past_row-skeleton"]')).toHaveLength(0);
-    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(0);
+    expect(container.querySelector('[data-component$="_zone-upcoming_header_count"]')).toHaveAttribute("data-source-component", "ListCountSkeleton");
   });
 
   it("uses a safe Korean fallback for transient history diagnostics", () => {
@@ -510,7 +553,7 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const { container } = render(<MessagesHistoryPage />);
 
     expect(screen.getByText(/김문자/)).toBeInTheDocument();
-    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(0);
     expect(container.querySelectorAll('[data-component$="_zone-past_row-skeleton"]')).toHaveLength(0);
     expect(container.querySelector('[data-component$="_zone-past_header_count"]')).toHaveTextContent("1건");
     expect(container.querySelectorAll('.filter-pill-skeleton')).toHaveLength(2);
@@ -548,8 +591,9 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("불러오고 있습니다");
     expect(container.querySelectorAll('.filter-pill-skeleton')).toHaveLength(5);
-    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-component$="_zone-upcoming_row-skeleton"]')).toHaveLength(0);
     expect(container.querySelectorAll('[data-component$="_zone-past_row-skeleton"]')).toHaveLength(4);
+    expect(container.querySelector('[data-component$="_zone-upcoming_header_count"]')).toHaveAttribute("data-source-component", "ListCountSkeleton");
   });
 
   it.each(["upcoming", "past"] as const)("keeps healthy %s rows and count during its sibling's cold retry", async (zone) => {
@@ -699,6 +743,21 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
 
     expect(rowCopy).toHaveClass("message-data-row-copy-split");
     expect(statusBadge?.parentElement).toHaveClass("message-data-status-group");
+  });
+
+  it("mirrors the past row's split layout and metadata in its skeleton", () => {
+    const { container } = render(
+      <MessageHistoryRowSkeleton dataComponent="mobile_messages_history_row-skeleton" variant="past" />,
+    );
+
+    const copy = container.querySelector(".message-data-row-copy-split");
+    expect(copy).toBeInTheDocument();
+    const statusGroups = copy?.querySelectorAll(".message-data-status-group");
+    const meta = copy?.querySelectorAll(".message-data-row-meta");
+    expect(statusGroups).toHaveLength(1);
+    expect(statusGroups?.[0].querySelectorAll('[data-slot="skeleton"]')).toHaveLength(1);
+    expect(meta).toHaveLength(1);
+    expect(meta?.[0].querySelectorAll('[data-slot="skeleton"]')).toHaveLength(2);
   });
 
   it("shows the recipient before the sent date on one metadata row", () => {
