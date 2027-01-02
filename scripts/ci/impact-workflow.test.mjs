@@ -834,6 +834,25 @@ function mobileUnitOwnershipAtBase(text) {
   return text.replace(job, () => projected);
 }
 
+function fullFlowPostgresAtBase(text, id) {
+  const job = jobText(text, id);
+  assert.ok(job, `${id}: expected job`);
+  const target = id === 'baby-record-message-groups'
+    ? '-U bjj_revision_test -d ${{ matrix.database }}'
+    : '-U postgres';
+  const options = (host, interval, retries) => [
+    '        options: >-',
+    `          --health-cmd "pg_isready ${host}${target}"`,
+    `          --health-interval ${interval}`,
+    '          --health-timeout 5s',
+    `          --health-retries ${retries}`,
+    '',
+  ].join('\n');
+  const current = options('-h 127.0.0.1 ', '1s', 50);
+  assert.equal(job.split(current).length, 2, `${id}: exactly one expected PostgreSQL health options block`);
+  return text.replace(job, () => job.replace(current, () => options('', '5s', 10)));
+}
+
 for (const [file, ids] of Object.entries({
   'shared-contracts-ci.yml': ['shared-contracts'],
   'backend-ci.yml': ['auth-e2e'],
@@ -843,7 +862,8 @@ for (const [file, ids] of Object.entries({
 })) test(`${file}: bounded retries change only the designated shallow checkouts and their upload guards`, () => {
   const current = readRaw(file);
   const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
-  const expected = file === 'backend-full-flow-ci.yml'
+  const fullFlow = file === 'backend-full-flow-ci.yml';
+  const expected = fullFlow
     ? before.replace('  baby-record-message-groups:\n',
       '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
     : before;
@@ -869,11 +889,37 @@ for (const [file, ids] of Object.entries({
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
       }
     } else {
-      const historical = file === 'mobile-unit-ci.yml' ? mobileUnitOwnershipAtBase(projected) : projected;
+      const historical = fullFlow
+        ? ids.reduce(fullFlowPostgresAtBase, projected)
+        : file === 'mobile-unit-ci.yml' ? mobileUnitOwnershipAtBase(projected) : projected;
       assert.equal(historical, expected, `${file} workflow snapshot`);
     }
   };
   assertSnapshot(current);
+  if (fullFlow) {
+    for (const id of ids) {
+      const job = jobText(current, id);
+      const mutations = [
+        ['pg_isready -h 127.0.0.1', 'pg_isready -h localhost'],
+        ['pg_isready -h 127.0.0.1', 'pg_isready'],
+        ['--health-interval 1s', '--health-interval 5s'],
+        ['--health-timeout 5s', '--health-timeout 1s'],
+        ['--health-retries 50', '--health-retries 10'],
+      ];
+      if (id === 'baby-record-message-groups') {
+        mutations.push(
+          [' -d ${{ matrix.database }}', ' -d throwaway_baby_send_work'],
+          [' -d ${{ matrix.database }}', ''],
+        );
+      }
+      for (const [original, replacement] of mutations) {
+        assert.equal(job.split(original).length, 2, `${id}: one mutation target for ${original}`);
+        const changed = current.replace(job, () => job.replace(original, () => replacement));
+        assert.throws(() => assertSnapshot(changed), /expected PostgreSQL health options block/,
+          `${id}: reject replacing ${original} with ${JSON.stringify(replacement)}`);
+      }
+    }
+  }
   if (file === 'mobile-unit-ci.yml') {
     for (const [line, replacement, error] of [
       ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],
