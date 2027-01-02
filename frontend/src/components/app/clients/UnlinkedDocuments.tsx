@@ -205,8 +205,10 @@ function UnlinkedDocumentCard({
     );
     const category = getStatusCategory(document.current_status?.status_type);
     const isVoided = document.display_status === "voided";
-    // An expired or voided contract has nothing left to do for a client.
-    const isLinkable = !isVoided && category !== "expired";
+    // An expired or voided contract registers nobody. Linking to an existing client follows the
+    // server's confirmation instead: it also covers a contract whose cancellation is only requested.
+    const canRegister = !isVoided && category !== "expired";
+    const canLink = !isVoided && confirmation?.canConfirm === true;
     const canReRequest = !isVoided && canReRequestStatus(document.current_status);
 
     return (
@@ -220,7 +222,7 @@ function UnlinkedDocumentCard({
                 </span>
             )}
         >
-            {isLinkable ? (
+            {canRegister || confirmation ? (
                 <p data-component={`${dataComponent}_guide`} className="mt-3 text-sm text-v3-text-muted">
                     {confirmation
                         ? `전화번호가 같은 ${confirmation.client.name} 님이 있어요. ${describeLinkConfirmDifferences(confirmation.differences)}`
@@ -243,7 +245,7 @@ function UnlinkedDocumentCard({
                     <Eye className="h-4 w-4" aria-hidden="true" />
                     문서 보기
                 </Button>
-                {isLinkable && confirmation?.canConfirm ? (
+                {canLink ? (
                     <Button
                         type="button"
                         variant="positive"
@@ -258,7 +260,7 @@ function UnlinkedDocumentCard({
                         {confirmation.client.name} 님에게 연결
                     </Button>
                 ) : null}
-                {isLinkable ? (
+                {canRegister ? (
                     <Button
                         type="button"
                         variant={confirmation ? "neutral" : "positive"}

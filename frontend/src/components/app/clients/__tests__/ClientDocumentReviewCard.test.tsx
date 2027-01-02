@@ -239,6 +239,18 @@ describe("ClientDocumentReviewCard: 재요청과 삭제", () => {
         await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["eformsign-docs", "client"] }));
     });
 
+    it("explains a locked re-request when refreshing an already loaded document fails", async () => {
+        getDocument.mockResolvedValue(pendingDetail);
+        renderCard({ doc: pendingRow });
+        await waitFor(() => expect(queryClient.getQueryData(contractDetailQueryKey("doc-1"))).toBeDefined());
+        getDocument.mockRejectedValue(new Error("down"));
+        fireEvent.click(screen.getByRole("button", { name: "재요청" }));
+        const dialog = await screen.findByRole("dialog");
+        await act(async () => { await queryClient.refetchQueries({ queryKey: contractDetailQueryKey("doc-1") }); });
+        expect(await within(dialog).findByText("문서의 최신 상태를 불러오지 못했습니다")).toBeInTheDocument();
+        expect(within(dialog).getByRole("button", { name: "재요청" })).toBeDisabled();
+    });
+
     it("offers no re-request once the document is under review, voided or archived", () => {
         const { unmount } = renderCard();
         expect(screen.queryByRole("button", { name: "재요청" })).not.toBeInTheDocument();

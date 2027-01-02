@@ -101,6 +101,16 @@ export function DocumentReRequestDialog({
             {customerName} 님에게 전자문서 작성을 재요청 할까요?
           </DialogDescription>
         </DialogHeader>
+        {/* Also above an already loaded form: a failed refresh is what keeps its button locked. */}
+        {detailError ? (
+          <QueryErrorState
+            dataComponent={`${dataComponent}_detail-error`}
+            size="inline"
+            title="문서의 최신 상태를 불러오지 못했습니다"
+            onRetry={detailError.onRetry}
+            isRetrying={detailError.isRetrying}
+          />
+        ) : null}
         {detail ? (
           <ReRequestForm
             dataComponent={dataComponent}
@@ -113,15 +123,7 @@ export function DocumentReRequestDialog({
               if (isRenderedDetailSettled()) mutation.mutate(variables);
             }}
           />
-        ) : detailError ? (
-          <QueryErrorState
-            dataComponent={`${dataComponent}_detail-error`}
-            size="inline"
-            title="문서의 최신 상태를 불러오지 못했습니다"
-            onRetry={detailError.onRetry}
-            isRetrying={detailError.isRetrying}
-          />
-        ) : (
+        ) : detailError ? null : (
           <LoadingState label="불러오는 중" data-component={`${dataComponent}_loading`} />
         )}
       </DialogContent>

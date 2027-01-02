@@ -136,3 +136,11 @@ it("never calls a failed load empty", async () => {
     expect(screen.queryByText(/0건/)).not.toBeInTheDocument();
     await waitFor(() => expect(getLinkConfirmations).toHaveBeenCalled());
 });
+
+it("still links a contract whose cancellation is only requested, without registering a new client", async () => {
+    getLinkConfirmations.mockResolvedValue([confirmation(true)]);
+    mockUseInfiniteContracts.mockReturnValue(result([document("a", { current_status: { status_type: "040", step_type: "05" } })]));
+    renderPanel();
+    expect(await screen.findByRole("button", { name: "QA-이서연 님에게 연결" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /고객 등록/ })).not.toBeInTheDocument();
+});
