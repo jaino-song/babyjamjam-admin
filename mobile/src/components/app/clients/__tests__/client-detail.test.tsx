@@ -26,9 +26,9 @@ import type { EformsignDocument } from "@/lib/eformsign/types";
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/use-back-closes-layer");
 
-const backLayers = { menu: 1, message: 2, retry: 3, void: 4, reset: 6, resetResult: 7, receipt: 8 } as const;
+const backLayers = { message: 1, retry: 2, void: 3, reset: 5, resetResult: 6, receipt: 7 } as const;
 const backLayer = (layer: keyof typeof backLayers) =>
-  jest.mocked(useBackClosesLayer).mock.calls.slice(-9)[backLayers[layer]];
+  jest.mocked(useBackClosesLayer).mock.calls.slice(-8)[backLayers[layer]];
 
 const mockRetryHistory = jest.fn();
 const mockResendJob = jest.fn();
@@ -533,6 +533,7 @@ function renderDetail(
   contractDocument: EformsignDocument | null = null,
   detailClient: Client = client,
   activeTab: DetailTabId = "basic",
+  onEdit = jest.fn(),
 ) {
   return render(
     <ClientDetailContent
@@ -543,7 +544,7 @@ function renderDetail(
       onTabChange={jest.fn()}
       onMessage={jest.fn()}
       onIssueContract={jest.fn()}
-      onEdit={jest.fn()}
+      onEdit={onEdit}
       onDelete={jest.fn()}
       onClientUpdated={jest.fn()}
     />,
@@ -1102,18 +1103,34 @@ describe("ClientDetailContent", () => {
     expect(within(dialog).getByRole("button", { name: "전송" })).toBeDisabled();
   });
 
-  it("closes the customer options menu on Back", async () => {
-    renderDetail();
-    expect(backLayer("menu")).toEqual([false, expect.any(Function)]);
-    const trigger = screen.getByRole("button", { name: "고객 옵션" });
-    await userEvent.setup().click(trigger);
-    expect(backLayer("menu")).toEqual([true, expect.any(Function)]);
-    expect(screen.getByRole("menu")).toBeVisible();
+  it("edits a customer from the options menu without traversing history", async () => {
+    const realHook = jest.requireActual<typeof import("@/hooks/use-back-closes-layer")>("@/hooks/use-back-closes-layer");
+    realHook.resetBackClosesLayerForTests();
+    window.history.replaceState(null, "");
+    jest.mocked(useBackClosesLayer).mockImplementation(realHook.useBackClosesLayer);
+    const go = jest.spyOn(window.history, "go").mockImplementation(() => undefined);
+    jest.useFakeTimers();
+    const onEdit = jest.fn();
+    const { unmount } = renderDetail(null, client, "basic", onEdit);
 
-    act(() => backLayer("menu")[1]());
-    expect(backLayer("menu")[0]).toBe(false);
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(trigger).toBeVisible();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      await user.click(screen.getByRole("button", { name: "고객 옵션" }));
+      await user.click(screen.getByRole("menuitem", { name: "수정" }));
+      act(() => jest.runOnlyPendingTimers());
+
+      expect(onEdit).toHaveBeenCalledTimes(1);
+      expect(onEdit).toHaveBeenCalledWith(client);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(go).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      realHook.resetBackClosesLayerForTests();
+      window.history.replaceState(null, "");
+      jest.mocked(useBackClosesLayer).mockReset();
+      go.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it.each([false, true])("uses receipt dismiss for Back with pending=%s", async (pending) => {
@@ -1125,7 +1142,7 @@ describe("ClientDetailContent", () => {
       await user.click(screen.getByRole("button", { name: "고객 옵션" }));
       await user.click(screen.getByRole("menuitem", { name: /본인부담금 영수증 발송/ }));
       const dialog = screen.getByRole("dialog", { name: "본인부담금 영수증 발송" });
-      expect(backLayer("menu")[0]).toBe(false);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
       expect(backLayer("receipt")).toEqual([true, expect.any(Function), { closeDisabled: pending }]);
 
       act(() => backLayer("receipt")[1]());

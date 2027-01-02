@@ -54,7 +54,7 @@ function mount(props: Partial<ComponentProps<typeof ClientDetailContent>> = {}) 
 }
 
 beforeEach(() => mockUseBackClosesLayer.mockClear());
-const contractPreviewBack = () => mockUseBackClosesLayer.mock.calls.slice(-9)[0];
+const contractPreviewBack = () => mockUseBackClosesLayer.mock.calls.slice(-8)[0];
 
 describe("contract document in the client detail", () => {
   const withContract = { ...client, eDocId: "doc-9", documentStatus: "completed" as Client["documentStatus"], hasSigned: true };

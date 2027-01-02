@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { User, Users, Workflow } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -8,7 +9,7 @@ import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-ind
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { useServiceRecordMissingClients } from "@/features/clients/hooks/use-clients";
-import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
+import { runAfterLayerRelease, useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { useInfiniteClients } from "@/hooks/useInfiniteClients";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { Client } from "@/lib/client/types";
@@ -110,12 +111,18 @@ function hasContractRequiredBadge(c: Client): boolean {
 export default function ClientsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const selectedClientIdFromParam = parsePositiveIntQueryParam(searchParams.get("id"));
+  const clientIdFromUrl = parsePositiveIntQueryParam(searchParams.get("id"));
 
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const [dismissedClientId, setDismissedClientId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<string>(ALL_FILTER);
   const [activeSection, setActiveSection] = useState<ClientSectionId>("list");
+
+  if (dismissedClientId !== null && dismissedClientId !== clientIdFromUrl) {
+    setDismissedClientId(null);
+  }
+  const selectedClientIdFromParam = clientIdFromUrl === dismissedClientId ? null : clientIdFromUrl;
 
   useEffect(() => {
     document.body.classList.add("mobile-clients-route");
@@ -139,15 +146,24 @@ export default function ClientsPage() {
   const isClientsFetching = isLoading || (isFetching && allClients.length === 0);
 
   const handleCloseDetailSheet = () => {
-    setSelectedClient(null);
-    if (selectedClientIdFromParam !== null) {
-      router.replace("/clients");
+    if (clientIdFromUrl === null) {
+      setSelectedClient(null);
+      return;
     }
+    if (clientIdFromUrl === dismissedClientId) return;
+
+    // Deletion also closes the sheet after an await. Commit the close so its inner layers
+    // release their entries before replacing the linked URL.
+    flushSync(() => {
+      setSelectedClient(null);
+      setDismissedClientId(clientIdFromUrl);
+    });
+    runAfterLayerRelease(() => router.replace("/clients"));
   };
 
   // A client opened by a tap has no URL of its own, so Back would leave the screen. A client opened
   // from a link (?id=) already has its own history entry.
-  useBackClosesLayer(selectedClient !== null && selectedClientIdFromParam === null, handleCloseDetailSheet);
+  useBackClosesLayer(selectedClient !== null && clientIdFromUrl === null, handleCloseDetailSheet);
 
   const handleClientUpdated = (updatedClient: Client) => {
     if (selectedClientIdFromParam !== null && updatedClient.id !== selectedClientIdFromParam) return;

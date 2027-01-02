@@ -916,9 +916,7 @@ export function ClientDetailContent({
   const confirmBookingMutation = useConfirmBooking();
   const confirmBookingInFlightRef = useRef(false);
   const [confirmBookingOpen, setConfirmBookingOpen] = useState(false);
-  const [clientMenuOpen, setClientMenuOpen] = useState(false);
 
-  const closeClientMenu = () => setClientMenuOpen(false);
   const closeMessageDetail = () => setSelectedEntry(null);
   const closeMessageRetry = () => {
     if (!isRetryingMessage) setMessageRetryTarget(null);
@@ -938,7 +936,6 @@ export function ClientDetailContent({
   const isResetConfirmOpen = resetLinkTarget?.clientId === client.id;
   const isResetResultOpen = resetResult !== null;
 
-  useBackClosesLayer(clientMenuOpen, closeClientMenu);
   useBackClosesLayer(panelTab === "message" && selectedLog !== null, closeMessageDetail);
   useBackClosesLayer(isMessageRetryOpen, closeMessageRetry, { closeDisabled: isRetryingMessage });
   useBackClosesLayer(isVoidConfirmOpen, closeVoidConfirm, { closeDisabled: isVoidingContract });
@@ -1358,7 +1355,7 @@ export function ClientDetailContent({
           ? { icon: <TriangleAlert aria-hidden="true" />, content: SERVICE_RECORD_OVERDUE_NOTICE }
           : null}
         menu={
-          <DropdownMenu modal={false} open={clientMenuOpen} onOpenChange={setClientMenuOpen}>
+          <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
