@@ -376,11 +376,37 @@ describe("middleware API route protection", () => {
       "auth_token=expired; refresh_token=current; selected_branch_id=branch-1",
     ));
 
-    expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("http://localhost/clients");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("location")).toBeNull();
     expect(response.headers.get("retry-after")).toBe("1");
     expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const body = await response.text();
+    expect(body).toContain('http-equiv="refresh"');
+    expect(body).toContain("로그인 상태를 확인하고 있어요");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     fetchMock.mockRestore();
+  });
+
+  it("returns the waiting page for a protected page POST during concurrent refresh", async () => {
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ code: "AUTH_REFRESH_REPLAY_CONCURRENT" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const response = await middleware(createRequest(
+      "/clients",
+      "refresh_token=current; selected_branch_id=branch-1",
+      "POST",
+    ));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("set-cookie")).toBeNull();
+    await expect(response.text()).resolves.toContain('http-equiv="refresh" content="1"');
   });
 
   describe("backend unavailable during session refresh", () => {
@@ -442,6 +468,21 @@ describe("middleware API route protection", () => {
         fetchMock.mockRestore();
       },
     );
+
+    it("signs the user out when the refresh endpoint rejects a reused token", async () => {
+      expiredAccessToken();
+      jest.spyOn(global, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ code: "AUTH_REFRESH_REUSED" }), { status: 401 }),
+      );
+
+      const response = await middleware(createRequest("/clients", "auth_token=expired; refresh_token=current; selected_branch_id=branch-1"));
+
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe("http://localhost/login");
+      const setCookie = response.headers.get("set-cookie") ?? "";
+      expect(setCookie).toContain("auth_token=;");
+      expect(setCookie).toContain("refresh_token=;");
+    });
 
     it("keeps the session cookies when the login page cannot refresh because the backend is unavailable", async () => {
       expiredAccessToken();

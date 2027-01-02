@@ -9,6 +9,7 @@ import {
   getRefreshSessionMaxAgeSeconds,
 } from "@/lib/auth/session-policy";
 import { tryLocalAutoLogin } from "@/lib/auth/local-auto-login";
+import { createAuthRefreshPendingResponse } from "@/lib/auth/refresh-pending-response";
 import { createAuthServiceUnavailableResponse } from "@/lib/auth/service-unavailable-response";
 
 interface TokenPayload {
@@ -403,10 +404,12 @@ export async function middleware(request: NextRequest) {
 
   if (needsRefresh && refreshToken) {
     const refreshAttempt = await tryRefreshAuthSession(refreshToken);
+    // Browsers follow redirects immediately despite Retry-After, so a stale
+    // cookie would keep looping until the browser's redirect limit.
     if (refreshAttempt?.kind === "concurrent") {
       const response = isApiRoute(pathname)
         ? apiCodeResponse("AUTH_REFRESH_REPLAY_CONCURRENT", "Authentication refresh already in progress", 409)
-        : NextResponse.redirect(request.nextUrl);
+        : createAuthRefreshPendingResponse();
       response.headers.set("Retry-After", "1");
       return response;
     }
