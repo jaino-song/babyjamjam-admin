@@ -451,7 +451,7 @@ function assertMobileUnitFallback(workflow) {
     assert.deepEqual(report?.filter(Boolean), [
         "      - name: Report Mobile CI Jest ownership",
         "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
-        `        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
+        `        run: echo 'Mobile CI owns all mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
     ], "report ownership only after successful delegation");
 }
 
@@ -479,7 +479,7 @@ test("standalone mobile contract rejects weakening ownership and fallback checks
     }
 });
 
-test("Mobile CI runs two parallel lanes with both Jest shards when selected", async () => {
+test("Mobile CI runs all three Jest shards on their assigned lanes when selected", async () => {
     const fileName = "mobile-ci.yml";
     const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
     const impact = jobBlock(workflow, "impact", fileName).join("\n");
@@ -498,14 +498,14 @@ test("Mobile CI runs two parallel lanes with both Jest shards when selected", as
         "    strategy:",
         "      fail-fast: false",
         "      matrix:",
-        "        lane: [static, build]",
+        "        lane: [jest, static, build]",
     ], "Mobile CI must run the exact matrix without exclusions or fail-fast");
 
     const staticGateNames = ["Type check", "Type check shared package", "Lint", "data-component re-entry guard",
         "UI architecture gate", "e2e copy drift gate"];
     assert.deepEqual(steps.map(stepName), [
         "unnamed step", "Setup pnpm", "Setup Node.js", "Install dependencies", ...staticGateNames,
-        "Unit tests (2/2)", "Unit tests (1/2)", "Build",
+        "Unit tests (1/3)", "Unit tests (3/3)", "Unit tests (2/3)", "Build",
     ], "Mobile CI must set up each lane once and run its checks in order");
 
     const checkout = steps.find((step) => step.some((line) => line.includes("actions/checkout@")));
@@ -531,18 +531,19 @@ test("Mobile CI runs two parallel lanes with both Jest shards when selected", as
     }
     const afterInstall = (lane) => `        if: \${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == '${lane}' }}`;
     const shards = steps.filter((step) => stepName(step).startsWith("Unit tests"));
-    assert.equal(shards.length, 2, "Mobile CI must define exactly two Jest shards");
+    assert.equal(shards.length, 3, "Mobile CI must define exactly three Jest shards");
     for (const [step, shard, condition] of [
-        [shards[0], 2, afterInstall("static")],
-        [shards[1], 1, "        if: matrix.lane == 'build'"],
+        [shards[0], 1, "        if: matrix.lane == 'jest'"],
+        [shards[1], 3, afterInstall("static")],
+        [shards[2], 2, "        if: matrix.lane == 'build'"],
     ]) {
         assert.deepEqual(contentLines(step), [
-            `      - name: Unit tests (${shard}/2)`,
+            `      - name: Unit tests (${shard}/3)`,
             condition,
-            `        run: pnpm --filter ./mobile test --shard=${shard}/2`,
+            `        run: pnpm --filter ./mobile test --shard=${shard}/3`,
             "        env:",
             "          CI: true",
-        ], `Mobile CI Jest shard ${shard}/2 must use its exact predicate, command, and CI env`);
+        ], `Mobile CI Jest shard ${shard}/3 must use its exact predicate, command, and CI env`);
     }
     const build = steps.find((step) => stepName(step) === "Build");
     assert.deepEqual(contentLines(build), [
@@ -551,7 +552,7 @@ test("Mobile CI runs two parallel lanes with both Jest shards when selected", as
         "        env:",
         "          NEXT_PUBLIC_API_BASE_URL: https://ci-build.invalid",
         "        run: pnpm --filter ./mobile run build",
-    ], "Mobile CI must build after the first Jest shard, including after a test failure");
+    ], "Mobile CI must build after Jest shard 2/3, including after a test failure");
 
     const verify = jobBlock(workflow, "verify", fileName);
     assert.ok(verify.includes("    name: type-check · lint · test · build"));
