@@ -23,6 +23,7 @@ import {
     usePushNotification,
     Notification,
 } from "@/hooks/usePushNotification";
+import { runAfterLayerRelease, useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { format } from "date-fns";
 import { ko } from "date-fns/locale";
 import { FilteredClientsDialog } from "./FilteredClientsDialog";
@@ -233,7 +234,7 @@ export function NotificationBell({
                 }
                 setDialogOpen(true);
             } else {
-                router.push(url);
+                runAfterLayerRelease(() => router.push(url));
             }
             return;
         }
@@ -248,6 +249,9 @@ export function NotificationBell({
         setDialogFilterType(null);
         setDialogClientId(undefined);
     };
+
+    useBackClosesLayer(isOpen, () => handleOpenChange(false));
+    useBackClosesLayer(dialogOpen, handleDialogClose);
 
     const handleMarkAllAsRead = () => {
         markAllAsRead.mutate();

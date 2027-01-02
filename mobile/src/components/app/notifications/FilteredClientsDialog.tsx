@@ -24,6 +24,7 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { useFilteredClients, useClient, useDeleteClient } from "@/hooks/useClients";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { Client, DocumentStatus } from "@/lib/client/types";
 import { ClientDetailModal } from "../clients/ClientDetailModal";
 import { ClientFormDialog } from "../clients/ClientFormDialog";
@@ -144,6 +145,20 @@ export function FilteredClientsDialog({
         setEditingClient(null);
     };
 
+    const handleDetailClose = () => setDetailModalOpen(false);
+    const handleDeleteOpenChange = (nextOpen: boolean) => {
+        if (!nextOpen) {
+            setDeleteTargetClientId(null);
+            setDeleteFailureMessage(null);
+        }
+    };
+    const isDetailOpen = open && detailModalOpen;
+    const isFormOpen = open && formDialogOpen;
+    const isDeleteOpen = open && (deleteTargetClientId !== null || deleteFailureMessage !== null);
+    useBackClosesLayer(isDetailOpen, handleDetailClose);
+    useBackClosesLayer(isFormOpen, handleFormDialogClose);
+    useBackClosesLayer(isDeleteOpen, () => handleDeleteOpenChange(false), { closeDisabled: deleteClient.isPending });
+
     return (
         <>
             <Dialog open={open} onOpenChange={(open: boolean) => !open && onClose()}>
@@ -207,27 +222,22 @@ export function FilteredClientsDialog({
 
             <ClientDetailModal
                 data-component="mobile_notifications_filtered-clients_dialog_client-detail-modal"
-                open={detailModalOpen}
-                onClose={() => setDetailModalOpen(false)}
+                open={isDetailOpen}
+                onClose={handleDetailClose}
                 client={selectedClient}
                 onEdit={handleEdit}
                 onDelete={handleDelete}
             />
 
             <ClientFormDialog
-                open={formDialogOpen}
+                open={isFormOpen}
                 onClose={handleFormDialogClose}
                 client={editingClient}
             />
 
             <ApprovalTwoButtonModal
-                open={deleteTargetClientId !== null || deleteFailureMessage !== null}
-                onOpenChange={(nextOpen) => {
-                    if (!nextOpen) {
-                        setDeleteTargetClientId(null);
-                        setDeleteFailureMessage(null);
-                    }
-                }}
+                open={isDeleteOpen}
+                onOpenChange={handleDeleteOpenChange}
                 data-component="mobile_notifications_filtered-clients_dialog_delete-approval"
                 title={shownDeleteFailureMessage ? "삭제하지 못했어요" : "고객을 삭제하시겠습니까?"}
                 description={shownDeleteFailureMessage ?? "삭제한 고객은 목록에서 사라지고 복구할 수 없어요. 고객을 삭제하시겠어요?"}

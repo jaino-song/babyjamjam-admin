@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 
-import { resetBackClosesLayerForTests, useBackClosesLayer } from "../use-back-closes-layer";
+import { resetBackClosesLayerForTests, runAfterLayerRelease, useBackClosesLayer } from "../use-back-closes-layer";
 
 /** Back to the page's own entry, as the browser would leave history. */
 function goBackToPage() {
@@ -95,14 +95,58 @@ describe("useBackClosesLayer", () => {
     expect(closeSheet).toHaveBeenCalledTimes(1);
   });
 
-  it("returns every entry above it when an outer layer closes first", () => {
-    const outer = renderHook(({ open }) => useBackClosesLayer(open, jest.fn()), {
-      initialProps: { open: true },
+  it.each(["Back", "its own control"])("keeps the inner entry until %s closes it", (control) => {
+    const closeOuter = jest.fn();
+    const closeInner = jest.fn();
+    const { rerender } = renderHook(({ outer, inner }) => {
+      useBackClosesLayer(outer, closeOuter);
+      useBackClosesLayer(inner, closeInner);
+    }, {
+      initialProps: { outer: true, inner: true },
     });
-    renderHook(() => useBackClosesLayer(true, jest.fn()));
-    outer.rerender({ open: false });
+    const outerState: unknown = pushSpy.mock.calls[0][0];
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+    rerender({ outer: false, inner: true });
     act(() => { jest.runAllTimers(); });
-    expect(goSpy).toHaveBeenCalledWith(-2);
+    expect(goSpy).not.toHaveBeenCalled();
+    expect(closeInner).not.toHaveBeenCalled();
+
+    if (control === "Back") {
+      window.history.replaceState(outerState, "");
+      firePopState();
+      expect(closeInner).toHaveBeenCalledTimes(1);
+    }
+    rerender({ outer: false, inner: false });
+    act(() => { jest.runAllTimers(); });
+    expect(goSpy.mock.calls).toEqual([[control === "Back" ? -1 : -2]]);
+
+    goBackToPage();
+    expect(window.history.state).toEqual({ kept: true });
+    expect(closeOuter).not.toHaveBeenCalled();
+    expect(closeInner).toHaveBeenCalledTimes(control === "Back" ? 1 : 0);
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns both entries when outer cleanup runs before inner cleanup in the same commit", () => {
+    const close = jest.fn();
+    const { rerender } = renderHook(({ open }) => {
+      useBackClosesLayer(open, close);
+      useBackClosesLayer(open, close);
+    }, { initialProps: { open: true } });
+    const history = [{ kept: true }, ...pushSpy.mock.calls.map(([state]) => state as unknown)];
+    let position = history.length - 1;
+    rerender({ open: false });
+    act(() => { jest.runAllTimers(); });
+
+    expect(goSpy.mock.calls.flat().reduce((sum: number, offset: number) => sum + offset, 0)).toBe(-2);
+    for (const [offset] of goSpy.mock.calls) {
+      position += offset;
+      window.history.replaceState(history[position], "");
+      firePopState();
+    }
+    expect(window.history.state).toEqual({ kept: true });
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(2);
   });
 
   it("returns both entries when an inner layer and its outer layer close together", () => {
@@ -181,6 +225,180 @@ describe("useBackClosesLayer", () => {
     rerender({ open: true, tick: 1 });
     act(() => { jest.runAllTimers(); });
     expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(goSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("layer history coordination", () => {
+  let pushSpy: jest.SpyInstance;
+  let goSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    resetBackClosesLayerForTests();
+    window.history.replaceState({ kept: true }, "");
+    pushSpy = jest.spyOn(window.history, "pushState");
+    goSpy = jest.spyOn(window.history, "go").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    pushSpy.mockRestore();
+    goSpy.mockRestore();
+    jest.useRealTimers();
+  });
+
+  function arriveAt(state: unknown) {
+    window.history.replaceState(state, "");
+    firePopState();
+  }
+
+  it("steps over a released middle entry without closing the outer layer", () => {
+    const closeOuter = jest.fn();
+    const closeMiddle = jest.fn();
+    const closeInner = jest.fn();
+    const { rerender } = renderHook(({ middle }) => {
+      useBackClosesLayer(true, closeOuter);
+      useBackClosesLayer(middle, closeMiddle);
+      useBackClosesLayer(true, closeInner);
+    }, { initialProps: { middle: true } });
+    const [outerState, middleState] = pushSpy.mock.calls.map(([state]) => state as unknown);
+    rerender({ middle: false });
+    act(() => { jest.runAllTimers(); });
+    expect(goSpy).not.toHaveBeenCalled();
+
+    arriveAt(middleState);
+    expect(goSpy.mock.calls).toEqual([[-1]]);
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    arriveAt(outerState);
+    expect(closeMiddle).not.toHaveBeenCalled();
+    expect(closeOuter).not.toHaveBeenCalled();
+
+    goBackToPage();
+    expect(closeOuter).toHaveBeenCalledTimes(1);
+    expect(pushSpy).toHaveBeenCalledTimes(3);
+    expect(goSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the disabled entry with Forward and reads the latest option on the next Back", () => {
+    const close = jest.fn();
+    const { rerender } = renderHook(({ disabled }) => {
+      useBackClosesLayer(true, close, { closeDisabled: disabled });
+    }, { initialProps: { disabled: true } });
+    const entry: unknown = window.history.state;
+
+    goBackToPage();
+    expect(close).not.toHaveBeenCalled();
+    expect(goSpy.mock.calls).toEqual([[1]]);
+    arriveAt(entry);
+    expect(close).not.toHaveBeenCalled();
+
+    rerender({ disabled: false });
+    goBackToPage();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(goSpy.mock.calls).toEqual([[1]]);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a disabled layer when its own control closes it", () => {
+    const close = jest.fn();
+    const { rerender } = renderHook(({ open }) => {
+      useBackClosesLayer(open, close, { closeDisabled: true });
+    }, { initialProps: { open: true } });
+    rerender({ open: false });
+    act(() => { jest.runAllTimers(); });
+
+    expect(goSpy.mock.calls).toEqual([[-1]]);
+    goBackToPage();
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("stops at the disabled layer on a multi-entry Back (outer entry: %s)", (outer) => {
+    const closeOuter = jest.fn();
+    const closeDisabled = jest.fn();
+    const closeInner = jest.fn();
+    renderHook(() => {
+      useBackClosesLayer(outer, closeOuter);
+      useBackClosesLayer(true, closeDisabled, { closeDisabled: true });
+      useBackClosesLayer(true, closeInner);
+    });
+    const distance = outer ? 2 : 1;
+    const disabledState: unknown = pushSpy.mock.calls[distance - 1][0];
+
+    goBackToPage();
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    expect(closeDisabled).not.toHaveBeenCalled();
+    expect(closeOuter).not.toHaveBeenCalled();
+    expect(goSpy.mock.calls).toEqual([[distance]]);
+
+    arriveAt(disabledState);
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    expect(closeDisabled).not.toHaveBeenCalled();
+    expect(closeOuter).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(distance + 1);
+  });
+
+  it("waits for every release and its popstate before running the callback once", () => {
+    const navigate = jest.fn();
+    const close = jest.fn();
+    const { rerender } = renderHook(({ outer, inner }) => {
+      useBackClosesLayer(outer, close);
+      useBackClosesLayer(inner, close);
+    }, { initialProps: { outer: true, inner: true } });
+    const outerState: unknown = pushSpy.mock.calls[0][0];
+
+    runAfterLayerRelease(navigate);
+    rerender({ outer: true, inner: false });
+    rerender({ outer: false, inner: false });
+    act(() => { jest.runAllTimers(); });
+    expect(goSpy.mock.calls).toEqual([[-1], [-1]]);
+    expect(navigate).not.toHaveBeenCalled();
+
+    arriveAt(outerState);
+    act(() => { jest.runAllTimers(); });
+    expect(navigate).not.toHaveBeenCalled();
+
+    goBackToPage();
+    act(() => { jest.runAllTimers(); });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate.mock.invocationCallOrder[0]).toBeGreaterThan(goSpy.mock.invocationCallOrder[1]);
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the disabled entry's restore popstate before running the callback", () => {
+    const close = jest.fn();
+    const navigate = jest.fn();
+    renderHook(() => useBackClosesLayer(true, close, { closeDisabled: true }));
+    const disabledState: unknown = window.history.state;
+    goBackToPage();
+    runAfterLayerRelease(navigate);
+
+    act(() => { jest.runAllTimers(); });
+    expect(goSpy.mock.calls).toEqual([[1]]);
+    expect(navigate).not.toHaveBeenCalled();
+    arriveAt(disabledState);
+    act(() => { jest.runAllTimers(); });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate.mock.invocationCallOrder[0]).toBeGreaterThan(goSpy.mock.invocationCallOrder[0]);
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs promptly after the commit when there is no release", () => {
+    const navigate = jest.fn();
+    const { unmount } = renderHook(() => useBackClosesLayer(false, jest.fn()));
+    unmount();
+    act(() => { jest.runAllTimers(); });
+    expect(navigate).not.toHaveBeenCalled();
+
+    runAfterLayerRelease(navigate);
+    expect(navigate).not.toHaveBeenCalled();
+    act(() => { jest.runOnlyPendingTimers(); });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    act(() => { jest.runAllTimers(); });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(pushSpy).not.toHaveBeenCalled();
     expect(goSpy).not.toHaveBeenCalled();
   });
 });
