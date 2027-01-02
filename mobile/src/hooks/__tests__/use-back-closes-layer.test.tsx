@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -378,6 +378,175 @@ describe("opening a layer after Forward", () => {
     userTraverse(-1);
     expect(window.history.state).toEqual(currentPage);
     expect(traversals).toEqual([]);
+  });
+});
+
+describe("opening a layer during a mount-time orphan skip", () => {
+  const previousPage = { page: "previous" };
+  const currentPage = { page: "current" };
+  let history: unknown[];
+  let position: number;
+  let destinations: number[];
+  let trace: string[];
+  let push: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    resetBackClosesLayerForTests();
+    history = [previousPage, currentPage];
+    position = 1;
+    destinations = [];
+    trace = [];
+    window.history.replaceState(currentPage, "");
+    push = jest.spyOn(window.history, "pushState").mockImplementation((state) => {
+      trace.push(`pushState from ${position}`);
+      history.splice(position + 1, history.length, state);
+      position += 1;
+      window.history.replaceState(state, "");
+    });
+    jest.spyOn(window.history, "go").mockImplementation((offset) => {
+      if (offset === undefined) throw new Error("Expected a history traversal offset");
+      trace.push(`go(${offset}) from ${position}`);
+      // Chromium resolves the destination before a later push can change the current entry.
+      destinations.push(position + offset);
+    });
+  });
+
+  afterEach(() => {
+    resetBackClosesLayerForTests();
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  async function deliverTraversal() {
+    const destination = destinations.shift();
+    if (destination === undefined || destination < 0 || destination >= history.length) {
+      throw new Error(`Invalid traversal destination: ${destination}`);
+    }
+    // Deliver separately from go() so intervening effects can push or cancel an entry.
+    await act(async () => {
+      await Promise.resolve();
+      position = destination;
+      window.history.replaceState(history[position], "");
+      trace.push(`popstate at ${position}`);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+    });
+  }
+
+  async function userTraverse(offset: number) {
+    expect(destinations).toEqual([]);
+    window.history.go(offset);
+    await deliverTraversal();
+  }
+
+  function MountedHook() {
+    useBackClosesLayer(false, () => undefined);
+    return null;
+  }
+
+  function Layer({ open, onClose }: { open: boolean; onClose: () => void }) {
+    useBackClosesLayer(open, onClose);
+    return open ? <MountedHook /> : null;
+  }
+
+  async function forwardToClosedEntry() {
+    const first = renderHook(() => {
+      const [open, setOpen] = useState(true);
+      useBackClosesLayer(open, () => setOpen(false));
+      return open;
+    });
+    const closedEntry: unknown = window.history.state;
+    const onClose = jest.fn();
+    const { rerender } = render(<Layer open={false} onClose={onClose} />);
+    await userTraverse(-1);
+    expect(first.result.current).toBe(false);
+    await userTraverse(1);
+    expect(window.history.state).toEqual(closedEntry);
+    expect(first.result.current).toBe(false);
+    trace.length = 0;
+    return { onClose, setOpen: (open: boolean) => rerender(<Layer open={open} onClose={onClose} />) };
+  }
+
+  it("keeps the new layer's entry when its child mounts on a closed entry (S1)", async () => {
+    const layer = await forwardToClosedEntry();
+    layer.setOpen(true);
+    await deliverTraversal();
+
+    expect(trace).toEqual(["go(-1) from 2", "popstate at 1", "pushState from 1"]);
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(window.history.state).toEqual(push.mock.lastCall?.[0]);
+    expect(layer.onClose).not.toHaveBeenCalled();
+
+    await userTraverse(-1);
+    expect(layer.onClose).toHaveBeenCalledTimes(1);
+    expect(window.history.state).toEqual(currentPage);
+    await userTraverse(-1);
+    expect(window.history.state).toEqual(previousPage);
+  });
+
+  it("returns directly to the page when its own control closes the new layer (S2)", async () => {
+    const layer = await forwardToClosedEntry();
+    layer.setOpen(true);
+    await deliverTraversal();
+    expect(window.history.state).toEqual(push.mock.lastCall?.[0]);
+
+    layer.setOpen(false);
+    act(() => { jest.runAllTimers(); });
+    expect(destinations).toEqual([1]);
+    await deliverTraversal();
+    expect(window.history.state).toEqual(currentPage);
+    expect(layer.onClose).not.toHaveBeenCalled();
+    expect(push).toHaveBeenCalledTimes(2);
+    await userTraverse(-1);
+    expect(window.history.state).toEqual(previousPage);
+  });
+
+  it("cancels the push when the layer opens and closes before the traversal arrives (S3)", async () => {
+    const layer = await forwardToClosedEntry();
+    const addListener = jest.spyOn(window, "addEventListener");
+    const removeListener = jest.spyOn(window, "removeEventListener");
+
+    layer.setOpen(true);
+    layer.setOpen(false);
+    expect(trace).toEqual(["go(-1) from 2"]);
+
+    await deliverTraversal();
+    act(() => { jest.runAllTimers(); });
+    expect(trace).toEqual(["go(-1) from 2", "popstate at 1"]);
+    expect(window.history.state).toEqual(currentPage);
+    expect(push).toHaveBeenCalledTimes(1);
+    const listener = addListener.mock.calls.find(([type]) => type === "popstate")?.[1];
+    expect(listener).toBeDefined();
+    expect(removeListener).toHaveBeenCalledWith("popstate", listener);
+
+    await userTraverse(-1);
+    expect(window.history.state).toEqual(previousPage);
+    expect(layer.onClose).not.toHaveBeenCalled();
+  });
+
+  it("still skips a closed entry when the screen mounts without opening a layer (S4)", async () => {
+    await forwardToClosedEntry();
+    render(<MountedHook />);
+
+    await deliverTraversal();
+    expect(trace).toEqual(["go(-1) from 2", "popstate at 1"]);
+    expect(window.history.state).toEqual(currentPage);
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the release callback only after the new entry is pushed (S5)", async () => {
+    const layer = await forwardToClosedEntry();
+    layer.setOpen(true);
+    const callback = jest.fn(() => { trace.push(`callback at ${position}`); });
+    runAfterLayerRelease(callback);
+
+    act(() => { jest.runAllTimers(); });
+    expect(callback).not.toHaveBeenCalled();
+    await deliverTraversal();
+    act(() => { jest.runAllTimers(); });
+    expect(trace).toEqual(["go(-1) from 2", "popstate at 1", "pushState from 1", "callback at 2"]);
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(window.history.state).toEqual(push.mock.lastCall?.[0]);
   });
 });
 

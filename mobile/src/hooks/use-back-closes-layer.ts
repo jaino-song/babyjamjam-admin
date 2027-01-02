@@ -18,6 +18,7 @@ interface LayerEntry {
 
 /** This page's layers and the entries they cover, bottom first. */
 const entries: LayerEntry[] = [];
+const pendingPushes = new Set<() => void>();
 const pendingReleases = new Map<LayerEntry, () => void>();
 const releaseCallbacks: Array<() => void> = [];
 let releaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -59,6 +60,12 @@ function handlePopState() {
     ownTraversals -= 1;
     // Returning to the screen can reveal more orphaned entries, including tracked leftovers.
     if (ownTraversals === 0 && !entries.some((entry) => entry.layer)) leaveOrphanedEntry();
+    if (ownTraversals === 0) {
+      for (const push of pendingPushes) {
+        pendingPushes.delete(push);
+        push();
+      }
+    }
     stopListeningIfIdle();
     scheduleReleaseCallbacks();
     return;
@@ -164,6 +171,7 @@ function scheduleReleaseCallbacks() {
 
 /**
  * Run an action after the current commit's layer releases and their history traversals.
+ * Any layer entry waiting on those traversals is pushed before the action runs.
  * Call this from the synchronous event handler that requests the close, or after
  * `flushSync(() => setOpen(false))` from `react-dom` has committed the close.
  * A close that commits later can give its history entry back after navigation starts.
@@ -178,6 +186,8 @@ export function runAfterLayerRelease(callback: () => void): void {
  * sheet or in-sheet view instead of leaving the screen.
  *
  * While `isOpen` is true the layer owns one history entry for the same URL.
+ * It waits for any traversal already started by the hook before pushing its entry.
+ * Closing during that wait cancels the push.
  * Back closes layers innermost first. When a layer closes under another open
  * layer, its entry stays in place until Back or a close control reveals it.
  * The hook then skips that entry so it takes no extra press.
@@ -210,12 +220,23 @@ export function useBackClosesLayer(
 
   useEffect(() => {
     if (!isOpen) return;
-    const entry = entryRef.current ?? pushLayer({ close: () => close(), closeDisabled: () => closeDisabled() });
-    entryRef.current = entry;
-    // The effect ran again for the same opening (Strict Mode): keep its entry.
-    pendingReleases.delete(entry);
+    let entry = entryRef.current;
+    const push = () => {
+      entry = pushLayer({ close: () => close(), closeDisabled: () => closeDisabled() });
+      entryRef.current = entry;
+    };
+    if (entry) {
+      // The effect ran again for the same opening (Strict Mode): keep its entry.
+      pendingReleases.delete(entry);
+    } else if (ownTraversals > 0) {
+      // A traversal already chose its destination and could land below a new entry.
+      pendingPushes.add(push);
+    } else {
+      push();
+    }
     return () => {
-      if (entryRef.current !== entry) return;
+      pendingPushes.delete(push);
+      if (!entry || entryRef.current !== entry) return;
       // Deferred so that an immediate re-run can keep the entry instead of racing a traversal.
       pendingReleases.set(entry, () => { entryRef.current = null; });
       releaseTimer ??= setTimeout(flushReleases, 0);
@@ -229,6 +250,7 @@ export function resetBackClosesLayerForTests() {
   if (callbackTimer !== null) clearTimeout(callbackTimer);
   releaseTimer = null;
   callbackTimer = null;
+  pendingPushes.clear();
   pendingReleases.clear();
   releaseCallbacks.length = 0;
   entries.length = 0;
