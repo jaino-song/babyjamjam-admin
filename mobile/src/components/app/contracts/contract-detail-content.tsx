@@ -22,6 +22,7 @@ import {
 } from "@babyjamjam/shared";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { useToast } from "@/hooks/use-toast";
 import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import type { EformsignDocument } from "@/lib/eformsign/types";
@@ -194,6 +195,13 @@ export function ContractDetailContent({
   const receiptDownloadUrl = eformsignApi.getDocumentReceiptDownloadUrl(doc.id);
   const previewUrl = eformsignApi.getDocumentPreviewUrl(doc.id);
   const isPreviewOpen = previewDocumentId === doc.id;
+  const closePreview = () => setPreviewDocumentId(null);
+  const changeReceiptSendConfirmOpen = (open: boolean) => {
+    if (!isSendingReceiptLink) setIsReceiptSendConfirmOpen(open);
+  };
+  const closeReceiptSendConfirm = () => changeReceiptSendConfirmOpen(false);
+  useBackClosesLayer(isPreviewOpen, closePreview);
+  useBackClosesLayer(isReceiptSendConfirmOpen, closeReceiptSendConfirm, { closeDisabled: isSendingReceiptLink });
   const statusLabel = tones.badge;
   const stageItems = contractStageItems(doc, category, calendar);
   const receiptCustomerName =
@@ -582,7 +590,7 @@ export function ContractDetailContent({
               className="contract-preview-back"
               data-component="mobile_contracts_detail-sheet_stack_detail-page_content_pdf-preview_header_back"
               aria-label="계약 상세로 돌아가기"
-              onClick={() => setPreviewDocumentId(null)}
+              onClick={closePreview}
             >
               <ArrowLeft size={18} strokeWidth={2.5} />
               <span>돌아가기</span>
@@ -727,9 +735,7 @@ export function ContractDetailContent({
       <ApprovalTwoButtonModal
         data-component="mobile_contracts_detail-sheet_stack_detail-page_dialogs_receipt-send-confirm"
         open={isReceiptSendConfirmOpen}
-        onOpenChange={(open) => {
-          if (!isSendingReceiptLink) setIsReceiptSendConfirmOpen(open);
-        }}
+        onOpenChange={changeReceiptSendConfirmOpen}
         title="서비스 종료 안내 문자를 보낼까요?"
         description={`${receiptSendCustomerName ? `${receiptSendCustomerName} 산모님께 ` : ""}본인부담금 영수증 링크가 담긴 문자를 1분 내 발송합니다. 링크는 30일간 유효하며, 산모님이 생년월일로 본인 확인 후 열람합니다. 서비스 종료 안내 문자를 보낼까요?`}
         approvalLabel="발송하기"

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { jobOperation, jobStatus } from "@/features/document-jobs/document-job-display";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { toast } from "@/hooks/use-toast";
 import type { ContractJob } from "@/lib/eformsign/document-jobs-contract";
 import { rememberLayoutCount, useLayoutCountHint } from "@/lib/layout-count-hint";
@@ -109,6 +110,9 @@ function BranchDocumentJobsNotice({ "data-component": base, branchId, onContract
     returnToList();
     if (next) refetch();
   };
+  const closeJobsSheet = () => changeOpen(false);
+  useBackClosesLayer(open, closeJobsSheet);
+  useBackClosesLayer(open && selected !== null, returnToList);
   const operationFinished = (message: string, contractsChanged: boolean) => {
     returnToList();
     queryClient.setQueryData<ContractJob[]>(queryKey, jobs => jobs?.filter(job => job.jobId !== selection?.jobId));
@@ -150,7 +154,7 @@ function BranchDocumentJobsNotice({ "data-component": base, branchId, onContract
                 {selected?.clientName || (selected ? "고객명 확인 필요" : "전자문서 작업")}
               </SheetTitle>
               <Button ref={close} type="button" variant="ghost" size="icon" aria-label="닫기"
-                data-component={`${sheet}_header_close`} onClick={() => changeOpen(false)}>
+                data-component={`${sheet}_header_close`} onClick={closeJobsSheet}>
                 <X aria-hidden="true" />
               </Button>
             </SheetHeader>

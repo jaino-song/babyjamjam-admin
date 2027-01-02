@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 
 import { ClientServiceRecords } from "../client-service-records";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
-import type { useClientServiceRecords } from "@/hooks/useServiceRecords";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
+import { prepareServiceRecordGroupLink, type useClientServiceRecords } from "@/hooks/useServiceRecords";
 import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import type {
@@ -30,7 +31,9 @@ const TEST_VERIFIED_AT = "2026-07-16T15:10:00+09:00";
 const TEST_EXPIRY = "2026-07-30T20:00:00+09:00";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/use-back-closes-layer");
 jest.mock("@/hooks/useServiceRecords", () => ({
+    prepareServiceRecordGroupLink: jest.fn(),
     useClientServiceRecords: (...args: Parameters<typeof useClientServiceRecords>) => ({
         data: mockUseClientServiceRecords(...args), isLoading: false, isError: false,
     }),
@@ -541,10 +544,34 @@ describe("ClientServiceRecords", () => {
         });
     });
 
-    it("identifies each selected child in the visible and accessible resend question", async () => {
+    it("closes only the resend approval and protects it from Back while sending", async () => {
+        const approvalBack = () => jest.mocked(useBackClosesLayer).mock.calls.at(-1)!;
+        const send = () => screen.getByRole("button", { name: "제공기록지 링크 발송" });
+        const dialog = () => screen.queryByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" });
         const user = userEvent.setup();
-        const assignment = createAssignment(1, "sent");
-        const cases: NonNullable<ServiceRecordOverview["cases"]> = [" 이아기 ", "이애기"].map((babyName, index) => ({
+        renderComponent({ assignments: [createAssignment(2, "sent")] });
+        expect(approvalBack()).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+        await user.click(send());
+        expect(approvalBack()).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+        act(() => approvalBack()[1]());
+        expect(approvalBack()[0]).toBe(false);
+        expect(dialog()).not.toBeInTheDocument();
+        expect(send()).toBeVisible();
+
+        let finish!: (value: unknown) => void;
+        mockMutateAsync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await user.click(send());
+        await user.click(screen.getByRole("button", { name: "메시지 재전송" }));
+        expect(approvalBack()).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+        act(() => approvalBack()[1]());
+        expect(dialog()).toBeVisible();
+        await act(async () => finish({}));
+        expect(dialog()).not.toBeInTheDocument();
+        expect(send()).toBeVisible();
+    });
+
+    function renderTwoBabyRecords(assignment: ServiceRecordAssignment) {
+        const cases = [" 이아기 ", "이애기"].map((babyName, index) => ({
             caseId: `case-${index + 1}`,
             babyId: `baby-${index + 1}`,
             rank: index + 1,
@@ -559,7 +586,7 @@ describe("ClientServiceRecords", () => {
             }],
             totalSessions: 1,
             submittedSessions: 0,
-        }));
+        } satisfies NonNullable<ServiceRecordOverview["cases"]>[number]));
         mockUseClientServiceRecords.mockImplementation((_clientId, options) => {
             const selectedCase = cases.find(({ caseId }) => caseId === options?.caseId);
             if (!selectedCase) return undefined;
@@ -578,7 +605,48 @@ describe("ClientServiceRecords", () => {
             };
         });
         renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
+        return cases;
+    }
 
+    it("registers the first-send bundle approval and closes it on Back", async () => {
+        const approvalBack = () => jest.mocked(useBackClosesLayer).mock.calls.at(-1)!;
+        const assignment = createAssignment(1, "none");
+        const cases = renderTwoBabyRecords(assignment);
+        const serviceRecordUrl = "https://example.test/service-record/bundle";
+        jest.mocked(prepareServiceRecordGroupLink).mockResolvedValueOnce({
+            kind: "group",
+            version: 2,
+            employeeId: assignment.employee.id,
+            bundleId: "bundle-1",
+            householdBabyCount: 2,
+            serviceRecordUrl,
+            buttonUrl: serviceRecordUrl,
+            previewContent: "첫째와 둘째의 제공기록지를 작성해 주세요.",
+            members: cases.map(({ caseId, babyId, rank }, index) => ({
+                caseId, babyId, activeRank: rank, assignmentVersion: index + 1,
+                serviceRecordUrl, preparedLinkToken: "bundle-fixture", expiresAt: TEST_EXPIRY,
+            })),
+        });
+
+        const user = userEvent.setup();
+        await user.click(screen.getByRole("button", { name: /^첫째\(이아기\) ·/ }));
+        expect(approvalBack()).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+        await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+
+        const approval = await screen.findByRole("dialog", { name: "제공기록지 메시지를 발송하시겠습니까?" });
+        expect(within(approval).getByRole("textbox", { name: "메시지 미리보기" })).toHaveValue("첫째와 둘째의 제공기록지를 작성해 주세요.");
+        expect(approvalBack()).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+        act(() => approvalBack()[1]());
+        expect(approvalBack()[0]).toBe(false);
+        expect(approval).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "제공기록지 링크 발송" })).toBeVisible();
+        expect(mockMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("identifies each selected child in the visible and accessible resend question", async () => {
+        const user = userEvent.setup();
+        const assignment = createAssignment(1, "sent");
+        renderTwoBabyRecords(assignment);
         const labels = ["첫째(이아기)", "둘째(이애기)"];
         await user.click(screen.getByRole("button", { name: `${labels[0]} · ${assignment.employee.name} · 0/1회차` }));
         await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
@@ -771,6 +839,22 @@ describe("ClientServiceRecords", () => {
         expect(backButton.querySelector("span")).toHaveTextContent("‹");
         expect(screen.getByText("완료")).toBeInTheDocument();
         expect(screen.queryByText("✓ 완료")).not.toBeInTheDocument();
+    });
+
+    it("closes the session detail on Back and keeps the session list", async () => {
+        const back = jest.mocked(useBackClosesLayer);
+        back.mockClear();
+        renderComponent({ assignments: [createAssignment(1, "sent")] });
+        expect(back.mock.calls[0]).toEqual([false, expect.any(Function)]);
+
+        back.mockClear();
+        await userEvent.setup().click(screen.getByRole("button", { name: /1회차/ }));
+        const sessionBack = back.mock.calls[0];
+        expect(sessionBack).toEqual([true, expect.any(Function)]);
+        expect(screen.getByText("1회차 제공기록")).toBeVisible();
+        act(() => sessionBack[1]());
+        expect(screen.queryByText("1회차 제공기록")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /1회차/ })).toBeVisible();
     });
 
     it.each([

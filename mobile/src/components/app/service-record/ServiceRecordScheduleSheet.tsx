@@ -23,6 +23,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useSheetExit } from "@/components/ui/use-sheet-exit";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import {
   adminServiceRecordScheduleApi,
   type AdminServiceRecordScheduleApi,
@@ -349,6 +350,10 @@ export function ServiceRecordScheduleSheet({
   const complete = progress?.complete ?? false;
   const saveDisabled = saving || phase !== "ready" || !calendarReady || !complete;
   const closeDisabled = saving;
+  const closeSheet = () => {
+    if (!closeDisabled) close(onClose);
+  };
+  useBackClosesLayer(open, closeSheet, { closeDisabled });
   const subtitle = model
     ? text("subtitle", { name: clientName, startDate: `${model.startDate}(${weekdayLabel(model.startDate)})` })
     : clientName;
@@ -358,7 +363,7 @@ export function ServiceRecordScheduleSheet({
     <Sheet
       open={open}
       onOpenChange={(next) => {
-        if (!next && !closeDisabled) close(onClose);
+        if (!next) closeSheet();
       }}
     >
       <SheetContent
@@ -584,7 +589,7 @@ export function ServiceRecordScheduleSheet({
             disabled={closeDisabled}
             data-component={part("footer_cancel")}
             className="h-11 min-w-0 flex-1 rounded-2xl"
-            onClick={() => close(onClose)}
+            onClick={closeSheet}
           >
             {text("cancel")}
           </Button>

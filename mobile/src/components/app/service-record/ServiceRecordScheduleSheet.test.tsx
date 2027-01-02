@@ -9,6 +9,7 @@ import type {
   ScheduleDraftState,
 } from "@/features/service-records/api/admin-service-record-schedule.api";
 import { createKrBusinessDayCalendar } from "@/lib/date/business-days";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 
 import { ServiceRecordScheduleSheet } from "./ServiceRecordScheduleSheet";
 import {
@@ -29,6 +30,7 @@ const mockCalendarHook = {
 jest.mock("@/hooks/useBusinessDayCalendar", () => ({
   useBusinessDayCalendar: () => mockCalendarHook,
 }));
+jest.mock("@/hooks/use-back-closes-layer");
 
 const SOURCE = { sourceFingerprint: "fp-1", sourceCaseVersion: 7 };
 
@@ -105,6 +107,35 @@ beforeEach(() => {
 });
 
 describe("ServiceRecordScheduleSheet", () => {
+  const scheduleBack = () => jest.mocked(useBackClosesLayer).mock.calls.at(-1)!;
+
+  it("closes on Back through the sheet exit handler", async () => {
+    const { onClose, onSaved } = await openSheet();
+    expect(scheduleBack()).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+    act(() => scheduleBack()[1]());
+
+    expect(scheduleBack()).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("keeps the schedule sheet mounted on Back during save so onSaved can run", async () => {
+    const { user, mocks, onClose, onSaved } = await openSheet();
+    let finish!: (value: unknown) => void;
+    mocks.confirmDraft.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    await user.click(saveButton());
+    await waitFor(() => expect(mocks.confirmDraft).toHaveBeenCalledTimes(1));
+    expect(scheduleBack()).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+
+    act(() => scheduleBack()[1]());
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => finish({ status: "confirmed", caseVersion: 8 }));
+    expect(onSaved).toHaveBeenCalledWith({ sessionCount: 10 });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   describe("layout", () => {
     it("opens as a bottom sheet with a handle, the client and start date, and the 10/10 state", async () => {
       await openSheet();

@@ -26,6 +26,7 @@ import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useToast } from "@/hooks/use-toast";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
 import { fetchAllMessageLogs } from "@/lib/messages/logs";
@@ -1549,21 +1550,38 @@ export default function ContractsPage() {
     `${totalDocs}건`
   );
 
+  const isDetailSheetOpen = Boolean(selectedDoc) || (activeSection === "automations" && isAutomationEditorOpen);
+  const closeDetailSheet = () => {
+    setSelectedDoc(null);
+    setIsAutomationEditorOpen(false);
+  };
+  const closeValuesEditor = () => setValuesEdit(null);
+  const cancelDeleteDocument = () => {
+    if (!isDeleteDocumentBusy) setDeleteTargetDoc(null);
+  };
+  const cancelServiceRecordFinalize = () => {
+    setIsServiceRecordFinalizeConfirmOpen(false);
+    setFinalizeDoc(null);
+  };
+
+  useBackClosesLayer(isDetailSheetOpen, closeDetailSheet, { closeDisabled: isValuesSaving });
+  useBackClosesLayer(selectedDoc !== null && valuesEdit !== null, closeValuesEditor, { closeDisabled: isValuesSaving });
+  useBackClosesLayer(deleteTargetDoc !== null, cancelDeleteDocument, { closeDisabled: isDeleteDocumentBusy });
+  useBackClosesLayer(isServiceRecordFinalizeConfirmOpen, cancelServiceRecordFinalize, { closeDisabled: isFinalizeSubmitting });
+  useBackClosesLayer(isFinalizeDialogOpen && finalizeDoc !== null, closeFinalizeDialog, { closeDisabled: isFinalizeSubmitting });
+
   const mainSheet = (
     <MobileDetailSheet data-component="mobile_contracts_detail-sheet"
       name="contracts"
       detailDataComponent="mobile_contracts_detail-sheet_stack_detail-page"
-      isOpen={Boolean(selectedDoc) || (activeSection === "automations" && isAutomationEditorOpen)}
-      onClose={() => {
-        setSelectedDoc(null);
-        setIsAutomationEditorOpen(false);
-      }}
+      isOpen={isDetailSheetOpen}
+      onClose={closeDetailSheet}
       closeDisabled={isValuesSaving}
-      onEscape={valuesEdit ? () => setValuesEdit(null) : undefined}
+      onEscape={valuesEdit ? closeValuesEditor : undefined}
       headerBack={valuesEdit ? {
         label: "돌아가기",
         ariaLabel: "계약 상세로 돌아가기",
-        onClick: () => setValuesEdit(null),
+        onClick: closeValuesEditor,
       } : undefined}
       list={
         <div
@@ -1890,15 +1908,9 @@ export default function ContractsPage() {
         confirmLabel="삭제"
         loading={isDeleteDocumentBusy}
         onOpenChange={(open) => {
-          if (!open && !isDeleteDocumentBusy) {
-            setDeleteTargetDoc(null);
-          }
+          if (!open) cancelDeleteDocument();
         }}
-        onCancel={() => {
-          if (!isDeleteDocumentBusy) {
-            setDeleteTargetDoc(null);
-          }
-        }}
+        onCancel={cancelDeleteDocument}
         onConfirm={handleDeleteDocumentConfirm}
       />
 
@@ -1912,15 +1924,9 @@ export default function ContractsPage() {
         actionOrder="cancel-confirm"
         loading={isFinalizeSubmitting}
         onOpenChange={(open) => {
-          if (!open && !isFinalizeSubmitting) {
-            setIsServiceRecordFinalizeConfirmOpen(false);
-            setFinalizeDoc(null);
-          }
+          if (!open && !isFinalizeSubmitting) cancelServiceRecordFinalize();
         }}
-        onCancel={() => {
-          setIsServiceRecordFinalizeConfirmOpen(false);
-          setFinalizeDoc(null);
-        }}
+        onCancel={cancelServiceRecordFinalize}
         onConfirm={handleFinalizeSubmit}
       />
 

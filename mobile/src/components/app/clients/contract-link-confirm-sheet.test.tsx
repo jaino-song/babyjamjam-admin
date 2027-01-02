@@ -1,5 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import userEvent from "@testing-library/user-event";
 
 import { ContractLinkConfirmSheet } from "./contract-link-confirm-sheet";
@@ -13,6 +15,7 @@ jest.mock("@/hooks/useClients", () => ({
 }));
 jest.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({ invalidateQueries: mockInvalidate }) }));
 jest.mock("@/services/api", () => ({ eformsignApi: { adoptDocument: jest.fn() } }));
+jest.mock("@/hooks/use-back-closes-layer");
 
 const entry: EformsignLinkConfirmation = {
   documentId: "doc-1", documentName: "A", statusType: "020", statusDetail: "", createdDate: "2026-10-13T00:00:00Z",
@@ -37,6 +40,48 @@ beforeEach(() => {
   mockUpdate.mockReset().mockResolvedValue({});
   mockAdopt.mockReset().mockResolvedValue({ documentId: "doc-1" });
   mockRefetch.mockReset().mockResolvedValue({ data: [entry], isError: false });
+});
+
+it("owns Back only while mounted and leaves its parent open when dismissed", () => {
+  const back = jest.mocked(useBackClosesLayer);
+  function Harness() {
+    const [open, setOpen] = useState(false);
+    return (
+      <section aria-label="고객 상세">
+        <button onClick={() => setOpen(true)}>계약서 확인</button>
+        {open && <ContractLinkConfirmSheet data-component="mobile_clients_detail_contract-link-confirm"
+          entry={entry} onClose={() => setOpen(false)} refetchConfirmations={mockRefetch} />}
+      </section>
+    );
+  }
+  render(<Harness />);
+  expect(back).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "계약서 확인" }));
+  expect(back.mock.calls.at(-1)).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+  expect(screen.getByRole("dialog", { name: "계약서 연결 확인" })).toBeVisible();
+
+  const close = back.mock.calls.at(-1)![1];
+  back.mockClear();
+  act(close);
+  expect(back).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "고객 상세" })).toBeVisible();
+});
+
+it("disables Back while adopting the contract", async () => {
+  const back = jest.mocked(useBackClosesLayer);
+  let finish!: (value: Awaited<ReturnType<typeof eformsignApi.adoptDocument>>) => void;
+  mockAdopt.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  await choose("고객 정보");
+  fireEvent.click(screen.getByRole("button", { name: "확정" }));
+  expect(back.mock.calls.at(-1)).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+  act(() => back.mock.calls.at(-1)![1]());
+
+  expect(mockClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "계약서 연결 확인" })).toBeVisible();
+  await act(async () => finish({ documentId: "doc-1" }));
+  expect(mockClose).toHaveBeenCalledTimes(1);
 });
 
 it("updates exactly chosen fields before adopting and invalidates projections", async () => {
