@@ -1,7 +1,9 @@
+import { DOCUMENT_JOB_STALE_LEASE_MS } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { HttpException, Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { captureBackendError, captureDocumentJobFailure } from "infrastructure/observability/service-record-sentry";
 import {
+    CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE,
     END_DATE_BEFORE_CONTRACT_START_JOB_CODE,
     toJobErrorCode,
 } from "domain/value-objects/eformsign-job-error-code";
@@ -73,7 +75,6 @@ import {
 
 const WORKER_INTERVAL_MS = 5_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
-const STALE_CUTOFF_MS = 5 * 60_000;
 const PRE_SEND_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 const MAX_PRE_SEND_RETRIES = PRE_SEND_RETRY_DELAYS_MS.length;
 /** The run that still fails after every growing delay tells the branch once; retries go on. */
@@ -475,7 +476,7 @@ export class EformsignDocumentJobWorkerService {
             this.sweepExpiredTerminalJobs();
             void this.sweepStaffFailureRecovery();
             const stale = await this.repository.recoverStale(
-                new Date(Date.now() - STALE_CUTOFF_MS),
+                new Date(Date.now() - DOCUMENT_JOB_STALE_LEASE_MS),
             );
             for (const job of stale) {
                 if (job.status === "reconciling") {
@@ -896,6 +897,10 @@ export class EformsignDocumentJobWorkerService {
                 clientId: payload.clientId,
                 progressId: payload.progressId,
                 force: payload.force,
+                ...(job.contractGeneration ? { beforeGateClick: async () => {
+                    await this.recordProgress(job.id, leaseToken, latestProgressStep ?? "client-started",
+                        dispatchFenceOf(sendEvidence, job.progressStep));
+                } } : {}),
                 onProgress: async (step) => {
                     latestProgressStep = step;
                     observeSendEvidence(sendEvidence, step);
@@ -931,7 +936,15 @@ export class EformsignDocumentJobWorkerService {
             if (completed) await this.supersedeAfterReissue(job, result.documentId);
             return;
         }
-        if (job.contractGeneration) { await this.handlePreSendFailure(job, result.reason); return; }
+        if (job.contractGeneration) {
+            if (result.idleCreationReleased) {
+                this.notifyTransition(new EformsignDocumentJobEntity({ ...job, status: "failed",
+                    lastErrorCode: CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE, completedAt: new Date(), leaseToken: null, activeKey: null }));
+            } else {
+                await this.handlePreSendFailure(job, result.reason);
+            }
+            return;
+        }
         if (isTemplateWorkflowFailure(result.reason)) {
             // Workflow validation/read failures happen before the provider send
             // boundary. Keep them on the deterministic pre-send path;

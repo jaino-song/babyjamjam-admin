@@ -1,8 +1,12 @@
 import { BadRequestException } from "@nestjs/common";
+import type { EmbeddedContractPrefill } from "application/dto/contract.dto";
 
 export type OpenManualRecoveryResponse = {
     kind: "editable"; jobId: string; claimEpoch: string; claimExpiresAt: string;
     document: { companyId: string; templateId: string; documentId: string };
+} | {
+    kind: "compose"; jobId: string; claimEpoch: string; claimExpiresAt: string;
+    document: { companyId: string; templateId: string; prefill: EmbeddedContractPrefill };
 } | { kind: "verify_only"; jobId: string; claimEpoch: string; claimExpiresAt: string };
 export interface VerifyManualRecoveryResponse { kind: "pending" | "verified"; jobId: string; claimEpoch: string }
 export function assertEmptyManualRecoveryBody(body: unknown): void {

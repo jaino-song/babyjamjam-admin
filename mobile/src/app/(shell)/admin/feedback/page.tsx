@@ -5,10 +5,10 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getFeedbackList, getFeedbackStats, FeedbackItem } from '@/lib/api/admin';
 import { cn } from '@/lib/utils';
-import { ThumbsUp, ThumbsDown } from 'lucide-react';
-import { Skeleton } from '@/components/ui/skeleton';
+import { MessageSquare, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { StatsBar, ListPanel, AnimatedSlotList, ListEmptyState } from '@/components/app/v3';
 import { QueryErrorState } from '@/components/app/ui/QueryErrorState';
+import { FeedbackListItemContent, FeedbackListItemSkeleton } from '@/components/app/admin/feedback-list-item';
 
 import styles from './page.module.css';
 
@@ -50,22 +50,6 @@ export default function AdminFeedbackPage() {
       f.comment?.toLowerCase().includes(q)
     );
   }, [feedbackList, searchQuery]);
-
-  const formatDate = (dateString: string) => {
-    const date = new Date(dateString);
-    return date.toLocaleString('ko-KR', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  };
-
-  const truncateText = (text: string | null, maxLength: number) => {
-    if (!text) return '-';
-    return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
-  };
 
   const isFeedbackLoading = feedbackLoading || (feedbackPaused && feedbackData === undefined);
   const hasFeedbackAlert = feedbackError && (feedbackData !== undefined || !isFeedbackLoading);
@@ -130,7 +114,11 @@ export default function AdminFeedbackPage() {
             isRetrying={isFeedbackRetrying}
           />
         ) : !isFeedbackLoading && filteredList.length === 0 ? (
-          <ListEmptyState message={searchQuery ? '검색 결과가 없습니다' : '피드백이 없습니다'} />
+          <ListEmptyState
+            icon={MessageSquare}
+            message={searchQuery ? '검색 결과가 없습니다' : '피드백이 없습니다'}
+            hint={searchQuery ? '다른 검색어로 다시 찾아보세요.' : '등록된 피드백이 여기에 표시됩니다.'}
+          />
         ) : (
           <AnimatedSlotList<FeedbackItem>
             data-component={FEEDBACK_LIST}
@@ -147,46 +135,12 @@ export default function AdminFeedbackPage() {
             getSlotHref={(feedback) => `/admin/feedback/${feedback.id}`}
             render={({ item: feedback, isLoading: slotLoading }) => {
               if (slotLoading) {
-                return (
-                  <>
-                    <div data-component={`${FEEDBACK_LIST}_item_skeleton-icon`} className="w-9 h-9 rounded-2xl shrink-0 bg-v3-dim-white flex items-center justify-center">
-                      <Skeleton className="w-4 h-4 rounded-2xl bg-white/70" />
-                    </div>
-                    <div data-component={`${FEEDBACK_LIST}_item_skeleton-content`} className="flex-1 min-w-0">
-                      <Skeleton className="h-4 w-24 mb-1.5 bg-v3-dim-white" />
-                      <Skeleton className="h-3 w-32 bg-v3-dim-white" />
-                    </div>
-                    <Skeleton className="h-3 w-12 bg-v3-dim-white shrink-0" />
-                  </>
-                );
+                return <FeedbackListItemSkeleton data-component={FEEDBACK_LIST} />;
               }
 
               if (!feedback) return null;
 
-              return (
-                <>
-                  <div data-component={`${FEEDBACK_LIST}_item_icon`} className={cn(
-                    'w-9 h-9 rounded-2xl flex items-center justify-center shrink-0',
-                    feedback.type === 'positive' ? 'bg-emerald-50' : 'bg-red-50'
-                  )}>
-                    {feedback.type === 'positive'
-                      ? <ThumbsUp className="w-4 h-4 text-emerald-500" />
-                      : <ThumbsDown className="w-4 h-4 text-red-500" />
-                    }
-                  </div>
-                  <div data-component={`${FEEDBACK_LIST}_item_content`} className="flex-1 min-w-0">
-                    <p className="text-[0.8rem] font-semibold text-v3-dark truncate">
-                      {feedback.user.name || feedback.user.email || '익명'}
-                    </p>
-                    <p className="text-[0.7rem] text-v3-text-muted truncate">
-                      {truncateText(feedback.comment, 30)}
-                    </p>
-                  </div>
-                  <span className="text-[0.65rem] text-v3-text-muted whitespace-nowrap">
-                    {formatDate(feedback.createdAt)}
-                  </span>
-                </>
-              );
+              return <FeedbackListItemContent data-component={FEEDBACK_LIST} feedback={feedback} />;
             }}
           />
         )}

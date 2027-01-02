@@ -55,9 +55,9 @@ describe.each(["wizard", "dialog"] as const)("mobile %s deleted phone choice (re
     fireEvent.change(screen.getByLabelText(/이름/), { target: { value: "김관리" } });
     fireEvent.change(screen.getByLabelText(/연락처/), { target: { value: "01012345678" } });
     await screen.findByText(/등록 가능한 번호입니다/);
-    if (surface === "wizard") fireEvent.click(screen.getByRole("button", { name: "다음 →" }));
+    if (surface === "wizard") fireEvent.click(screen.getByRole("button", { name: "다음" }));
     fireEvent.click(screen.getByRole("button", { name: "남동구" }));
-    const button = screen.getByRole("button", { name: surface === "wizard" ? "✓ 등록" : "등록" });
+    const button = screen.getByRole("button", { name: "등록" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));

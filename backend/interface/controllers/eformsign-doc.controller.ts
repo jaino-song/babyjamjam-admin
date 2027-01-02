@@ -6,6 +6,7 @@ import {
     Body,
     Controller,
     Get,
+    Headers,
     HttpCode,
     HttpStatus,
     ConflictException,
@@ -98,6 +99,10 @@ type RecoveryRejection = Exclude<
     ClaimRecoveryResult | ResolveManuallyResult,
     { kind: "claimed" | "resolved" | "already_resolved" }
 >;
+
+function canReconcileEformsignDispatch(tenant: EformsignProviderPrincipal): boolean {
+    return tenant.globalRole === "owner" || tenant.branchRole === "admin" || tenant.branchRole === "manager";
+}
 
 @Controller("eformsign-docs")
 @UseGuards(JwtGuard, TenantGuard)
@@ -612,10 +617,8 @@ export class EformsignDocController {
         @Param("intentId", new ParseUUIDPipe()) intentId: string,
         @Body() dto: ReconcileEformsignDispatchIntentDto,
     ): Promise<EformsignDispatchIntentResponseDto> {
-        const isOperator = tenant.globalRole === "owner"
-            || tenant.branchRole === "admin"
-            || tenant.branchRole === "manager";
-        if (!isOperator || !this.dispatchBoundary) {
+        if (!canReconcileEformsignDispatch(tenant) || !this.dispatchBoundary
+            || (tenant.userId && request.user?.userId && tenant.userId !== request.user.userId)) {
             throw new ForbiddenException("전자문서 작업을 확인할 권한이 없습니다.");
         }
 
@@ -625,6 +628,8 @@ export class EformsignDocController {
             outcome: dto.outcome,
             actorUserId: tenant.userId ?? request.user?.userId ?? "",
             reason: dto.reason,
+            ...(dto.jobId !== undefined ? { jobId: dto.jobId } : {}),
+            ...(dto.attemptCount !== undefined ? { attemptCount: dto.attemptCount } : {}),
             providerDocumentId: dto.providerDocumentId?.trim() || undefined,
         });
         return {
@@ -740,7 +745,7 @@ export class EformsignDocController {
      */
     @Get("jobs")
     async listDocumentJobs(
-        @CurrentTenant() tenant: { branchId?: string },
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
     ): Promise<EformsignDocumentJobListResponseDto> {
         const terminalSince = new Date(Date.now() - 24 * 60 * 60 * 1000);
         const result = await this.documentJobService.listForBranch(
@@ -752,7 +757,11 @@ export class EformsignDocController {
             initialRegenerations: result.initialRegenerations ?? [],
             noProviderDocumentConfirmable: result.noProviderDocumentConfirmable ?? [],
             active: result.active.map(toEformsignDocumentJobResponse),
-            requiresAttention: result.requiresAttention.map(toEformsignDocumentJobResponse),
+            requiresAttention: result.requiresAttention.map(job => {
+                const response = toEformsignDocumentJobResponse(job);
+                return canReconcileEformsignDispatch(tenant) && job.nonDeliveryConfirmation
+                    ? { ...response, nonDeliveryConfirmation: job.nonDeliveryConfirmation } : response;
+            }),
             recent: result.recent.map(toEformsignDocumentJobResponse),
         };
     }
@@ -767,9 +776,11 @@ export class EformsignDocController {
     async openManualDocumentJobRecovery(
         @CurrentTenant() tenant: EformsignProviderPrincipal, @Req() request: { user?: { userId?: string } },
         @Param("jobId", new ParseUUIDPipe()) jobId: string, @Body() body: unknown, @Res() response: Response,
+        @Headers("x-eformsign-editor") editor?: string,
     ) {
         assertEmptyManualRecoveryBody(body);
-        return this.manualRecoveryResponse(tenant, request, response, principal => this.manualRecovery!.open(jobId, principal));
+        return this.manualRecoveryResponse(tenant, request, response, principal =>
+            this.manualRecovery!.open(jobId, principal, editor === "embedded-create-v1"));
     }
 
     @Post("jobs/:jobId/recovery/verify")

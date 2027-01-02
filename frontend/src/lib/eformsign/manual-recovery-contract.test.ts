@@ -106,3 +106,26 @@ test('client preserves verify_only and pending responses without adding an ifram
   post.mockResolvedValue({ data: { ...result, kind: 'pending' } });
   await expect(eformsignApi.verifyDocumentJobRecovery(jobId, '42')).resolves.toEqual({ ...result, kind: 'pending' });
 });
+
+const smsRecipient = { step_idx: '2', step_type: '05', name: 'Fixture', id: '', sms: '01000000000', use_sms: true };
+const reviewer = { step_idx: '3', step_type: '06', name: 'Fixture reviewer', id: 'fixture@example.test', use_sms: false, use_mail: true };
+
+test.each([
+  ['SMS-only participant', smsRecipient, true],
+  ['explicit boolean', { ...smsRecipient, use_mail: false }, true],
+  ['explicit undefined', { ...smsRecipient, use_mail: undefined }, false],
+  ['explicit null', { ...smsRecipient, use_mail: null }, false],
+  ['explicit string', { ...smsRecipient, use_mail: 'false' }, false],
+  ['missing reviewer flag', { ...smsRecipient, step_type: '06' }, false],
+  ['participant with email ID', { ...smsRecipient, id: reviewer.id }, false],
+  ['participant with blank SMS', { ...smsRecipient, sms: ' ' }, false],
+  ['participant with SMS disabled', { ...smsRecipient, use_sms: false }, false],
+] as const)('compose validates %s at the client boundary', async (_label, recipient, accepted) => {
+  const compose = { ...session, kind: 'compose', document: {
+    companyId: document.companyId, templateId: document.templateId,
+    prefill: { document_name: `Fixture [${'a'.repeat(32)}]`, fields: [], recipients: [recipient, reviewer] },
+  } };
+  post.mockResolvedValue({ data: compose });
+  if (accepted) await expect(eformsignApi.openDocumentJobRecovery(jobId)).resolves.toStrictEqual(compose);
+  else await expect(eformsignApi.openDocumentJobRecovery(jobId)).rejects.toThrow('RECOVERY_UNAVAILABLE');
+});

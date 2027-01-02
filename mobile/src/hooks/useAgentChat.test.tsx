@@ -132,6 +132,43 @@ describe("mobile useAgentChat", () => {
         await waitFor(() => expect(result.current.messages).toEqual(restoredMessages));
     });
 
+    it.each(["success", "failure"] as const)("tracks the stored session restore until request %s", async (outcome) => {
+        window.sessionStorage.setItem("agent_session_id", "session-a");
+        let settleRequest: () => void = () => {};
+        const sessionResponse = new Promise<Response>((resolve, reject) => {
+            settleRequest = () => {
+                if (outcome === "success") {
+                    resolve(jsonResponse({ id: "session-a", messages: [] }));
+                } else {
+                    reject(new Error("Network failure"));
+                }
+            };
+        });
+        global.fetch = jest.fn().mockImplementation((input: string | URL | Request) =>
+            String(input).endsWith("/sessions/session-a") ? sessionResponse : Promise.resolve(jsonResponse([])),
+        );
+
+        const { result } = renderAgentChat();
+        expect(result.current.sessionRestoring).toBe(true);
+
+        await act(async () => {
+            settleRequest();
+        });
+
+        expect(result.current.sessionRestoring).toBe(false);
+        expect(window.sessionStorage.getItem("agent_session_id")).toBe(outcome === "success" ? "session-a" : null);
+    });
+
+    it("keeps sessionRestoring false when there is no stored session", async () => {
+        const sessions = [{ id: "session-a", title: "대화", updatedAt: "2026-08-03" }];
+        global.fetch = jest.fn().mockResolvedValue(jsonResponse(sessions));
+
+        const { result } = renderAgentChat();
+        expect(result.current.sessionRestoring).toBe(false);
+        await waitFor(() => expect(result.current.sessions).toEqual(sessions));
+        expect(result.current.sessionRestoring).toBe(false);
+    });
+
     it("restores only the server-authoritative active task when an older completed task has a higher revision", async () => {
         const oldTask = makeTask({ taskId: TASK_IDS.oldTask, revision: 99, state: "completed", currentSnapshotRef: TASK_IDS.oldSnapshot });
         const activeTask = makeTask({ taskId: TASK_IDS.newTask, revision: 1, currentSnapshotRef: TASK_IDS.newSnapshot });

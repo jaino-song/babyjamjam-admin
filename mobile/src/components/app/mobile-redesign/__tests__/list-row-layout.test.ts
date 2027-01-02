@@ -3,6 +3,15 @@ import { join } from "node:path";
 
 const css = readFileSync(join(process.cwd(), "src/components/app/mobile-redesign/redesign.css"), "utf8");
 
+it("uses the app blue gradient for the menu profile card", () => {
+  const profileCard = css.match(/^\.profile-card \{([^}]+)\}/m)?.[1] ?? "";
+
+  expect(profileCard).toContain(
+    "background: linear-gradient(135deg, hsl(var(--v3-primary)), hsl(214 100% 50%));",
+  );
+  expect(profileCard).not.toContain("--v3-purple");
+});
+
 describe("mobile redesign list rows", () => {
   it("prevents shrinking in the base rule for every list card", () => {
     const baseRule = css.match(/^\.list-item \{([^}]+)\}/m)?.[1];
@@ -16,7 +25,9 @@ describe("mobile redesign list rows", () => {
     expect(page).toContain('data-slot="contracts-list-content"');
     // The route body class still lands after hydration; every rule it keys keeps a
     // slot-based twin (see contracts-route-first-paint.test.ts) so the first paint matches.
-    expect(page).toContain('CONTRACT_ROUTE_BODY_CLASS = "mobile-contracts-route"');
+    const routeBodyClass = readFileSync(join(process.cwd(), "src/components/app/contracts/contract-route-body-class.ts"), "utf8");
+    expect(routeBodyClass).toContain('CONTRACT_ROUTE_BODY_CLASS = "mobile-contracts-route"');
+    expect(page).toContain("document.body.classList.add(CONTRACT_ROUTE_BODY_CLASS)");
     expect(css).toMatch(/body:has\(\[data-slot="contracts-list-content"\]\) \[data-slot="mobile-bottom-nav"\],\nbody\.mobile-contracts-route \[data-slot="mobile-bottom-nav"\] \{[^}]*grid-template-columns:/);
   });
 

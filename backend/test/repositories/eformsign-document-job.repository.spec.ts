@@ -4,7 +4,7 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
 }));
 import type { Prisma } from "@prisma/client";
 import { ConflictException, HttpException } from "@nestjs/common";
-import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { ContractRecoveryError, EMBEDDED_CONTRACT_CREATE_EXPOSED } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { runtimeFixture, B, J, U, F, data, worker, intentInput, workflowPlan } from "../utils/eformsign-contract-recovery.fixture";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { isEntityChangeHintsSuppressed } from "infrastructure/database/entity-change-suppression";
@@ -22,7 +22,7 @@ const contractFragment = (alias = "") => {
     return `(${column("source")} = 'staff'`
         + ` AND ${column("job_type")} IN ('create_document', 'finalize_document')`
         + ` AND ${column("request_key")} NOT LIKE 'service-record-%'`
-        + ` AND (${column("payload")} IS NULL OR NOT (${column("payload")} ? 'kind')))`;
+        + ` AND NOT COALESCE(jsonb_typeof(${column("payload")}) = 'object' AND ${column("payload")} ? 'kind', false))`;
 };
 const CONTRACT_FRAGMENT = contractFragment();
 const CONTRACT_FRAGMENT_J = contractFragment("j");
@@ -131,7 +131,7 @@ describe("SbEformsignDocumentJobRepository", () => {
                 $queryRaw: queryRaw,
                 $executeRaw: executeRaw,
                 client: { findUnique: jest.fn().mockResolvedValue({ eDocId: null }) },
-                eformsign_dispatch_intent: { findFirst: jest.fn().mockResolvedValue(null) },
+                eformsign_dispatch_intent: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
             })),
         } as unknown as PrismaService;
         repository = new SbEformsignDocumentJobRepository(prisma);
@@ -143,7 +143,7 @@ describe("SbEformsignDocumentJobRepository", () => {
         for (const [query] of [...queryRaw.mock.calls, ...executeRaw.mock.calls]) {
             const statement = sqlText(query);
             if (!/UPDATE "eformsign_document_job"/.test(statement)) continue;
-            if (statement.includes("WITH picked AS") || statement.includes("SET progress_step = CASE")) continue;
+            if (statement.includes("FROM picked WHERE job.id = picked.id") || statement.includes("SET progress_step = CASE")) continue;
             // A staff request taking over a waiting nightly job starts a fresh attempt too.
             if (statement.includes("SET source =")) continue;
             expect(statement).not.toContain("progress_detail");
@@ -442,6 +442,8 @@ describe("SbEformsignDocumentJobRepository", () => {
         expect(claimed).toHaveLength(1);
         const claimSql = sqlText(queryRaw.mock.calls[1][0]);
         expect(claimSql).toContain("FOR UPDATE SKIP LOCKED");
+        expect(claimSql).toMatch(/next_contract AS \([\s\S]*active\.status IN \('processing', 'reconciling'\)[\s\S]*ORDER BY c\.next_attempt_at ASC, c\.created_at ASC, c\.id ASC[\s\S]*LIMIT 1/);
+        expect(claimSql).toMatch(/picked AS \([\s\S]*j\.id = \(SELECT id FROM next_contract\)[\s\S]*ORDER BY j\.next_attempt_at ASC, j\.created_at ASC, j\.id ASC[\s\S]*LIMIT/);
         expect(claimSql).toContain("attempts = attempts + 1");
         expect(claimSql).toContain("progress_detail = NULL");
         expect(claimed[0]?.progressDetail).toBeNull();
@@ -975,7 +977,7 @@ describe("SbEformsignDocumentJobRepository", () => {
             const statement = sqlText(queryRaw.mock.calls[0][0]);
             expect(statement).toContain("source = 'staff'");
             expect(statement).toContain("request_key NOT LIKE 'service-record-%'");
-            expect(statement).toContain("(payload IS NULL OR NOT (payload ? 'kind'))");
+            expect(statement).toContain("NOT COALESCE(jsonb_typeof(payload) = 'object' AND payload ? 'kind', false)");
             // No branch other than the exact revision kind may keep a payload that has a kind.
             expect(statement).not.toContain("service_record_revision_operations");
         });
@@ -1363,14 +1365,15 @@ describe("SbEformsignDocumentJobRepository", () => {
 
             expect(jobs).toHaveLength(1);
             expect(jobs[0]?.clientName).toBe("김산모");
-            const call = queryRaw.mock.calls[0][0];
+            const call = queryRaw.mock.calls[0][0] as Prisma.Sql;
             const statement = sqlText(call);
             expect(statement).toContain(CONTRACT_FRAGMENT_J);
             expect(statement).toContain("j.status IN ('failed', 'requires_attention')");
             expect(statement).toContain("j.completed_at >= ");
             expect(statement).toContain("ORDER BY j.completed_at");
             expect(statement).toContain("LEFT JOIN \"client\" c ON c.id = j.client_id");
-            expect((call as { values: unknown[] }).values).toEqual([since]);
+            const cutoff = call.text.match(/j\.completed_at >= \$(\d+)/);
+            expect(call.values[Number(cutoff?.[1]) - 1]).toEqual(since);
         });
     });
 
@@ -1474,10 +1477,11 @@ describe("SbEformsignDocumentJobRepository", () => {
             ]);
             const list = await repository.listForBranch(branchId, new Date(0));
             expect(list.requiresAttention).toEqual([]); expect(list.recent[0]?.status).toBe("failed");
-            expect(queryRaw.mock.calls[2][0]).toMatchObject({
-                text: expect.stringContaining("j.progress_step IS DISTINCT FROM $2"),
-                values: [branchId, "superseded", 50],
-            });
+            const attention = queryRaw.mock.calls[2][0] as Prisma.Sql;
+            const marker = attention.text.match(/j\.progress_step IS DISTINCT FROM \$(\d+)/);
+            expect(attention.values[Number(marker?.[1]) - 1]).toBe("superseded");
+            expect(attention.values).toContain("contract_gate_idle_before_click");
+            expect(attention.values.slice(-3)).toEqual([branchId, "superseded", 50]);
             expect(queryRaw.mock.calls[3][0]).toMatchObject({
                 text: expect.stringContaining("OR j.progress_step = $3"),
                 values: [branchId, new Date(0), "superseded", 50],
@@ -1510,15 +1514,25 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(recent.text).toContain("false AS retryable");
         });
 
+        it("vetoes linked and historical draft exposures in both list actions", async () => {
+            queryRaw.mockResolvedValue([]);
+            await repository.listForBranch(branchId, new Date(0));
+            const statement = queryRaw.mock.calls[2][0] as Prisma.Sql;
+            const [cancellable, retryable] = statement.text.split(/AS cancellable|AS retryable/);
+            for (const action of [cancellable!, retryable!]) {
+                const linked = action.match(/i\.uncertain_reason IS DISTINCT FROM \$(\d+)/);
+                const historical = action.match(/u\.action = 'create_draft' AND u\.uncertain_reason = \$(\d+)\s+AND \(u\.status NOT IN \(([^)]+)\) OR \(u\.provider_document_id IS NULL OR u\.provider_document_id ~ U&/);
+                expect(statement.values[Number(linked?.[1]) - 1]).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
+                expect(statement.values[Number(historical?.[1]) - 1]).toBe(EMBEDDED_CONTRACT_CREATE_EXPOSED);
+                const statuses = historical?.[2]?.match(/\d+/g)?.map(index => statement.values[Number(index) - 1]);
+                expect(statuses).toEqual(["accepted", "reconciled_delivered"]);
+            }
+        });
+
         it("matches the SQL receipt character class to ECMAScript trim whitespace", async () => {
             queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
             await repository.listForBranch(branchId, new Date(0));
             const statement = queryRaw.mock.calls[2][0] as Prisma.Sql;
-            const pattern = statement.text.match(/u\.provider_document_id ~ U&'([^']+)'/)?.[1];
-            expect(pattern).toBeDefined();
-            // Decode PostgreSQL U& four-digit escapes from the actual Prisma SQL text.
-            const sqlBlank = new RegExp((pattern ?? "").replace(/\\([0-9a-f]{4})/gi,
-                (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16))), "u");
             const trimCodePoints = [
                 0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680,
                 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
@@ -1528,8 +1542,18 @@ describe("SbEformsignDocumentJobRepository", () => {
             const receipts = ["", ...trimCodePoints.map(code => String.fromCodePoint(code)), whitespace,
                 "prior-accepted-normal-id", `${whitespace}prior-accepted-normal-id${whitespace}`,
                 "\u0000", "\u0085", "\u180e", "\u200b", "\uffff"];
-            for (const receipt of receipts) {
-                expect({ receipt, blank: sqlBlank.test(receipt) }).toEqual({ receipt, blank: receipt.trim() === "" });
+            const [cancellable, retryable] = statement.text.split(/AS cancellable|AS retryable/);
+            for (const action of [cancellable!, retryable!]) {
+                const patterns = [...action.matchAll(/u\.provider_document_id ~ U&'([^']+)'/g)];
+                expect(patterns).toHaveLength(2);
+                for (const [, pattern] of patterns) {
+                    // Decode PostgreSQL U& four-digit escapes from the actual Prisma SQL text.
+                    const sqlBlank = new RegExp(pattern!.replace(/\\([0-9a-f]{4})/gi,
+                        (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16))), "u");
+                    for (const receipt of receipts) {
+                        expect({ receipt, blank: sqlBlank.test(receipt) }).toEqual({ receipt, blank: receipt.trim() === "" });
+                    }
+                }
             }
         });
 

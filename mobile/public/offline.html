@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#004BAD">
+    <meta name="robots" content="noindex">
+    <title>오프라인 - 아가잼잼 어드민</title>
+    <style>
+      body {
+        box-sizing: border-box;
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        min-height: 100dvh;
+        margin: 0;
+        padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+          calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+        background: #fff;
+        color: #111827;
+        font: 16px/1.5 system-ui, -apple-system, sans-serif;
+        text-align: center;
+      }
+      main {
+        max-width: 28rem;
+        --app-blue: #004BAD;
+      }
+      svg {
+        display: block;
+        margin: 0 auto 16px;
+        color: var(--app-blue);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        line-height: 1.3;
+      }
+      p {
+        margin: 0;
+        color: #475569;
+      }
+      button {
+        min-height: 44px;
+        margin-top: 24px;
+        padding: 8px 20px;
+        border: 0;
+        border-radius: 8px;
+        background: var(--app-blue);
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--app-blue);
+        outline-offset: 3px;
+      }
+      [data-slot="status"] {
+        min-height: 1.5em;
+        margin-top: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <main data-component="mobile_offline-page">
+      <svg data-component="mobile_offline-page_icon" xmlns="http://www.w3.org/2000/svg"
+        width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 2l20 20M2 8.8a15 15 0 0 1 3.6-2.2m4.1-1.2A15 15 0 0 1 22 8.8M5 12.9a10.5 10.5 0 0 1 3.3-1.8m7.5-.1a10.5 10.5 0 0 1 3.2 1.9m-11 4a6.3 6.3 0 0 1 8 0M12 20h.01" />
+      </svg>
+      <h1 data-component="mobile_offline-page_title">인터넷에 연결되어 있지 않아요</h1>
+      <p data-component="mobile_offline-page_message">연결되면 보던 화면을 자동으로 다시 불러옵니다.</p>
+      <button data-component="mobile_offline-page_retry" data-slot="retry" type="button">다시 시도</button>
+      <p data-component="mobile_offline-page_status" data-slot="status" role="status" aria-live="polite"></p>
+    </main>
+    <script>
+      const probeTimeoutMs = 4000;
+      const probeIntervalMs = 5000;
+      const retryButton = document.querySelector('[data-slot="retry"]');
+      const statusLine = document.querySelector('[data-slot="status"]');
+      let recovering = false;
+      let retryRequested = false;
+
+      async function probe() {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), probeTimeoutMs);
+        try {
+          await fetch("/sw.js", { method: "HEAD", cache: "no-store", signal: controller.signal });
+          return true;
+        } catch {
+          return false;
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      async function recover() {
+        if (recovering) return;
+        recovering = true;
+        if (await probe()) {
+          location.reload();
+          return;
+        }
+        if (retryRequested) {
+          statusLine.textContent = "아직 연결되지 않았어요.";
+          retryRequested = false;
+        }
+        recovering = false;
+      }
+
+      function recoverWhenVisible() {
+        if (document.visibilityState === "visible") recover();
+      }
+
+      window.addEventListener("online", recover);
+      document.addEventListener("visibilitychange", recoverWhenVisible);
+      setInterval(recoverWhenVisible, probeIntervalMs);
+      retryButton.addEventListener("click", () => {
+        statusLine.textContent = "연결 확인 중…";
+        retryRequested = true;
+        recover();
+      });
+    </script>
+  </body>
+</html>

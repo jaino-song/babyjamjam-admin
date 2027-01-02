@@ -6,8 +6,6 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
-  type QueryClient,
-  type QueryState,
   type QueryStatus,
 } from "@tanstack/react-query";
 import type { EformsignDocClientSummary } from "@babyjamjam/shared/types/eformsign";
@@ -51,7 +49,6 @@ import { useInfiniteContracts, type ContractsSectionParam } from "@/hooks/useInf
 import { normalizeFinalizeEndDate, useContractFinalizeEndDate } from "@/features/contracts/use-contract-finalize-end-date";
 import { ServiceRecordHeaderCard } from "@/features/service-records/components/ServiceRecordHeaderCard";
 import { useClientServiceRecords } from "@/features/service-records/hooks/use-service-records";
-import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import type { EformsignDocument, EformsignStatusCountsResponse } from "@/lib/eformsign/types";
 import { useDebounce } from "use-debounce";
 import {
@@ -118,7 +115,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
-import { eformsignApi, withEformsignReauth, type EnqueueEformsignDocumentJobResponse } from "@/services/api";
+import { eformsignApi, withEformsignReauth } from "@/services/api";
 import { cn } from "@/lib/utils";
 import {
   extractDocumentAddress,
@@ -131,7 +128,6 @@ import {
 } from "@/lib/eformsign/document-details";
 import { resolveDocumentCustomerName } from "@/lib/eformsign/display-name";
 import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
-import { describeReceiptLinkError } from "@/lib/receipt-link";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
 import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { inferVoucherDurationFromAmounts } from "@/lib/voucher/duration";
@@ -147,35 +143,21 @@ import {
 } from "@/components/app/contracts/ContractCreationForm";
 import { useFormStore } from "@/stores/form-store";
 import { DocumentJobRecoveryDialog } from "@/components/app/contracts/DocumentJobRecoveryDialog";
+import { ContractFinalizeDialog } from "@/components/app/contracts/ContractFinalizeDialog";
 import {
-  HeadlessProgressStepper,
-  type HeadlessProgressState,
-  type HeadlessProgressStep,
-} from "@/components/app/eformsign/HeadlessProgressStepper";
-import { useEnqueueEformsignDocumentFinalization } from "@/hooks/useEformsignDocumentJobs";
+  contractDetailQueryKey,
+  isContractDetailQueryCurrent,
+  readContractDetailQueryState,
+} from "@/features/contracts/contract-detail-query";
+import { createFinalizeRequestKey, useDocumentFinalization } from "@/features/contracts/use-document-finalization";
+import { useSendReceiptLink } from "@/features/contracts/use-send-receipt-link";
+import {
+  CONTRACT_END_DATE_ALIASES,
+  CONTRACT_START_DATE_ALIASES,
+  extractFieldDate,
+  formatSingleFieldDate,
+} from "@/lib/eformsign/contract-field-dates";
 
-const FINALIZE_PROGRESS_STEPS: readonly HeadlessProgressStep[] = [
-  { key: "client-started", label: "전자문서 클라이언트 시작", errorLabel: "전자문서 클라이언트 시작 실패" },
-  { key: "info-inserted", label: "서비스 종료일 적용중", errorLabel: "서비스 종료일 적용 실패" },
-  { key: "creating", label: "전자문서 최종 확인중", errorLabel: "전자문서 최종 확인 실패" },
-  { key: "sent", label: "전자문서 처리 완료", errorLabel: "전자문서 처리 실패" },
-];
-
-const SERVICE_RECORD_FINALIZE_PROGRESS_STEPS: readonly HeadlessProgressStep[] =
-  FINALIZE_PROGRESS_STEPS.filter((step) => step.key !== "info-inserted");
-
-const INITIAL_FINALIZE_PROGRESS: HeadlessProgressState = {
-  step: null,
-  completed: false,
-  failed: false,
-};
-
-function createFinalizeProgressId(): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return crypto.randomUUID();
-  }
-  return `finalize-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
 
 const documentClientSummariesKey = (branchId: string | null) => ["eformsign-client-names", branchId] as const;
 
@@ -286,76 +268,6 @@ function formatCurrencyValue(value: string | null | undefined): string {
   return `${Number(digits).toLocaleString("ko-KR")}원`;
 }
 
-function formatFieldDate(year?: string | null, month?: string | null, day?: string | null): string | null {
-  if (!year || !month || !day) {
-    return null;
-  }
-
-  const normalizedYear = year.length === 2 ? `20${year}` : year;
-  return formatDateForDisplay(
-    `${normalizedYear}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`,
-    "",
-  ) || null;
-}
-
-function formatSingleFieldDate(
-  value?: string | null,
-  formatUnmatchedDate?: (value: string) => string | null,
-): string | null {
-  if (!value) {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  const match = trimmed.match(
-    /^(\d{2,4})\s*(?:년|[./-])\s*(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})\s*(?:일)?\.?$/
-  );
-  if (!match) {
-    if (formatUnmatchedDate) return formatUnmatchedDate(trimmed);
-    const looksLikeDate = /\d{4}/.test(trimmed) && /[-./]/.test(trimmed);
-    return looksLikeDate ? formatDateForDisplay(trimmed, trimmed) : trimmed;
-  }
-
-  const [, year, month, day] = match;
-  return formatFieldDate(year, month, day);
-}
-
-function extractFieldDate(
-  document: Pick<EformsignDocument, "fields" | "detail_template_info"> | null | undefined,
-  aliases: {
-    year: string[];
-    month: string[];
-    day: string[];
-    full?: string[];
-  },
-  formatUnmatchedDate?: (value: string) => string | null,
-): string | null {
-  const splitDate = formatFieldDate(
-    extractDocumentFieldValue(document, aliases.year),
-    extractDocumentFieldValue(document, aliases.month),
-    extractDocumentFieldValue(document, aliases.day)
-  );
-  if (splitDate) {
-    return splitDate;
-  }
-
-  return formatSingleFieldDate(
-    aliases.full ? extractDocumentFieldValue(document, aliases.full) : null,
-    formatUnmatchedDate,
-  );
-}
-
-const CONTRACT_END_DATE_ALIASES = {
-  year: ["계약 종료 년도", "계약종료년도", "endYear"],
-  month: ["계약 종료 월", "계약종료월", "endMonth"],
-  day: ["계약 종료 일", "계약종료일", "endDay"],
-  full: ["계약 종료일", "계약종료일", "endDate", "contractEndDate"],
-};
-
 function pickServiceDaysValue(values: string[]): string | null {
   const matchedValue = values.find((value) => /^\d+일?$/.test(value.trim()));
   if (!matchedValue) {
@@ -429,30 +341,6 @@ function InfoRowsCard({
   );
 }
 
-const contractDetailQueryKey = (documentId: string) =>
-  ["eformsign-documents", "detail", documentId] as const;
-
-// A detail response may back a submission only while it is a settled success: a refetch in
-// flight, an invalidation or a rejected refetch (which keeps the cached data for display)
-// means the cached signature state may no longer match the server. The response must also be
-// for the requested document: another document's data never backs this document's submission.
-function isContractDetailQueryCurrent(
-  state: QueryState<EformsignDocument> | undefined,
-  documentId: string,
-): boolean {
-  return (
-    state !== undefined &&
-    state.data !== undefined &&
-    state.data.id === documentId &&
-    state.status === "success" &&
-    state.fetchStatus === "idle" &&
-    !state.isInvalidated
-  );
-}
-
-function readContractDetailQueryState(queryClient: QueryClient, documentId: string) {
-  return queryClient.getQueryState<EformsignDocument>(contractDetailQueryKey(documentId));
-}
 
 function canReRequestDocument(doc: EformsignDocument): boolean {
   return (
@@ -1307,7 +1195,6 @@ export function ContractDetail({
   const { toast } = useToast();
   // Display-only (status label, receipt gate): the built-in calendar stands in while it loads.
   const { calendar } = useBusinessDayCalendar();
-  const enqueueFinalizationMutation = useEnqueueEformsignDocumentFinalization();
   const detailQuery = useQuery<EformsignDocument>({
     queryKey: contractDetailQueryKey(doc.id),
     queryFn: async () => {
@@ -1436,9 +1323,6 @@ export function ContractDetail({
       ))
       ?? "";
   }
-  const finalizeProgressSteps = isServiceRecordDocument
-    ? SERVICE_RECORD_FINALIZE_PROGRESS_STEPS
-    : FINALIZE_PROGRESS_STEPS;
   // A voided contract is closed: no re-request, whatever step the provider code still reports.
   const canReRequest = displayStatus !== "voided" && canReRequestDocument(detailedDocument);
   const reRequestStepType = detailedDocument.current_status?.step_type ?? "";
@@ -1575,12 +1459,7 @@ export function ContractDetail({
     pickContractDurationValue(servicePeriodValues) ??
     "–";
   const contractStartDate =
-    extractFieldDate(detailedDocument, {
-      year: ["계약 시작 년도", "계약시작년도", "startYear"],
-      month: ["계약 시작 월", "계약시작월", "startMonth"],
-      day: ["계약 시작 일", "계약시작일", "startDay"],
-      full: ["계약 시작일", "계약시작일", "서비스 시작일", "서비스시작일", "startDate"],
-    }) ?? "–";
+    extractFieldDate(detailedDocument, CONTRACT_START_DATE_ALIASES) ?? "–";
   const contractEndDate =
     extractFieldDate(detailedDocument, {
       year: ["계약 종료 년도", "계약종료년도", "endYear"],
@@ -1708,68 +1587,14 @@ export function ContractDetail({
     reRequestMutation.mutate();
   };
 
-  const openStaffCompletionMutation = useMutation({
-    mutationFn: ({ endDate }: { endDate?: string } = {}): Promise<EnqueueEformsignDocumentJobResponse> =>
-      enqueueFinalizationMutation.mutateAsync({
-        requestKey: createFinalizeProgressId(),
-        documentId: doc.id,
-        prefillEndDate: endDate,
-      }),
-    onSuccess: ({ existing, status }) => {
-      // `existing` means the server kept a prior finalize job for this document
-      // (the active key survives queued/processing and requires_attention), so
-      // nothing new was created and "시작했어요" would be false.
-      if (existing && (status === "failed" || status === "requires_attention")) {
-        toast({
-          variant: "destructive",
-          title: "최종 확인을 마치지 못했어요",
-          description: "이 계약서의 검토완료 작업이 처리중 목록에 남아 있어요. 처리중 목록에서 확인해 주세요.",
-        });
-        return;
-      }
+  const openStaffCompletionMutation = useDocumentFinalization(doc.id, {
+    onAccepted: () => {
       setIsPreviewOpen(false);
       resetFinalizeState();
-      if (existing) {
-        toast({ description: "이 계약서의 검토완료가 이미 처리 중이에요." });
-        return;
-      }
-      toast({ description: "전자문서 작업을 시작했어요" });
-    },
-    onError: (error) => {
-      // Registered problem message (verified) or locally authored copy —
-      // upstream internals are never rendered.
-      const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
-      toast({
-        variant: "destructive",
-        title: "최종 확인을 마치지 못했어요",
-        description: normalized.verified ? normalized.message : "잠시 후 다시 시도해 주세요",
-      });
     },
   });
 
-  const sendReceiptLink = useMutation({
-    mutationFn: (documentId: string) => eformsignApi.sendReceiptLink(documentId),
-    onSuccess: (result) => {
-      setReceiptSendTarget(null);
-      // 방금 만든 대기 job이 알림 발송 목록에 바로 보이게 한다. 이 화면에는 고객 id가 없어
-      // client-history는 prefix로 무효화한다.
-      void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
-      void queryClient.invalidateQueries({ queryKey: [...messageTriggerKeys.all, "client-history"] });
-      toast({
-        variant: "success",
-        title: "서비스 종료 안내 발송 예약",
-        description: `${result.clientName} 산모님께 1분 내 발송됩니다. 링크는 30일간 유효합니다.`,
-      });
-    },
-    onError: (error) => {
-      toast({
-        variant: "destructive",
-        title: "영수증 문자를 보내지 못했습니다",
-        // Reason-code/problem-contract mapper output is policy-safe copy.
-        description: describeReceiptLinkError(error),
-      });
-    },
-  });
+  const sendReceiptLink = useSendReceiptLink({ onSent: () => setReceiptSendTarget(null) });
 
   const isFinalizePending = openStaffCompletionMutation.isPending;
 
@@ -1778,7 +1603,7 @@ export function ContractDetail({
     // The cached summary can predate a change to the client's end date; every opening reads it again.
     void queryClient.refetchQueries({ queryKey: documentClientSummariesKey(activeBranchId), exact: true });
     setFinalizeDialog({
-      openingId: createFinalizeProgressId(),
+      openingId: createFinalizeRequestKey(),
       branchId: activeBranchId,
       documentId: doc.id,
       manualEndDate: null,
@@ -2466,79 +2291,19 @@ export function ContractDetail({
         approvalDisabled={!canFinalize}
         onApprove={handleServiceRecordFinalizeApprove}
       />
-      <Dialog open={activeFinalizeDialog !== null} onOpenChange={handleFinalizeDialogChange}>
-        <DialogContent className="sm:max-w-[400px]">
-          <DialogHeader>
-            <DialogTitle>{isServiceRecordDocument ? "제공기록지 검토" : "최종 확인"}</DialogTitle>
-            <DialogDescription>
-              {isServiceRecordDocument
-                ? "제공기록지를 완료 처리하고 있습니다."
-                : "서비스 완료일을 수정한 뒤 확정해 주세요."}
-            </DialogDescription>
-          </DialogHeader>
-          {isFinalizePending ? (
-            <div
-              data-component={`${dataComponent}_dialogs_finalize_progress-section`}
-              className="flex justify-center py-[calc(8px*var(--glint-ui-scale,1))]"
-            >
-              <HeadlessProgressStepper
-                steps={finalizeProgressSteps}
-                progress={INITIAL_FINALIZE_PROGRESS}
-                ariaLabel={
-                  isServiceRecordDocument
-                    ? "제공기록지 검토 진행 상태"
-                    : "전자계약서 최종 확인 진행 상태"
-                }
-                data-component={`${dataComponent}_dialogs_finalize_progress`}
-                testIdPrefix="contracts-finalize-progress"
-                className="w-full max-w-[calc(320px*var(--glint-ui-scale,1))]"
-              />
-            </div>
-          ) : (
-            <>
-              <FormField
-                data-component={`${dataComponent}_dialogs_finalize_end-date-field`}
-                className="pb-[calc(8px*var(--glint-ui-scale,1))]"
-                htmlFor={`contract-finalize-end-date-${doc.id}`}
-                label="서비스 완료일"
-              >
-                <FormTextInput
-                  data-component={`${dataComponent}_dialogs_finalize_end-date-field_input`}
-                  id={`contract-finalize-end-date-${doc.id}`}
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="YYYY-MM-DD"
-                  pattern="\d{4}-\d{2}-\d{2}"
-                  value={finalizeEndDate}
-                  onChange={(event) => {
-                    const manualEndDate = formatIsoDateInput(event.target.value);
-                    setFinalizeDialog((current) => current && { ...current, manualEndDate });
-                  }}
-                />
-              </FormField>
-              <DialogFooter className="sm:justify-stretch">
-                <Button
-                  variant="neutral"
-                  size="sm"
-                  className="flex-1"
-                  onClick={() => handleFinalizeDialogChange(false)}
-                >
-                  취소
-                </Button>
-                <Button
-                  variant="positive"
-                  size="sm"
-                  className="flex-1"
-                  onClick={handleFinalizeSubmit}
-                  disabled={!canFinalize || !canSubmitFinalizeEndDate}
-                >
-                  완료
-                </Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      <ContractFinalizeDialog
+        data-component={`${dataComponent}_dialogs_finalize`}
+        open={activeFinalizeDialog !== null}
+        onOpenChange={handleFinalizeDialogChange}
+        documentId={doc.id}
+        isServiceRecord={isServiceRecordDocument}
+        isPending={isFinalizePending}
+        endDate={finalizeEndDate}
+        onEndDateChange={(manualEndDate) =>
+          setFinalizeDialog((current) => current && { ...current, manualEndDate })}
+        canSubmit={canFinalize && canSubmitFinalizeEndDate}
+        onSubmit={handleFinalizeSubmit}
+      />
       <Dialog open={isActivityOpen} onOpenChange={setIsActivityOpen}>
         <DialogContent className="sm:max-w-[420px]">
           <DialogHeader>
@@ -2605,7 +2370,7 @@ export function ContractDetail({
         open={receiptSendTarget !== null}
         customerName={receiptSendTarget?.customerName ?? ""}
         isPending={sendReceiptLink.isPending}
-        onConfirm={() => receiptSendTarget && sendReceiptLink.mutate(receiptSendTarget.id)}
+        onConfirm={() => receiptSendTarget && sendReceiptLink.mutate({ documentId: receiptSendTarget.id })}
         onOpenChange={(open) => {
           if (!open) {
             setReceiptSendTarget(null);

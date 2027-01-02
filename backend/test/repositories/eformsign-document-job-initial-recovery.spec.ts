@@ -4,10 +4,26 @@ import { ServiceRecordEditRepository } from "infrastructure/database/repositorie
 import { SbEformsignDocumentJobRepository } from "infrastructure/database/repositories/sb.eformsign-document-job.repository";
 import { Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES, initialFinalizationCancellableSql } from "infrastructure/database/utils/service-record-initial-recovery-sql";
+import {
+    historicalInitialFinalizationJobSql,
+    INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES,
+    initialFinalizationCancellableSql,
+} from "infrastructure/database/utils/service-record-initial-recovery-sql";
 import { setup, input } from "../utils/service-record-initial-recovery.fixture";
 import * as dispatchPolicy from "application/policies/service-record-revision-state.policy";
 const { branchId, jobId } = input;
+
+function expectAttentionPopupBinds(statement: Prisma.Sql | undefined, expectedIds: string[]): void {
+    const bindValues = (sql: string | undefined) => [...(sql ?? "").matchAll(/\$(\d+)/g)]
+        .map(([, index]) => statement?.values[Number(index) - 1]);
+    const eligibility = statement?.text.match(/i\.reconciliation_reason = \$(\d+)/);
+    expect(statement?.values[Number(eligibility?.[1]) - 1]).toBe("contract_gate_idle_before_click");
+
+    const listSql = statement?.text.split("AS non_delivery_confirmation,")[1];
+    const popupOrder = listSql?.match(/ORDER BY array_position\(ARRAY\[(\$\d+::uuid(?:,\s*\$\d+::uuid)*)\], j\.id\) ASC NULLS LAST/);
+    expect(bindValues(popupOrder?.[1])).toEqual(expectedIds);
+    expect(bindValues(listSql)).toEqual([branchId, "superseded", ...expectedIds, 50]);
+}
 
 describe("staff INITIAL recovery", () => {
     let log: jest.SpyInstance;
@@ -145,7 +161,8 @@ describe("staff INITIAL recovery", () => {
         expect(list.requiresAttention.find(job => job.id === jobId)).toMatchObject({ retryable: false, cancellable: false });
         // The historical exclusion must prove the state's original identity before
         // checking its owner/newest generation. A moved state is still reportable.
-        const historicalExclusion = attentionQuery!.text.split("AND NOT ").at(-1)!;
+        const historicalExclusion = historicalInitialFinalizationJobSql("j").sql;
+        expect(attentionQuery?.sql).toContain(`AND NOT ${historicalExclusion}`);
         expect(historicalExclusion).toContain("to_jsonb(s.revision_id::text) = j.payload->'revisionId'");
         expect(historicalExclusion).toContain("to_jsonb(s.service_record_case_id::text) = j.payload->'context'->'serviceRecordCaseId'");
         expect(historicalExclusion).toContain("to_jsonb(s.generation) = j.payload->'generation'");
@@ -308,7 +325,7 @@ describe("staff INITIAL recovery", () => {
             expect(list.requiresAttention.map(row => row.id)).toEqual([...valid.map(row => row.id), invalid.id]);
             expect(list.requiresAttention.slice(0, 2).every(row => row.cancellable)).toBe(true);
             expect(list.requiresAttention[2]).toMatchObject({ id: invalid.id, cancellable: false, retryable: false });
-            expect(attentionQuery?.values).toEqual([branchId, "superseded", ...valid.map(row => row.id), 50]);
+            expectAttentionPopupBinds(attentionQuery, valid.map(row => row.id));
             expect(f.prisma.$transaction).not.toHaveBeenCalled();
         } finally {
             spy.mockRestore();
@@ -347,7 +364,7 @@ describe("staff INITIAL recovery", () => {
         expect(list.requiresAttention).toHaveLength(50);
         expect(list.requiresAttention.slice(0, expectedIds.length).map(row => row.id)).toEqual(expectedIds);
         expect(attentionQuery?.text).toMatch(/ORDER BY array_position\(ARRAY\[[\s\S]+?\], j\.id\) ASC NULLS LAST,\s+j\.completed_at DESC NULLS LAST, j\.created_at DESC, j\.id ASC/);
-        expect(attentionQuery?.values).toEqual([branchId, "superseded", ...expectedIds, 50]);
+        expectAttentionPopupBinds(attentionQuery, expectedIds);
         // No context-invalid INITIAL row can consume one of the reserved slots.
         expect(attentionQuery?.values).not.toContain(invalid.id);
         expect(query.mock.calls.filter(([sql]) => sql.text.includes("WITH head AS"))

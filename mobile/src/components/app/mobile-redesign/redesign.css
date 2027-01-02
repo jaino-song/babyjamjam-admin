@@ -1036,7 +1036,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 .menu-content::-webkit-scrollbar { display: none; }
 
 .profile-card {
-  background: linear-gradient(135deg, hsl(var(--v3-primary)), hsl(var(--v3-purple)));
+  background: linear-gradient(135deg, hsl(var(--v3-primary)), hsl(214 100% 50%));
   color: white;
   border-radius: 16px;
   padding: 12px 14px;
@@ -4959,12 +4959,14 @@ body.mobile-contracts-route .detail-body {
 }
 
 body:has([data-slot="contracts-list-content"]) .detail-body:has(.contract-preview-panel),
+.detail-body:has(.contract-preview-panel[data-scope="embedded"]),
 body.mobile-contracts-route .detail-body:has(.contract-preview-panel) {
   overflow-y: hidden;
   padding-bottom: 16px;
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-panel,
+.contract-preview-panel[data-scope="embedded"],
 body.mobile-contracts-route .contract-preview-panel {
   display: flex;
   min-height: 0;
@@ -4978,6 +4980,7 @@ body.mobile-contracts-route .contract-preview-panel {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-header,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-header,
 body.mobile-contracts-route .contract-preview-header {
   display: flex;
   align-items: center;
@@ -4990,6 +4993,7 @@ body.mobile-contracts-route .contract-preview-header {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-header-actions,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-header-actions,
 body.mobile-contracts-route .contract-preview-header-actions {
   display: flex;
   min-width: 0;
@@ -4999,10 +5003,13 @@ body.mobile-contracts-route .contract-preview-header-actions {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-back,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-back,
 body.mobile-contracts-route .contract-preview-back,
 body:has([data-slot="contracts-list-content"]) .contract-preview-receipt,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-receipt,
 body.mobile-contracts-route .contract-preview-receipt,
 body:has([data-slot="contracts-list-content"]) .contract-preview-download,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-download,
 body.mobile-contracts-route .contract-preview-download {
   display: inline-flex;
   min-width: 0;
@@ -5029,25 +5036,32 @@ body.mobile-contracts-route .contract-preview-download {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-back svg,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-back svg,
 body.mobile-contracts-route .contract-preview-back svg,
 body:has([data-slot="contracts-list-content"]) .contract-preview-receipt svg,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-receipt svg,
 body.mobile-contracts-route .contract-preview-receipt svg,
 body:has([data-slot="contracts-list-content"]) .contract-preview-download svg,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-download svg,
 body.mobile-contracts-route .contract-preview-download svg {
   transition: transform 160ms var(--ease-spatial);
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-back:active,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-back:active,
 body.mobile-contracts-route .contract-preview-back:active,
 body:has([data-slot="contracts-list-content"]) .contract-preview-receipt:active,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-receipt:active,
 body.mobile-contracts-route .contract-preview-receipt:active,
 body:has([data-slot="contracts-list-content"]) .contract-preview-download:active,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-download:active,
 body.mobile-contracts-route .contract-preview-download:active {
   opacity: 0.72;
   transform: translateX(-1px) scale(0.98);
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-preview-frame,
+.contract-preview-panel[data-scope="embedded"] .contract-preview-frame,
 body.mobile-contracts-route .contract-preview-frame {
   display: flex;
   width: 100%;
@@ -5061,12 +5075,14 @@ body.mobile-contracts-route .contract-preview-frame {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-viewer,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-viewer,
 body.mobile-contracts-route .contract-pdf-viewer {
   position: relative;
   isolation: isolate;
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-viewport,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-viewport,
 body.mobile-contracts-route .contract-pdf-viewport {
   display: flex;
   min-height: 0;
@@ -5078,6 +5094,7 @@ body.mobile-contracts-route .contract-pdf-viewport {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-document,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-document,
 body.mobile-contracts-route .contract-pdf-document {
   display: flex;
   min-width: 100%;
@@ -5086,12 +5103,14 @@ body.mobile-contracts-route .contract-pdf-document {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-sizer,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-sizer,
 body.mobile-contracts-route .contract-pdf-sizer {
   position: relative;
   flex: 0 0 auto;
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-pages,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-pages,
 body.mobile-contracts-route .contract-pdf-pages {
   position: absolute;
   top: 0;
@@ -5105,6 +5124,7 @@ body.mobile-contracts-route .contract-pdf-pages {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-page,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-page,
 body.mobile-contracts-route .contract-pdf-page {
   overflow: hidden;
   flex: 0 0 auto;
@@ -5117,6 +5137,7 @@ body.mobile-contracts-route .contract-pdf-page {
    in the top-left corner of the frame. Take the status out of flow instead and
    centre it over the viewer, which is `position: relative` above. */
 body:has([data-slot="contracts-list-content"]) .contract-pdf-status,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-status,
 body.mobile-contracts-route .contract-pdf-status {
   position: absolute;
   z-index: 2;
@@ -5133,17 +5154,20 @@ body.mobile-contracts-route .contract-pdf-status {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-spinner,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-spinner,
 body.mobile-contracts-route .contract-pdf-spinner {
   color: hsl(var(--v3-primary));
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-status-error,
 body.mobile-contracts-route .contract-pdf-status-error {
   flex-direction: column;
   color: hsl(var(--v3-burgundy));
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error a,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-status-error a,
 body.mobile-contracts-route .contract-pdf-status-error a {
   color: hsl(var(--v3-primary));
   font-weight: 800;
@@ -5152,11 +5176,13 @@ body.mobile-contracts-route .contract-pdf-status-error a {
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error a:hover,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-status-error a:hover,
 body.mobile-contracts-route .contract-pdf-status-error a:hover {
   opacity: 0.78;
 }
 
 body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error a:focus-visible,
+.contract-preview-panel[data-scope="embedded"] .contract-pdf-status-error a:focus-visible,
 body.mobile-contracts-route .contract-pdf-status-error a:focus-visible {
   border-radius: 4px;
   outline: 2px solid hsl(var(--v3-primary));

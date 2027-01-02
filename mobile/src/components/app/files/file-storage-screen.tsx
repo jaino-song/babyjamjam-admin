@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { FileImage, FileSpreadsheet, FileText, Image as ImageIcon } from "lucide-react";
+import { formatDateTimeKo } from "@babyjamjam/shared/utils/date";
 
 import { matchesKoreanSearch } from "@/lib/search/korean-search";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
@@ -93,15 +94,7 @@ function relativeUploadLabel(iso: string): string {
 }
 
 function formatDateTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "-";
-  return d.toLocaleString("ko-KR", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return formatDateTimeKo(iso);
 }
 
 function FileKindIcon({ kind }: { kind: FileKind }) {

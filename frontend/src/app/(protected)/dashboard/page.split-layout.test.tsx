@@ -1,5 +1,4 @@
 import { render } from "@testing-library/react";
-import type { ReactNode } from "react";
 import DashboardPage from "./page";
 
 const mockSearchParams = new URLSearchParams("clientId=523");
@@ -27,8 +26,8 @@ jest.mock("@/hooks/useDashboardStats", () => ({
 }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "qa" }) }));
 jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn(() => ({})) }));
-jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
-  ClientDetailPanel: ({ trailing }: { trailing: ReactNode }) => <>{trailing}</>,
+jest.mock("@/components/app/dashboard/DashboardClientDetail", () => ({
+  DashboardClientDetail: () => null,
 }));
 
 it("opts the dashboard split layout into the pre-hydration compact CSS so the first paint is already compact", () => {

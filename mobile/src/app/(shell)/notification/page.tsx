@@ -1,7 +1,7 @@
 "use client";
 
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, Mail, Send } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
@@ -22,14 +22,13 @@ import "@/components/app/mobile-redesign/redesign.css";
 
 import { NotificationSettingsRow } from "./_components/notification-settings-row";
 import { NotificationTestSendButton } from "./_components/notification-test-send-button";
+import { useNotificationRouteBody } from "@/components/app/notifications/use-notification-route-body";
 
 /** Canonical data-component base for the /notification settings route. */
 const NOTIFICATION_SETTINGS_BASE = "mobile_notification_settings";
 const NOTIFICATION_SETTINGS_SCROLL = `${NOTIFICATION_SETTINGS_BASE}_content_card_scroll`;
 const NOTIFICATION_SETTINGS_CHANNEL_SECTION = `${NOTIFICATION_SETTINGS_SCROLL}_channel-section`;
 const NOTIFICATION_SETTINGS_ADMIN_SECTION = `${NOTIFICATION_SETTINGS_SCROLL}_admin-section`;
-
-const NOTIFICATION_ROUTE_BODY_CLASS = "mobile-all-route";
 
 interface BroadcastResult {
   sent: number;
@@ -194,13 +193,7 @@ export default function NotificationPage() {
     updateNotificationPreferencesMutation.mutate(checked);
   };
 
-  useEffect(() => {
-    document.body.classList.add(NOTIFICATION_ROUTE_BODY_CLASS);
-
-    return () => {
-      document.body.classList.remove(NOTIFICATION_ROUTE_BODY_CLASS);
-    };
-  }, []);
+  useNotificationRouteBody();
 
   return (
     <section

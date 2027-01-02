@@ -15,9 +15,7 @@ import {
     getGateClickOutcome,
     getEformsignGateSnapshot,
     hasTerminalDocumentId,
-    isSuccessLatched,
     readEformsignSdkDiagnosticSummary,
-    throwIfEformsignErrorLatched,
     tryClickGateLocator,
 } from "./eformsign-gate-utils";
 import type {
@@ -41,6 +39,9 @@ const EFORMSIGN_CREATION_GATE_ACTION_TIMEOUT_MS = 30_000;
 // but never click the same top-level action twice when its outcome is ambiguous.
 const EFORMSIGN_TOP_LEVEL_SEND_POPUP_WAIT_POLLS = 4;
 
+/** Gate evidence only. The caller must still inspect and terminate the browser context. */
+export class EformsignIdleCreationGateTimeout extends Error {}
+
 /**
  * Drive the creation iframe (mode:"01") through the deterministic gate
  * sequence: 입력 시작 → 회사 도장 ×3 (확인 ×3) → 다음 ×2 → 전송 → popup 전송.
@@ -52,6 +53,7 @@ export async function runEformsignCreationGates(
     eformsignFrame: FrameLocator,
     logger: NestLogger | Logger | Console = console,
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>,
+    beforeGateClick?: () => Promise<void>,
 ): Promise<"success-latched" | "request-send-clicked" | "request-send-attempted"> {
     const startedAt = Date.now();
     let deadline = startedAt + EFORMSIGN_CREATION_GATE_WAIT_TIMEOUT_MS;
@@ -60,6 +62,13 @@ export async function runEformsignCreationGates(
     let infoInsertedEmitted = false;
     let lastDiagnosticAt = startedAt;
     let firstActionAt: number | null = null;
+    let clickAttempted = false;
+    let callbackReadFailed = false;
+    let callbackInspected = false;
+    const beginGateClick = async (): Promise<void> => {
+        clickAttempted = true;
+        await beforeGateClick?.();
+    };
     let topLevelSendAttempted = false;
     let topLevelSendPopupWaitPolls = 0;
     let ignoredPostTopLevelSuccessLogged = false;
@@ -147,8 +156,10 @@ export async function runEformsignCreationGates(
     };
 
     const tryPreSendClick = async (locator: Locator, action: string): Promise<boolean> => {
+        await beginGateClick();
         const outcome = await getGateClickOutcome(locator);
         if (outcome === "clicked") return true;
+        if (beforeGateClick) throw new Error("eformsign creation gate click outcome ambiguous");
 
         if (outcome === "timed-out") {
             preSendClickTimeoutCount += 1;
@@ -185,9 +196,20 @@ export async function runEformsignCreationGates(
 
     try {
         while (Date.now() < deadline) {
-            await throwIfEformsignErrorLatched(page);
+            const callback = await page.evaluate(() => {
+                const w = window as unknown as {
+                    __eformsignSuccess?: unknown;
+                    __eformsignError?: unknown;
+                };
+                return { hasSuccess: w.__eformsignSuccess !== undefined, hasError: w.__eformsignError === true };
+            }).catch(() => {
+                callbackReadFailed = true;
+                return null;
+            });
+            if (callback) callbackInspected = true;
+            if (callback?.hasError) throw new Error("eformsign SDK reported an error");
 
-            if (await isSuccessLatched(page)) {
+            if (callback?.hasSuccess) {
                 if (topLevelSendAttempted) {
                     if (await hasTerminalDocumentId(page)) {
                         logMessage("[creation-gate] terminal success latched after top-level send");
@@ -245,6 +267,7 @@ export async function runEformsignCreationGates(
                 await emitSendAttempted();
                 let clicked = false;
                 try {
+                    await beginGateClick();
                     clicked = await tryClickGateLocator(requestSendButton.locator);
                 } finally {
                     await logActionDiagnostic("send_popup", requestSendButton, selectedCategory);
@@ -290,11 +313,13 @@ export async function runEformsignCreationGates(
 
                 let clicked = false;
                 try {
+                    await beginGateClick();
                     clicked = await tryClickGateLocator(topLevelSendButton.locator);
                 } finally {
                     await logActionDiagnostic("send_top_level", topLevelSendButton, selectedCategory);
                 }
                 if (!clicked) {
+                    if (beforeGateClick) return "request-send-attempted";
                     lastAction = "top-level 전송 click outcome ambiguous; waiting for popup";
                     noteAction(lastAction);
                     await page.waitForTimeout(EFORMSIGN_GATE_POLL_MS);
@@ -372,7 +397,7 @@ export async function runEformsignCreationGates(
         ? `no gate became actionable within ${EFORMSIGN_CREATION_GATE_WAIT_TIMEOUT_MS}ms`
         : `sequence stalled ${Date.now() - firstActionAt}ms after its first click `
             + `(budget ${EFORMSIGN_CREATION_GATE_ACTION_TIMEOUT_MS}ms)`;
-    throw await createGateErrorWithSnapshot(
+    const error = await createGateErrorWithSnapshot(
         new Error(
             `Timed out after ${Date.now() - startedAt}ms while advancing eformsign creation gates: ${phase}. ` +
                 `Last action: ${lastAction}`,
@@ -380,4 +405,8 @@ export async function runEformsignCreationGates(
         eformsignFrame,
         REQUEST_SEND_DIALOG_SELECTOR,
     );
+    if (!clickAttempted && callbackInspected && !callbackReadFailed) {
+        throw new EformsignIdleCreationGateTimeout(error.message);
+    }
+    throw error;
 }

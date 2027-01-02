@@ -25,6 +25,25 @@ const branch = {
   messageSenderApproval: { approvalStatus: "not_requested" as const, requestedAt: null, approvedAt: null, requestedBy: null },
 };
 
+it.each([
+  ["2026-12-31T15:04:05Z", "2027.01.01"],
+  ["2027-01-01", "2027.01.01"],
+  [null, "-"],
+  ["", "-"],
+  ["invalid", "-"],
+  ["2027-13-01", "-"],
+])("shows the branch update date for %s", async (updatedAt, expected) => {
+  jest.mocked(getSystemAdminBranchRequests).mockResolvedValue([{ ...branch, updatedAt }]);
+  jest.mocked(getSystemAdminUsers).mockResolvedValue([]);
+  const client = new QueryClient();
+  const { unmount } = render(<QueryClientProvider client={client}><SystemAdminPage /></QueryClientProvider>);
+
+  const label = await screen.findByText("수정일");
+  expect(label.nextElementSibling?.textContent).toBe(expected);
+  unmount();
+  client.clear();
+});
+
 it("shows a failed save beside the form, preserves edits, and allows retry", async () => {
   jest.mocked(getSystemAdminBranchRequests).mockResolvedValue([branch]);
   jest.mocked(getSystemAdminUsers).mockResolvedValue([]);

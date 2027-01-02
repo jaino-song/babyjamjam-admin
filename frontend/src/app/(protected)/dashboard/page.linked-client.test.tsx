@@ -49,13 +49,13 @@ const DashboardPage = () => (
 jest.mock("@/hooks/useDashboardStats", () => ({ useDashboardDue: jest.fn() }));
 jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn() }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "test" }) }));
-// The panel itself is covered by ClientDetailPanel.unresolved.test; here only what the page hands it.
-jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
-  ClientDetailPanel: ({ client: selected, unresolved, stableGeometry, trailing }: {
+// The panel itself is covered by ClientDetailPanel.unresolved.test and its menu by
+// DashboardClientDetail.test; here only what the page hands it.
+jest.mock("@/components/app/dashboard/DashboardClientDetail", () => ({
+  DashboardClientDetail: ({ client: selected, unresolved, onDeleted }: {
     client: Client | null;
     unresolved?: { state: string; clientId: number; onRetry: () => void; isRetrying: boolean };
-    stableGeometry?: boolean;
-    trailing: React.ReactNode;
+    onDeleted: (clientId: number) => void;
   }) => (
     <div
       data-testid="detail-panel"
@@ -63,10 +63,9 @@ jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
       data-state={unresolved?.state ?? ""}
       data-requested-id={unresolved?.clientId ?? ""}
       data-retrying={String(unresolved?.isRetrying ?? "")}
-      data-stable={String(Boolean(stableGeometry))}
     >
       {unresolved ? <button type="button" onClick={unresolved.onRetry}>다시 시도</button> : null}
-      {trailing}
+      {selected ? <button type="button" onClick={() => onDeleted(selected.id)}>삭제 완료</button> : null}
     </div>
   ),
 }));
@@ -111,49 +110,21 @@ beforeEach(() => {
 
 const panel = () => screen.getByTestId("detail-panel");
 const NEUTRAL = "항목을 선택하면 상세 정보가 표시됩니다";
-const MENU = { name: "고객 상세 메뉴" };
-// An aria-hidden element has no accessible name, so the reserved slot is found by its data-component.
-const menuSlot = () => {
-  const slots = document.querySelectorAll<HTMLElement>('[data-component="desktop_dashboard_client-detail_panel_menu"]');
-  expect(slots).toHaveLength(1);
-  return slots[0];
-};
-// Unresolved: no accessible trigger or content, only an invisible, disabled, aria-hidden slot that keeps the layout.
-const expectMenuVisible = () => {
-  const trigger = screen.getByRole("button", MENU);
-  expect(trigger).toBeEnabled();
-  expect(trigger).not.toHaveAttribute("aria-hidden");
-  expect(trigger).not.toHaveClass("invisible");
-};
-const expectMenuHidden = () => {
-  expect(screen.queryByRole("button", MENU)).not.toBeInTheDocument();
-  expect(screen.queryByText("고객 상세 보기")).not.toBeInTheDocument();
-  const slot = menuSlot();
-  expect(slot).toBeDisabled();
-  expect(slot).toHaveAttribute("aria-hidden", "true");
-  expect(slot).toHaveAttribute("tabindex", "-1");
-  expect(slot).toHaveClass("invisible");
-};
-
 it("keeps the neutral message only when no client was requested", () => {
   render(<DashboardPage />);
   expect(screen.getByText(NEUTRAL)).toBeVisible();
   expect(screen.queryByTestId("detail-panel")).not.toBeInTheDocument();
 });
 
-it("hands one panel the requested id while the client is unknown, with the menu locked and nothing replaced", () => {
+it("hands one panel the requested id while the client is unknown, and nothing replaced", () => {
   mockSearchParams = new URLSearchParams("clientId=99");
   render(<DashboardPage />);
 
   expect(panel()).toHaveAttribute("data-state", "pending");
   expect(panel()).toHaveAttribute("data-requested-id", "99");
   expect(panel()).toHaveAttribute("data-client", "");
-  expect(panel()).toHaveAttribute("data-stable", "true");
   expect(screen.queryByText(NEUTRAL)).not.toBeInTheDocument();
   expect(useClient).toHaveBeenCalledWith(99);
-  expectMenuHidden();
-  fireEvent.click(menuSlot());
-  expect(screen.queryByText("고객 상세 보기")).not.toBeInTheDocument();
   expect(mockReplace).not.toHaveBeenCalled();
 });
 
@@ -161,16 +132,13 @@ it("keeps the same panel instance from pending to resolved so the frame is not r
   mockSearchParams = new URLSearchParams("clientId=99");
   const { rerender } = render(<DashboardPage />);
   const pending = panel();
-  const reservedSlot = menuSlot();
 
   lookup = { isSuccess: true, isFetching: false, fetchStatus: "idle", data: { ...base, id: 99, name: "연결 고객" } };
   rerender(<DashboardPage />);
 
   expect(panel()).toBe(pending);
-  expect(menuSlot()).toBe(reservedSlot);
   expect(panel()).toHaveAttribute("data-client", "연결 고객");
   expect(panel()).toHaveAttribute("data-state", "");
-  expectMenuVisible();
   expect(mockReplace).not.toHaveBeenCalled();
 });
 
@@ -192,7 +160,6 @@ describe.each<readonly [string, object, string]>([
     expect(panel()).toBe(kept);
     expect(panel()).toHaveAttribute("data-state", state);
     expect(panel()).toHaveAttribute("data-client", "");
-    expectMenuHidden();
     expect(mockReplace).not.toHaveBeenCalled();
 
     lookup = { isSuccess: true, isFetching: false, fetchStatus: "idle", dataUpdatedAt: 200, data: { ...base, id: 99, name: "연결 고객" } };
@@ -241,14 +208,12 @@ describe("a rejected link stays rejected until a fresh answer names the client",
       rerender(<DashboardPage />);
       expect(panel()).toHaveAttribute("data-state", state);
       expect(panel()).toHaveAttribute("data-client", "");
-      expectMenuHidden();
     }
 
     lookup = fresh;
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "연결 고객");
     expect(panel()).toHaveAttribute("data-state", "");
-    expectMenuVisible();
   });
 
   it("keeps an empty answer while a background fetch runs, and until the client comes back", () => {
@@ -276,7 +241,6 @@ describe("a rejected link stays rejected until a fresh answer names the client",
   const expectLocked = (state = "denied") => {
     expect(panel()).toHaveAttribute("data-state", state);
     expect(panel()).toHaveAttribute("data-client", "");
-    expectMenuHidden();
   };
   const other = (id: number, patch: object) => ({ ...patch, data: { ...cached, id, name: `고객 ${id}` } }) as unknown as typeof lookup;
 
@@ -335,7 +299,6 @@ describe("a rejected link stays rejected until a fresh answer names the client",
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "연결 고객");
     expect(panel()).toHaveAttribute("data-state", "");
-    expectMenuVisible();
   });
 
   it("restores only the client that was answered afresh and keeps the other denied", () => {
@@ -427,17 +390,15 @@ describe("clicking a client that was rejected earlier, while another client is s
   const showUrl = (rerender: (ui: React.ReactElement) => void) => act(async () => { rerender(<DashboardPage />); });
   const expectHidden = () => {
     expect(panel()).toHaveAttribute("data-client", "");
-    expectMenuHidden();
   };
 
-  it("hides every detail and the menu at the click, before the URL moves, and keeps A out until a newer answer", () => {
+  it("hides every detail at the click, before the URL moves, and keeps A out until a newer answer", () => {
     const { rerender } = openBWithADenied();
 
     clickRow("거절 고객");
     expect(mockReplace).toHaveBeenCalledWith("/dashboard?clientId=2", { scroll: false });
     // The search params have not changed yet: neither A nor B may be shown.
     expectHidden();
-    expect(screen.queryByText("고객 상세 보기")).not.toBeInTheDocument();
     rerender(<DashboardPage />);
     expectHidden();
 
@@ -456,7 +417,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (최신)");
     expect(panel()).toHaveAttribute("data-state", "");
-    expectMenuVisible();
   });
 
   it("keeps A hidden when its URL never commits, and when the answer fails", () => {
@@ -479,7 +439,6 @@ describe("clicking a client that was rejected earlier, while another client is s
 
     clickRow("열린 고객");
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
 
     clickRow("거절 고객");
     expectHidden();
@@ -509,7 +468,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     rerender(<DashboardPage />);
     // B is what the user chose last: A is not opened, however fresh its answer is.
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
     expect(mockReplace).toHaveBeenCalledTimes(1);
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
@@ -517,7 +475,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     mockSearchParams = new URLSearchParams("clientId=3");
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
   });
 
   it("keeps the fresh payload when the recovered row is clicked again, and yields to a changed list row", () => {
@@ -534,14 +491,12 @@ describe("clicking a client that was rejected earlier, while another client is s
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (최신)");
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (최신)");
-    expectMenuVisible();
     expect(mockReplace).not.toHaveBeenCalled();
 
     // Now the list delivers a different row for A: the list answer takes over again.
     setRows([{ ...denied, name: "거절 고객 (목록 갱신)" }, shown]);
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (목록 갱신)");
-    expectMenuVisible();
   });
 
   // A is recovered with a fresher payload than its (older) list row; the list then keeps A unchanged.
@@ -569,7 +524,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     mockSearchParams = new URLSearchParams("clientId=2");
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (최신)");
-    expectMenuVisible();
   });
 
   it("keeps the fresh payload when an unrelated list change moves A's row with equal contents", () => {
@@ -577,7 +531,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     setRows([{ ...shown, id: 4, name: "새 고객" }, { ...denied }, { ...shown }]);
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (최신)");
-    expectMenuVisible();
 
     clickRow("열린 고객");
     mockSearchParams = new URLSearchParams("clientId=3");
@@ -641,7 +594,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     answers[2] = ok({ ...denied, name: "거절 고객 (새 조회)" }, 600);
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (새 조회)");
-    expectMenuVisible();
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
@@ -678,7 +630,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(mockReplace).toHaveBeenCalledWith("/dashboard?clientId=3", { scroll: false });
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
 
     // The earlier navigation still shows up once, with a fresh answer for A, before the URL returns
     // to B; the navigation is still pending.
@@ -686,7 +637,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     answers[2] = ok({ ...denied, name: "거절 고객 (최신)" }, 300);
     await showUrl(rerender);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
     await showUrl(rerender);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
     expect(refetch).not.toHaveBeenCalled();
@@ -694,7 +644,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     mockSearchParams = new URLSearchParams("clientId=3");
     await showUrl(rerender);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
 
     // The navigation settles: the earlier click is over, and a later link to A is independent.
     await settleNavigations();
@@ -706,7 +655,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     answers[2] = ok({ ...denied, name: "거절 고객 (새 조회)" }, 400);
     await showUrl(rerender);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (새 조회)");
-    expectMenuVisible();
   });
 
   it("does not open A from a request that was already running when A was clicked again", () => {
@@ -733,7 +681,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     answers[2] = ok({ ...denied, name: "거절 고객 (새 조회)" }, 400);
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (새 조회)");
-    expectMenuVisible();
     expect(refetch).toHaveBeenCalledTimes(2);
   });
 
@@ -775,12 +722,10 @@ describe("clicking a client that was rejected earlier, while another client is s
       mockSearchParams = new URLSearchParams("clientId=2");
       rerender(<DashboardPage />);
       expect(panel()).toHaveAttribute("data-client", "다른 고객");
-      expectMenuVisible();
 
       mockSearchParams = new URLSearchParams("clientId=4");
       rerender(<DashboardPage />);
       expect(panel()).toHaveAttribute("data-client", "다른 고객");
-      expectMenuVisible();
     });
 
     it.each([[true], [false]])("follows a later independent link once a superseding choice is settled (A's URL lands: %s)", async (lands) => {
@@ -804,7 +749,6 @@ describe("clicking a client that was rejected earlier, while another client is s
       mockSearchParams = new URLSearchParams("clientId=4");
       await showUrl(rerender);
       expect(panel()).toHaveAttribute("data-client", "다른 고객");
-      expectMenuVisible();
     });
   });
 
@@ -819,19 +763,16 @@ describe("clicking a client that was rejected earlier, while another client is s
       mockSearchParams = new URLSearchParams("clientId=2");
       await showUrl(rerender);
       expect(panel()).toHaveAttribute("data-client", "열린 고객");
-      expectMenuVisible();
       // B commits through new search params; the navigation has not settled yet.
       mockSearchParams = new URLSearchParams("clientId=3");
     }
     // When A's URL never lands, the URL keeps its very same B search params object throughout.
     await showUrl(rerender);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
 
     // The navigation settles with B in the URL.
     await settleNavigations();
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
 
     // A notification link to A: B is not held, A shows only once its lookup succeeds.
     mockSearchParams = new URLSearchParams("clientId=2");
@@ -841,7 +782,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     await showUrl(rerender);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (최신)");
     expect(panel()).toHaveAttribute("data-state", "");
-    expectMenuVisible();
   });
 
   it("does not let the recovered payload mask a newer lookup answer when A has no list row", () => {
@@ -856,7 +796,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     answers[2] = ok({ ...denied, name: "거절 고객 (더 최신)" }, 400);
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "거절 고객 (더 최신)");
-    expectMenuVisible();
   });
 
   it("keeps selecting a client that was never rejected exactly as before", () => {
@@ -865,7 +804,6 @@ describe("clicking a client that was rejected earlier, while another client is s
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
     rerender(<DashboardPage />);
     expect(panel()).toHaveAttribute("data-client", "열린 고객");
-    expectMenuVisible();
   });
 });
 
@@ -922,5 +860,20 @@ it("still drops a link that cannot name a client", () => {
   render(<DashboardPage />);
   act(() => undefined);
   expect(mockReplace).toHaveBeenCalledWith("/dashboard", { scroll: false });
+  expect(screen.getByText(NEUTRAL)).toBeVisible();
+});
+
+it("closes the detail and drops the link once the shown client is deleted", () => {
+  mockSearchParams = new URLSearchParams("clientId=1");
+  const { rerender } = render(<DashboardPage />);
+  expect(panel()).toHaveAttribute("data-client", "목록 고객");
+
+  fireEvent.click(screen.getByRole("button", { name: "삭제 완료" }));
+  expect(mockReplace).toHaveBeenCalledWith("/dashboard", { scroll: false });
+  expect(panel()).toHaveAttribute("data-client", "");
+
+  mockSearchParams = new URLSearchParams();
+  rerender(<DashboardPage />);
+  expect(screen.queryByTestId("detail-panel")).not.toBeInTheDocument();
   expect(screen.getByText(NEUTRAL)).toBeVisible();
 });

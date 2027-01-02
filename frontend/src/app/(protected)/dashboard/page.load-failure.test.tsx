@@ -21,13 +21,14 @@ jest.mock("@/features/document-jobs/DocumentJobsProvider", () => {
 jest.mock("@/hooks/useDashboardStats", () => ({ useDashboardDue: jest.fn() }));
 jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn() }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "test" }) }));
-// The panel keeps one frame for a requested client; its own copy is covered by ClientDetailPanel.unresolved.test.
+// The panel keeps one frame for a requested client; its own copy is covered by ClientDetailPanel.unresolved.test,
+// and its menu and dialogs by DashboardClientDetail.test.
 const UNRESOLVED_COPY: Record<string, string> = {
   missing: "현재 지점에서 일치하는 고객을 찾을 수 없습니다",
   denied: "이 고객 정보를 볼 수 있는 권한이 없습니다",
 };
-jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
-  ClientDetailPanel: ({ client: selected, unresolved, onBookingConfirmed }: {
+jest.mock("@/components/app/dashboard/DashboardClientDetail", () => ({
+  DashboardClientDetail: ({ client: selected, unresolved, onBookingConfirmed }: {
     client: Client | null;
     unresolved?: { state: string };
     onBookingConfirmed: (booking: Pick<Client, "id" | "bookingConfirmedAt" | "serviceStatus">) => void;

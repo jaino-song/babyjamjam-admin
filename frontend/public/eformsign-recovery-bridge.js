@@ -8,6 +8,8 @@
   var active = window.parent !== window && origin !== 'null' && /^[a-f0-9]{64}$/.test(nonce) && nonce.length === 64;
   var closed = false;
   var started = false;
+  var composing = false;
+  var composeSubmitted = false;
   var sdk = null;
   var provider = null;
   var scripts = [];
@@ -22,6 +24,41 @@
   }
   function id(value) {
     return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) && !/\s/.test(value);
+  }
+  function text(value, max, min) {
+    return typeof value === 'string' && value.length <= max && value.length >= (min || 0);
+  }
+  function items(value, max, validate) {
+    return Array.isArray(value) && value.length <= max && Object.keys(value).length === value.length &&
+      Array.from(value).every(validate);
+  }
+  function composeField(value) {
+    if (!record(value)) return false;
+    var allowed = ['id', 'value'];
+    if (Object.prototype.hasOwnProperty.call(value, 'enabled')) allowed.push('enabled');
+    return keys(value, allowed) && text(value.id, 256, 1) && text(value.value, 16384) &&
+      (value.enabled === undefined || typeof value.enabled === 'boolean');
+  }
+  function composeRecipient(value) {
+    if (!record(value)) return false;
+    var allowed = ['step_idx', 'step_type', 'name', 'id', 'use_sms'];
+    var hasUseMail = Object.prototype.hasOwnProperty.call(value, 'use_mail');
+    if (hasUseMail) allowed.push('use_mail');
+    if (Object.prototype.hasOwnProperty.call(value, 'sms')) allowed.push('sms');
+    return keys(value, allowed) && text(value.step_idx, 32, 1) &&
+      (value.step_type === '05' || value.step_type === '06') && text(value.name, 256) &&
+      text(value.id, 320) && (value.sms === undefined || text(value.sms, 64)) &&
+      typeof value.use_sms === 'boolean' && (hasUseMail ? typeof value.use_mail === 'boolean' :
+        value.step_type === '05' && value.id === '' && value.use_sms &&
+        value.sms !== undefined && value.sms.trim().length > 0);
+  }
+  // Mirror recoveryComposeDocumentSchema at the iframe trust boundary.
+  function composeDocument(value) {
+    if (!keys(value, ['companyId', 'templateId', 'prefill']) || !id(value.companyId) || !id(value.templateId)) return false;
+    var prefill = value.prefill;
+    return keys(prefill, ['document_name', 'fields', 'recipients']) &&
+      text(prefill.document_name, 512) && /\[[a-f0-9]{32}\](?![\s\S])/.test(prefill.document_name) &&
+      items(prefill.fields, 256, composeField) && items(prefill.recipients, 32, composeRecipient);
   }
   function emit(type) {
     if (active && !closed) window.parent.postMessage({ channel: channel, version: 1, nonce: nonce, type: type }, origin);
@@ -73,14 +110,31 @@
       loadScript('https://www.eformsign.com/lib/js/efs_embedded_v2.js', function () {
         try {
           sdk = new window.EformSignDocument();
-          sdk.document({
+          var options = {
             company: { id: data.companyId, country_code: 'kr' },
-            mode: { type: '02', template_id: data.templateId, document_id: data.documentId },
-            // SDK internal-viewer discriminator; no caller user or credentials.
+            mode: { type: composing ? '01' : '02', template_id: data.templateId },
+            // Provider login. The application supplies no user identity or credentials.
             user: { type: '01' },
             layout: { lang_code: 'ko' }
-          }, provider.id, function (result) {
-            if (record(result) && result.code === '-1') emit('CHANGED');
+          };
+          if (composing) {
+            options.layout.header = true;
+            options.prefill = {
+              document_name: data.prefill.document_name,
+              fields: data.prefill.fields,
+              recipients: data.prefill.recipients,
+              quick_processing: false
+            };
+          } else {
+            options.mode.document_id = data.documentId;
+          }
+          sdk.document(options, provider.id, function (result) {
+            if (!record(result) || !(result.code === '-1' || (composing && result.code === -1))) return;
+            if (composing) {
+              if (composeSubmitted || result.fn !== 'saveSuccess' || result.type !== 'document') return;
+              composeSubmitted = true;
+            }
+            emit('CHANGED');
           }, fail, function () { /* Provider actions grant no completion authority. */ });
           if (!closed) sdk.open();
         } catch { fail(); close(); }
@@ -95,14 +149,19 @@
         data.version !== 1 || data.nonce !== nonce) return;
     var base = ['channel', 'version', 'nonce', 'type'];
     if (data.type === 'CLOSE' && keys(data, base)) { close(); return; }
-    if (data.type !== 'INIT' || started) return;
-    if (!keys(data, base.concat(['companyId', 'templateId', 'documentId'])) ||
-        !id(data.companyId) || !id(data.templateId) || !id(data.documentId)) { fail(); return; }
+    if (started) return;
+    if (data.type === 'INIT_COMPOSE') {
+      if (!keys(data, base.concat('document')) || !composeDocument(data.document)) { fail(); return; }
+      composing = true;
+    } else if (data.type === 'INIT') {
+      if (!keys(data, base.concat(['companyId', 'templateId', 'documentId'])) ||
+          !id(data.companyId) || !id(data.templateId) || !id(data.documentId)) { fail(); return; }
+    } else return;
     started = true;
-    try { initialize(data); } catch { fail(); close(); }
+    try { initialize(composing ? data.document : data); } catch { fail(); close(); }
   }
   function supportedProviderMessage(data) {
-    // Cached SDK messageController/handlers: only this mode02 flow is supported.
+    // Only the commands used by this embedded document flow reach the SDK.
     // Callback payload fields ignored by this bridge never become parent state.
     switch (data.fn) {
       case 'isEmbedding':
@@ -114,7 +173,7 @@
         return record(data.message) && typeof data.message.access_token === 'string' &&
           typeof data.message.refresh_token === 'string';
       case 'saveSuccess':
-        return typeof data.code === 'string' && data.code.length > 0;
+        return (typeof data.code === 'string' && data.code.length > 0) || (composing && data.code === -1);
       case 'errorMessage':
         return typeof data.code === 'string' && data.code.length > 0 && typeof data.message === 'string';
       case 'actionCallback':
@@ -133,7 +192,8 @@
   function captureGuard(event) {
     var valid = false;
     if (active && !closed && provider && event.origin === 'https://www.eformsign.com' &&
-        event.source === provider.contentWindow && typeof event.data === 'string') {
+        event.source === provider.contentWindow && typeof event.data === 'string' &&
+        (!composing || event.data.length <= 1048576)) {
       try {
         var data = JSON.parse(event.data);
         valid = record(data) && typeof data.fn === 'string' && data.fn.length > 0 &&

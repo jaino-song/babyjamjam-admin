@@ -9,7 +9,7 @@ import { CursorCodec, isEncodableCursor } from "./entity-change-cursor-codec";
 import { decodeBatchFields, encodeBatchFields } from "./entity-change-stream-codec";
 import { REALTIME_RETENTION, RealtimeRingBuffer } from "./in-process-entity-change-transport";
 import { REALTIME_REPLAY_LIMIT } from "./entity-change-transport";
-import type { DeliveredBatch, EntityChangeTransport, ReplayResult, TransportSignal } from "./entity-change-transport";
+import type { DeliveredBatch, EntityChangeTransport, ReplayBatch, ReplayResult, TransportSignal } from "./entity-change-transport";
 
 export const REALTIME_STREAM_KEY = "realtime:entity-changes";
 
@@ -33,6 +33,25 @@ type Mode = "valkey" | "fallback";
 /** One stream row as Valkey returns it: `[id, [field, value, ...]]`. */
 type StreamRow = [string, string[]];
 
+const UINT64_MAX = 18_446_744_073_709_551_615n;
+const REPLAY_SETTLED_MS = 3000n;
+
+/** TIME comes back as decimal strings; keep the age arithmetic exact at the millisecond boundary. */
+export function replayAgeCutoff(time: unknown): bigint | null {
+    if (!Array.isArray(time) || time.length !== 2) return null;
+    const [seconds, micros]: unknown[] = time;
+    if (typeof seconds !== "string" || !/^[0-9]{1,20}$/.test(seconds) ||
+        typeof micros !== "string" || !/^[0-9]{1,6}$/.test(micros)) return null;
+    const now = BigInt(seconds) * 1000n + BigInt(micros) / 1000n;
+    return now <= UINT64_MAX ? now - REPLAY_SETTLED_MS : null;
+}
+
+export function isReplayBatchSettled(cutoff: bigint | null, cursor: string, incarnation: string): boolean {
+    if (cutoff === null) return false;
+    const id = parseCursor(cursor);
+    return id?.kind === "stream" && id.inc === incarnation && id.seq <= UINT64_MAX && id.ms <= cutoff;
+}
+
 /**
  * Rounds one recovery may spend fencing while hints keep reaching only local subscribers. Past it the
  * transport stays in fallback and the normal retry schedule tries again, instead of looping while traffic
@@ -51,13 +70,14 @@ interface StreamState {
     oldestHonourableId: string;
     /** Rows after the requested id, already proven to carry `incarnation`; empty unless a range was asked for. */
     rows: StreamRow[];
+    replayAgeCutoff: bigint | null;
 }
 
 interface SettleOptions {
     /** Append this entry (the script stamps `g`) after settling. */
     append?: string[];
     /** Also return up to `count` rows strictly after the raw stream id `after`. */
-    range?: { after: string; count: number };
+    range?: { after: string; count: number; measureReplayAge?: true };
     /** Force a new incarnation (mode "4"): every cursor issued so far stops being honoured, on every instance. */
     fence?: boolean;
 }
@@ -123,9 +143,10 @@ end
  * must not resume across the gap.
  *
  * KEYS = [stream, record]; ARGV = [candidate incarnation, mode "0" settle | "1" append | "3" range | "4" fence,
- * maxLen, range-after id, range count, ...entry fields]. Needs both keys on one node (a Cluster
- * deployment would need a hash tag). Reply: [ "ok", incarnation, last-generated-id, length,
- * entries-added, recorded-first-entry-id, max-deleted-entry-id, rows ] or [ "unavailable", reason ].
+ * maxLen, range-after id, range count, ...entry fields (append) or replay-age opt-in (range)].
+ * Needs both keys on one node (a Cluster deployment would need a hash tag).
+ * Reply: [ "ok", incarnation, last-generated-id, length,
+ * entries-added, recorded-first-entry-id, max-deleted-entry-id, rows, TIME or "" ] or [ "unavailable", reason ].
  */
 const SETTLE_SCRIPT = `${STREAM_ID_COMPARE_LUA}
 local S, I = KEYS[1], KEYS[2]
@@ -218,6 +239,7 @@ if mode == '1' then
 end
 
 local rows = {}
+local time = ''
 if mode == '3' then
   rows = redis.call('XRANGE', S, '(' .. ARGV[4], '+', 'COUNT', ARGV[5])
   for _, row in ipairs(rows) do
@@ -227,10 +249,16 @@ if mode == '3' then
       break
     end
   end
+  if ARGV[6] == '1' and #rows > 0 then
+    local clock = redis.pcall('TIME')
+    if type(clock) == 'table' and #clock == 2 and type(clock[1]) == 'string' and type(clock[2]) == 'string' then
+      time = clock
+    end
+  end
 end
 
 if dirty then redis.call('HSET', I, 'inc', inc, 'st', st, 'h', H, 'f', f) end
-return { 'ok', inc, s.last, tostring(s.len), tostring(s.added), s.firstRecorded, s.deleted, rows }
+return { 'ok', inc, s.last, tostring(s.len), tostring(s.added), s.firstRecorded, s.deleted, rows, time }
 `;
 
 /**
@@ -350,7 +378,7 @@ export class ValkeyEntityChangeTransport implements EntityChangeTransport {
             // the rows below describe the same instant. One row more than the bound is read to tell "exactly the
             // bound" from "more than the bound".
             const state = await this.settle(this.publisher, {
-                range: { after: `${parsed.ms}-${parsed.seq}`, count: REALTIME_REPLAY_LIMIT + 1 },
+                range: { after: `${parsed.ms}-${parsed.seq}`, count: REALTIME_REPLAY_LIMIT + 1, measureReplayAge: true },
             });
             if (state.incarnation !== parsed.inc) return { honoured: false };
             // Never hand out a partial replay as if it were complete.
@@ -360,10 +388,13 @@ export class ValkeyEntityChangeTransport implements EntityChangeTransport {
             if (afterNewest === null || beforeOldest === null || afterNewest > 0 || beforeOldest < 0) {
                 return { honoured: false };
             }
-            const batches: DeliveredBatch[] = [];
+            const batches: ReplayBatch[] = [];
             for (const [id, fields] of state.rows) {
                 const batch = this.toBatch(id, fields, state.incarnation);
-                if (batch) batches.push(batch);
+                if (!batch) continue;
+                batches.push(isReplayBatchSettled(state.replayAgeCutoff, batch.cursor, state.incarnation)
+                    ? { ...batch, replaySettled: true }
+                    : batch);
             }
             return { honoured: true, batches };
         } catch {
@@ -579,11 +610,11 @@ export class ValkeyEntityChangeTransport implements EntityChangeTransport {
             String(this.maxLen),
             options.range?.after ?? "0-0",
             String(options.range?.count ?? 0),
-            ...(options.append ?? []),
+            ...(options.append ?? (options.range?.measureReplayAge ? ["1"] : [])),
         );
         if (!Array.isArray(reply)) throw new Error("unexpected reply from the realtime settle script");
         if (reply[0] === "unavailable") throw new Error(`realtime continuity unavailable: ${String(reply[1])}`);
-        if (reply[0] !== "ok" || reply.length !== 8) throw new Error("unexpected reply from the realtime settle script");
+        if (reply[0] !== "ok" || reply.length !== 9) throw new Error("unexpected reply from the realtime settle script");
         const [, incarnation, last, length, added, first, deleted] = reply.slice(0, 7).map(String) as string[];
         return {
             incarnation: incarnation as string,
@@ -596,6 +627,7 @@ export class ValkeyEntityChangeTransport implements EntityChangeTransport {
                 last: last as string,
             }),
             rows: reply[7] as StreamRow[],
+            replayAgeCutoff: replayAgeCutoff(reply[8]),
         };
     }
 

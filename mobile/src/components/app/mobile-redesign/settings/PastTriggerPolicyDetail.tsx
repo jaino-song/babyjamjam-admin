@@ -4,6 +4,7 @@ import { useMemo, useState, type ReactElement } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { isSmsTriggerTemplate } from "@babyjamjam/shared";
+import { formatDateTimeKo } from "@babyjamjam/shared/utils/date";
 import { mergeRuleOrder } from "@babyjamjam/shared/utils/rule-order";
 import type { MessageAutomationPolicyConfiguration, MessageAutomationPolicyPreviewResponse, MessagePolicyRecipientGroup } from "@babyjamjam/shared/types/message";
 import { LoadingState } from "@/components/app/ui/LoadingState";
@@ -115,7 +116,7 @@ export function PastTriggerPolicyDetail({ "data-component": base, itemId, config
           <OptionButtonGroup data-component={`${base}_quiet_action`} labelledBy={`${base}-action`} mode="single" options={[{ value: "CANCEL", label: "전송 취소" }, { value: "DEFER", label: "금지 시간 이후 전송" }]} selected={[configuration.quietHours.action]} disabled={!canWrite} onToggle={(action) => setQuiet({ action: action as "CANCEL" | "DEFER" })} />
           <Button data-component={`${base}_quiet_preview-action`} variant="v3-soft" disabled={Boolean(invalid) || previewMutation.isPending} onClick={() => previewMutation.mutate({ configuration: { ...configuration, pastRuleOrder: [...configuration.pastRuleOrder], quietHours: { ...configuration.quietHours, recipientGroups: [...configuration.quietHours.recipientGroups] } }, branchId, version, fingerprint })}>영향 미리보기</Button>
           {previewMutation.isError ? <p role="alert">영향을 불러오지 못했습니다.</p> : null}
-          {currentPreview ? <div data-component={`${base}_quiet_preview`}><InfoRow label="보류" value={`${currentPreview.deferredCount}건`} /><InfoRow label="취소" value={`${currentPreview.canceledCount}건`} /><InfoRow label="예약된 메시지" value={`${currentPreview.futureProviderReservations}건`} /><InfoRow label="다음 확인" value={currentPreview.reevaluateAt ? new Date(currentPreview.reevaluateAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) : "없음"} /><InfoRow label="사용 가능" value={currentPreview.canEnableQuietHours ? "가능" : "설정 확인 필요"} /></div> : null}
+          {currentPreview ? <div data-component={`${base}_quiet_preview`}><InfoRow label="보류" value={`${currentPreview.deferredCount}건`} /><InfoRow label="취소" value={`${currentPreview.canceledCount}건`} /><InfoRow label="예약된 메시지" value={`${currentPreview.futureProviderReservations}건`} /><InfoRow label="다음 확인" value={currentPreview.reevaluateAt ? formatDateTimeKo(currentPreview.reevaluateAt) : "없음"} /><InfoRow label="사용 가능" value={currentPreview.canEnableQuietHours ? "가능" : "설정 확인 필요"} /></div> : null}
         </InfoCard>
       ) : null}
       {invalid ? <p role="alert">{invalid}</p> : null}

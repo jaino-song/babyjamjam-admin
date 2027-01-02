@@ -25,7 +25,7 @@ afterEach(() => act(() => useEmployeeWizardStore.getState().reset()));
 
 it("keeps the register control's classes and hides its idle label while the request is pending", () => {
   const view = render(<NewEmployeePage />);
-  const idle = screen.getByRole("button", { name: "✓ 등록" });
+  const idle = screen.getByRole("button", { name: "등록" });
   expect(idle).toHaveClass("actionButton", "primary");
   expect(idle).not.toHaveAttribute("aria-busy");
   mockPending = true;
@@ -38,8 +38,8 @@ it("keeps the register control's classes and hides its idle label while the requ
   expect(busy.querySelector('[data-slot="button-spinner"] [data-slot="spinner"]')).not.toBeNull();
   expect(busy.querySelector('[data-slot="button-idle"]')).toHaveAttribute("aria-hidden", "true");
   expect(busy.querySelector('[data-slot="button-idle"]')).toHaveClass("contents", "invisible");
-  expect(busy.querySelector('[data-slot="button-idle"]')).toHaveTextContent("✓ 등록");
+  expect(busy.querySelector('[data-slot="button-idle"]')).toHaveTextContent(/^등록$/);
   mockPending = false;
   view.rerender(<NewEmployeePage />);
-  expect(screen.getByRole("button", { name: "✓ 등록" })).not.toHaveAttribute("data-loading");
+  expect(screen.getByRole("button", { name: "등록" })).not.toHaveAttribute("data-loading");
 });

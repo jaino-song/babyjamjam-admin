@@ -48,7 +48,6 @@ beforeEach(() => {
   api.updateMessageAutomationConfig.mockImplementation(async (input) => response(input.configuration, "v2"));
   api.getMessageSenderApproval.mockResolvedValue({ isApproved: true, approvalStatus: "approved", canRequest: true, requestedAt: null, approvedAt: null });
   api.getMessageAutomationPolicies.mockResolvedValue({ policies: ["trigger-dispatch", "trigger-job-retry", "sms-retry", "past-trigger", "service-feedback-link"].map((id) => ({ id, title: id, description: id, active: true, requiresApproval: false, rows: [{ id: "target", label: "대상", value: "늦게 등록된 고객" }] })), pastTriggerConfig: { sendIntervalMinutes: 5, ruleOrder: CONFIG.pastRuleOrder } });
-  api.previewMessageAutomationConfig.mockResolvedValue({ version: "v1", deferredCount: 3, canceledCount: 1, reevaluateAt: "2026-11-07T00:00:00.000Z", futureProviderReservations: 2, canEnableQuietHours: true, warnings: [] });
 });
 
 describe("actual settings route manual configuration", () => {
@@ -168,13 +167,22 @@ describe("actual settings route manual configuration", () => {
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
     expect(api.updateMessageAutomationConfig).not.toHaveBeenCalled();
   });
-  it("uses multi groups and reads server preview without saving or sending", async () => {
+  it.each([
+    ["2026-12-31T15:04:05Z", "2027.01.01 00:04"],
+    [null, "없음"],
+  ])("uses multi groups and previews the next check %s without saving or sending", async (reevaluateAt, expected) => {
+    api.previewMessageAutomationConfig.mockResolvedValueOnce({
+      version: "v1", deferredCount: 3, canceledCount: 1, reevaluateAt,
+      futureProviderReservations: 2, canEnableQuietHours: true, warnings: [],
+    });
     mockItem = "quiet-hours"; mount(); await screen.findByLabelText("시작 시각 (한국 시간)");
     fireEvent.click(screen.getByRole("button", { name: "직원" }));
     fireEvent.click(screen.getByRole("button", { name: "제공인력" }));
     fireEvent.click(screen.getByRole("button", { name: "영향 미리보기" }));
     await waitFor(() => expect(api.previewMessageAutomationConfig).toHaveBeenCalledWith({ ...CONFIG, quietHours: { ...CONFIG.quietHours, recipientGroups: ["CLIENT", "STAFF", "CAREGIVER"] } }, "branch-1", "v1"));
-    expect(await screen.findByText("3건")).toBeInTheDocument(); expect(api.updateMessageAutomationConfig).not.toHaveBeenCalled();
+    expect(await screen.findByText("3건")).toBeInTheDocument();
+    expect(screen.getByText("다음 확인").nextElementSibling?.textContent).toBe(expected);
+    expect(api.updateMessageAutomationConfig).not.toHaveBeenCalled();
   });
   it("does not silently upgrade a dirty draft after a newer remote version arrives", async () => {
     const { client } = mount(); await edit("15");
