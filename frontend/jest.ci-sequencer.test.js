@@ -174,7 +174,7 @@ describe('CI Jest sequencer with calibrated weights', () => {
     expect(secondShard).toContain(pdf);
     expect(secondShard).toContain(assignments);
     expect(first.sort([...firstShard].reverse())[0]).toBe(recipients);
-    expect(second.sort([...secondShard].reverse()).slice(0, 2)).toEqual([pdf, assignments]);
+    expect(second.sort([...secondShard].reverse()).slice(0, 2)).toEqual([assignments, pdf]);
   });
 
   test.each(['src/new.test.ts', `../frontend-other/${formPdf}`, `src/nested/${formPdf}`])(

@@ -180,6 +180,43 @@ Measure from the earliest workflow creation (rerun start for retries) to
 the last workflow completion, including queues. Compare like-for-like
 workflow and test selections.
 
+The frontend weights use the two successful hosted Jest jobs in each of the
+nine runs below. Every pair covered the same 726 suites. Use the median of
+each suite's PASS durations for its weight, counting a PASS without a duration
+as 1 second. Round to two decimal places and omit 1-second and undiscovered
+suites.
+
+Four suites previously received the 1-second default even though their
+sample medians were higher. The new weights are 5.69 s for
+`ClientFormDialog.termination.test.tsx`, 5.22 s for
+`ClientFormDialog.employee-registration.test.tsx`, 5.21 s for
+`ClientFormDialog.start-date-split-employee.test.tsx`, and 5.02 s for
+`ContractDocumentJobsPopover.retry.test.tsx`.
+
+For each run, sum its suite durations under each assignment and take the
+larger shard total. Both columns use the same source timings and the
+1-second fallback. These estimates measure suite load. Hosted wall-clock
+time also depends on Jest workers, startup, runner contention, and queues.
+
+| Frontend CI run | Previous maximum (s) | Recalibrated maximum (s) |
+| --- | ---: | ---: |
+| [53022172615](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53022172615) | 642.0 | 612.2 |
+| [53024027702](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53024027702) | 601.5 | 562.9 |
+| [53025225758](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53025225758) | 716.1 | 646.4 |
+| [53028909000](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53028909000) | 664.1 | 637.7 |
+| [53085340750](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53085340750) | 685.2 | 673.9 |
+| [53085344065](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53085344065) | 574.4 | 555.4 |
+| [53086472408](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53086472408) | 718.1 | 644.9 |
+| [53087210278](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53087210278) | 537.1 | 529.4 |
+| [53087215483](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53087215483) | 701.2 | 629.9 |
+| Median | 664.1 | 629.9 |
+
+Recalibrating on eight runs at a time and scoring the omitted run improved
+the estimate in eight of nine comparisons. Hosted candidate timings are
+still needed to measure elapsed time. Local `CI=true` Jest discovery with
+`--listTests` returned 361 and 365 suites with no overlap. The union matched
+all 726 unsharded paths.
+
 For frontend Jest, compare the slowest shard and the total number of
 suites across shards. For backend auth E2E, check both tenant isolation
 modes and the real auth, deterministic runtime and conversation task
