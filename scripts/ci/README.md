@@ -104,8 +104,8 @@ measured duration. Confirm the effect on job time with a hosted candidate run.
 
 ## Shallow PR checkouts
 
-Backend unit and real-database shards, backend auth E2E, all four backend
-full-flow jobs, Shared Contracts, Playwright and standalone Mobile Unit set
+Backend unit and real-database shards, backend auth E2E, all Backend Full Flow CI
+jobs, Shared Contracts, Playwright and standalone Mobile Unit set
 Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
 stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
 action can retry the fetch. Total checkout time can exceed 20 seconds.
@@ -132,11 +132,20 @@ the resolver failure visible in the result.
 
 ## PR runner scheduling
 
-The backend full-flow harness is eligible immediately. Message automation cron,
-call inbox and both baby-record message-groups jobs wait for that harness to
-finish. All four can run independently after success or failure of the harness
-and skip when the workflow is cancelled. Deferring the two matrix entries frees
-two additional early runner slots.
+The backend full-flow harness is eligible immediately. The combined message
+automation cron and call-inbox job and both baby-record message-groups jobs wait
+for the harness to finish. All three can run independently after the harness
+succeeds or fails and skip when the workflow is cancelled. Cron and call-inbox
+run serially with one checkout, one install and one Postgres service, saving one
+runner allocation. Call-inbox runs after a contract or cron failure if the
+install succeeded and the workflow has not been cancelled. Deferring the two
+matrix entries frees two additional early runner slots.
+
+To benchmark backend runner scheduling, compare runs with the same selected
+jobs and record each job's creation-to-start runner queue separately from any
+delay waiting for upstream jobs to finish. Sum start-to-finish runner-seconds
+across all selected jobs, including jobs that overlap. Measure wall time from
+the start of the workflow attempt until the final selected job completes.
 
 The frontend checks matrix runs `jest-1`, `jest-2`, and `static` with up to three
 concurrent jobs. The `static` lane runs Build after the static checks using the

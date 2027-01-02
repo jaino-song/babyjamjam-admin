@@ -687,7 +687,8 @@ function assertFullFlowScheduling(workflow, fileName) {
     const fullFlow = jobBlock(workflow, "full-flow", fileName).join("\n");
     assert.doesNotMatch(fullFlow, /^    (?:needs|if):/m, "full-flow starts in the first wave");
 
-    for (const jobId of ["message-automation-cron", "call-inbox", "baby-record-message-groups"]) {
+    assert.doesNotMatch(workflow, /^  call-inbox:/m, "call-inbox shares the cron runner");
+    for (const jobId of ["message-automation-cron", "baby-record-message-groups"]) {
         const job = jobBlock(workflow, jobId, fileName);
         assert.deepEqual(job.filter((line) => /^    needs:/.test(line)), ["    needs: full-flow"],
             `${jobId} waits only for full-flow`);
@@ -708,18 +709,18 @@ function assertFullFlowScheduling(workflow, fileName) {
     ].join("\n"), "baby-record message groups require both matrix entries with fail-fast disabled");
 }
 
-test("four delayed full-flow jobs wait for the harness and still run after its failure", async () => {
+test("three delayed full-flow jobs wait for the harness and still run after its failure", async () => {
     const fileName = "backend-full-flow-ci.yml";
     const workflow = await readWorkflow(fileName);
     assertFullFlowScheduling(workflow, fileName);
     for (const [jobId, change, error] of [
         ["message-automation-cron", (job) => job.replace("    needs: full-flow\n", ""), /waits only for full-flow/],
-        ["call-inbox", (job) => job.replace("    needs: full-flow", "    needs: message-automation-cron"), /waits only for full-flow/],
-        ["call-inbox", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
+        ["message-automation-cron", (job) => job.replace("    needs: full-flow", "    needs: baby-record-message-groups"), /waits only for full-flow/],
+        ["message-automation-cron", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
         ["message-automation-cron", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
         ["full-flow", (job) => job.replace("\n    name:", "\n    if: false\n    name:"), /starts in the first wave/],
         ["baby-record-message-groups", (job) => job.replace("    needs: full-flow\n", ""), /waits only for full-flow/],
-        ["baby-record-message-groups", (job) => job.replace("needs: full-flow", "needs: [full-flow, call-inbox]"), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("needs: full-flow", "needs: [full-flow, message-automation-cron]"), /waits only for full-flow/],
         ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
         ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
         ["baby-record-message-groups", (job) => job.replace("fail-fast: false", "fail-fast: true"), /both matrix entries with fail-fast disabled/],
@@ -729,6 +730,63 @@ test("four delayed full-flow jobs wait for the harness and still run after its f
         const changed = change(original);
         assert.notEqual(changed, original, `${jobId} mutation must change the job`);
         assert.throws(() => assertFullFlowScheduling(workflow.replace(original, changed), fileName), error);
+    }
+});
+
+const callInboxCondition = "        if: ${{ !cancelled() && steps.install.outcome == 'success' }}";
+
+function assertCombinedFullFlowSteps(job, fileName) {
+    const steps = stepBlocks(job, "message-automation-cron", fileName);
+    const runSteps = steps.filter((step) => step.some((line) => /^        run:/.test(line)));
+    assert.deepEqual(runSteps.map((step) => step.filter((line) => line.trim() && !line.trimStart().startsWith("#"))), [
+        [
+            "      - name: Install dependencies",
+            "        id: install",
+            "        run: pnpm install --frozen-lockfile",
+        ],
+        [
+            "      - name: Workflow contract tests",
+            "        run: node --test scripts/ci/workflow-contract.test.mjs scripts/ci/aggregate-gate.test.mjs scripts/ci/migration-idempotency.test.mjs",
+        ],
+        [
+            "      - name: Run message-automation cron E2E against local vendor stubs",
+            "        run: pnpm --filter ./backend run e2e:message-automation-cron",
+            "        env:",
+            "          NODE_OPTIONS: --max-old-space-size=4096",
+        ],
+        [
+            "      - name: Run call-inbox E2E against local vendor stubs",
+            callInboxCondition,
+            "        run: env -u DATABASE_URL -u DIRECT_URL pnpm --filter ./backend run e2e:call-inbox",
+            "        env:",
+            "          NODE_OPTIONS: --max-old-space-size=4096",
+        ],
+    ], "combined runner must install once and run the contract, cron and isolated call-inbox steps in order");
+}
+
+test("call-inbox runs after earlier failures only with a successful install and no cancellation", async () => {
+    const fileName = "backend-full-flow-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const job = jobBlock(workflow, "message-automation-cron", fileName);
+    assertCombinedFullFlowSteps(job, fileName);
+
+    const text = job.join("\n");
+    for (const [original, replacement] of [
+        [callInboxCondition + "\n", ""],
+        [callInboxCondition, callInboxCondition.replace("!cancelled()", "success()")],
+        [callInboxCondition, callInboxCondition.replace("!cancelled() && ", "")],
+        [callInboxCondition, callInboxCondition.replace(" && steps.install.outcome == 'success'", "")],
+        [callInboxCondition, callInboxCondition.replace("outcome", "conclusion")],
+        ["        id: install\n", ""],
+        ["-u DATABASE_URL ", ""],
+        ["-u DIRECT_URL ", ""],
+        ["run e2e:message-automation-cron\n", "run e2e:call-inbox\n"],
+        [" scripts/ci/migration-idempotency.test.mjs\n", "\n"],
+        [callInboxCondition, callInboxCondition + "\n        continue-on-error: true"],
+    ]) {
+        const changed = text.replace(original, () => replacement);
+        assert.notEqual(changed, text, `mutation must change the job: ${original}`);
+        assert.throws(() => assertCombinedFullFlowSteps(changed.split("\n"), fileName), /combined runner must install once/);
     }
 });
 

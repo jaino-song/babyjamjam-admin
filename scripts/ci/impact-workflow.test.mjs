@@ -21,7 +21,7 @@ const read = name => checkoutRetriesAtBase(readRaw(name),name);
 const old = name => execFileSync('git',['show',`${base}:.github/workflows/${name}`],{cwd:root,encoding:'utf8'});
 const backendNodeJobs = {
   'backend-ci.yml': ['checks', 'unit', 'real-database', 'auth-e2e'],
-  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'baby-record-message-groups'],
   'playwright.yml': ['test'],
   'mobile-ci.yml': ['e2e'],
   'agent-evals.yml': ['release-a', 'jev-fixture', 'jev-live'],
@@ -834,22 +834,37 @@ function mobileUnitOwnershipAtBase(text) {
   return text.replace(job, () => projected);
 }
 
+function fullFlowWithCombinedRunner(before) {
+  const cron = jobText(before, 'message-automation-cron');
+  const callInbox = jobText(before, 'call-inbox');
+  const callInboxStep = callInbox.match(/^      - name: Run call-inbox E2E[\s\S]*$/m)[0].replace(
+    '        run: pnpm --filter ./backend run e2e:call-inbox\n',
+    "        if: ${{ !cancelled() && steps.install.outcome == 'success' }}\n" +
+    '        run: env -u DATABASE_URL -u DIRECT_URL pnpm --filter ./backend run e2e:call-inbox\n',
+  );
+  const combined = cron
+    .replace('name: backend message-automation cron e2e · local stubs',
+      'name: backend message-automation cron and call-inbox e2e · local stubs')
+    .replace('      - name: Install dependencies\n', '      - name: Install dependencies\n        id: install\n') +
+    '      # The call-inbox harness creates and drops its own disposable database.\n' + callInboxStep;
+  return before.replace(cron + callInbox, () => combined)
+    .replace('  baby-record-message-groups:\n',
+      '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n');
+}
+
 for (const [file, ids] of Object.entries({
   'shared-contracts-ci.yml': ['shared-contracts'],
   'backend-ci.yml': ['auth-e2e'],
-  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'baby-record-message-groups'],
   'playwright.yml': ['test'],
   'mobile-unit-ci.yml': ['mobile-unit'],
 })) test(`${file}: bounded retries change only the designated shallow checkouts and their upload guards`, () => {
   const current = readRaw(file);
   const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
-  const expected = file === 'backend-full-flow-ci.yml'
-    ? before.replace('  baby-record-message-groups:\n',
-      '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
-    : before;
+  const expected = file === 'backend-full-flow-ci.yml' ? fullFlowWithCombinedRunner(before) : before;
   const node24Ids = {
     'backend-ci.yml': ['auth-e2e'],
-    'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+    'backend-full-flow-ci.yml': ids,
     'playwright.yml': ['test'],
   }[file] ?? [];
   const node24Pin = /^ {10}node-version: '24'$/gm;
@@ -874,6 +889,22 @@ for (const [file, ids] of Object.entries({
     }
   };
   assertSnapshot(current);
+  if (file === 'backend-full-flow-ci.yml') {
+    const combined = jobText(current, 'message-automation-cron');
+    for (const [line, replacement] of [
+      ['    name: backend message-automation cron and call-inbox e2e · local stubs',
+        '    name: backend message-automation cron e2e · local stubs'],
+      ['          - 5432:5432', '          - 5433:5432'],
+      ['        id: install\n', ''],
+      ['env -u DATABASE_URL -u DIRECT_URL pnpm', 'pnpm'],
+    ]) {
+      const changed = combined.replace(line, () => replacement);
+      assert.notEqual(changed, combined, `combined full-flow job: mutation target ${line}`);
+      assert.throws(() => assertSnapshot(current.replace(combined, () => changed)), /workflow snapshot/);
+    }
+    const soloJob = jobText(before, 'call-inbox');
+    assert.throws(() => assertSnapshot(current.replace(combined, () => combined + soloJob)), /workflow snapshot/);
+  }
   if (file === 'mobile-unit-ci.yml') {
     for (const [line, replacement, error] of [
       ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],

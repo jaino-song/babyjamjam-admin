@@ -8,7 +8,7 @@ const fullHistoryCheckoutJobs = {
 };
 const shallowCheckoutJobs = {
   'backend-ci.yml': ['unit', 'real-database', 'auth-e2e'],
-  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'baby-record-message-groups'],
   'shared-contracts-ci.yml': ['shared-contracts'],
   'mobile-unit-ci.yml': ['mobile-unit'],
   'playwright.yml': ['test'],
