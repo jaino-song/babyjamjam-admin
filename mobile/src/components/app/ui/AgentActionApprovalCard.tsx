@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import type { AgentActionPreview } from "@babyjamjam/shared";
+import { formatDateTimeKo } from "@babyjamjam/shared/utils/date";
 import { ActionRow } from "@/components/ui/action-row";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -144,7 +145,7 @@ export function AgentActionApprovalCard({
                         <p data-slot="title" className="text-sm font-semibold">{title}</p>
                         <p data-slot="capability" className="text-xs opacity-75">{capability}</p>
                     </div>
-                    <span data-slot="expiry" className="text-xs">{terminal ? "읽기 전용" : expired ? "만료됨" : `만료 ${new Date(expiresAt).toLocaleString()}`}</span>
+                    <span data-slot="expiry" className="text-xs">{terminal ? "읽기 전용" : expired ? "만료됨" : `만료 ${formatDateTimeKo(expiresAt)}`}</span>
                 </div>
                 <p data-slot="summary" className="whitespace-pre-wrap text-sm">{summary}</p>
                 {contact}

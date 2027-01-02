@@ -3,6 +3,7 @@
 import type { ReactElement } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { formatDateTimeKo } from '@babyjamjam/shared/utils/date';
 
 import { AGENT_SAFE_MARKDOWN_LINK_COMPONENTS } from '@/components/app/chat/agent-markdown-link-components';
 import { QueryErrorState } from '@/components/app/ui/QueryErrorState';
@@ -34,14 +35,7 @@ export interface FeedbackDetailViewProps {
 }
 
 function formatDate(dateString: string): string {
-  const date = new Date(dateString);
-  return date.toLocaleString('ko-KR', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeKo(dateString);
 }
 
 /**

@@ -1,18 +1,12 @@
 import { ThumbsDown, ThumbsUp } from 'lucide-react';
+import { formatDateTimeKo } from '@babyjamjam/shared/utils/date';
 
 import { Skeleton } from '@/components/ui/skeleton';
 import type { FeedbackItem } from '@/lib/api/admin';
 import { cn } from '@/lib/utils';
 
 function formatFeedbackDate(dateString: string) {
-  const date = new Date(dateString);
-  return date.toLocaleString('ko-KR', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeKo(dateString);
 }
 
 function truncateFeedbackText(text: string | null, maxLength: number) {
