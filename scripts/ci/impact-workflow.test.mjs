@@ -482,7 +482,14 @@ function backendChecksAtBase(job, before) {
     ...baseControls,
     name: 'backend application checks · ${{ matrix.lane }}',
     strategy: {'fail-fast': false, matrix: {lane: ['static', 'integration']}},
-  }, 'backend checks: exact job settings and lane matrix');
+    services: {
+      ...baseControls.services,
+      postgres: {
+        ...baseControls.services.postgres,
+        image: "${{ matrix.lane == 'integration' && '" + baseControls.services.postgres.image + "' || '' }}",
+      },
+    },
+  }, 'backend checks: exact job settings, lane matrix, and services');
 
   const deployment = baseSteps.find(step => step.name === standbyContractStep);
   const replay = baseSteps.find(step => step.name === replayPgStep.name);
@@ -507,11 +514,12 @@ function backendChecksAtBase(job, before) {
 }
 
 function backendChecksBeforeMatrix() {
-  return parse(checkoutRetriesAtBase(backendChecksBase(), 'backend-ci.yml')).jobs.checks;
+  return parse(checkoutRetriesAtBase(backendChecksBase(), 'backend-ci.yml', 'checks')).jobs.checks;
 }
 
 function backendStepsAtBase(jobs, previousSteps) {
-  const steps = structuredClone(backendChecksAtBase(jobs.checks, backendChecksBeforeMatrix()));
+  const beforeChecks = backendChecksBeforeMatrix();
+  const steps = structuredClone(backendChecksAtBase(jobs.checks, beforeChecks));
   const contracts = steps.findIndex(step => step.name === 'CI impact routing contracts');
   assert.deepEqual(steps[contracts], {
     name: 'CI impact routing contracts',
@@ -546,7 +554,7 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.deepEqual(stepsWithHistoricalNodePin(job.steps.slice(0, -1), `backend ${id}`), setup,
       'dedicated jobs use the same dependency setup');
   }
-  assert.deepEqual(database.services, jobs.checks.services, 'both jobs keep a dedicated ephemeral PostgreSQL service');
+  assert.deepEqual(database.services, beforeChecks.services, 'real-database keeps the historical ephemeral PostgreSQL service');
   const databaseStep = database.steps.at(-1);
   const { SHARD, ...databaseEnv } = databaseStep.env;
   assert.equal(SHARD, '${{ matrix.shard }}');
@@ -871,6 +879,25 @@ function mobileUnitOwnershipAtBase(text) {
   return text.replace(job, () => projected);
 }
 
+function fullFlowPostgresAtBase(text, id) {
+  const job = jobText(text, id);
+  assert.ok(job, `${id}: expected job`);
+  const target = id === 'baby-record-message-groups'
+    ? '-U bjj_revision_test -d ${{ matrix.database }}'
+    : '-U postgres';
+  const options = (host, interval, retries) => [
+    '        options: >-',
+    `          --health-cmd "pg_isready ${host}${target}"`,
+    `          --health-interval ${interval}`,
+    '          --health-timeout 5s',
+    `          --health-retries ${retries}`,
+    '',
+  ].join('\n');
+  const current = options('-h 127.0.0.1 ', '1s', 50);
+  assert.equal(job.split(current).length, 2, `${id}: exactly one expected PostgreSQL health options block`);
+  return text.replace(job, () => job.replace(current, () => options('', '5s', 10)));
+}
+
 for (const [file, ids] of Object.entries({
   'shared-contracts-ci.yml': ['shared-contracts'],
   'backend-ci.yml': ['auth-e2e'],
@@ -880,7 +907,8 @@ for (const [file, ids] of Object.entries({
 })) test(`${file}: bounded retries change only the designated shallow checkouts and their upload guards`, () => {
   const current = readRaw(file);
   const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
-  const expected = file === 'backend-full-flow-ci.yml'
+  const fullFlow = file === 'backend-full-flow-ci.yml';
+  const expected = fullFlow
     ? before.replace('  baby-record-message-groups:\n',
       '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
     : before;
@@ -906,11 +934,37 @@ for (const [file, ids] of Object.entries({
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
       }
     } else {
-      const historical = file === 'mobile-unit-ci.yml' ? mobileUnitOwnershipAtBase(projected) : projected;
+      const historical = fullFlow
+        ? ids.reduce(fullFlowPostgresAtBase, projected)
+        : file === 'mobile-unit-ci.yml' ? mobileUnitOwnershipAtBase(projected) : projected;
       assert.equal(historical, expected, `${file} workflow snapshot`);
     }
   };
   assertSnapshot(current);
+  if (fullFlow) {
+    for (const id of ids) {
+      const job = jobText(current, id);
+      const mutations = [
+        ['pg_isready -h 127.0.0.1', 'pg_isready -h localhost'],
+        ['pg_isready -h 127.0.0.1', 'pg_isready'],
+        ['--health-interval 1s', '--health-interval 5s'],
+        ['--health-timeout 5s', '--health-timeout 1s'],
+        ['--health-retries 50', '--health-retries 10'],
+      ];
+      if (id === 'baby-record-message-groups') {
+        mutations.push(
+          [' -d ${{ matrix.database }}', ' -d throwaway_baby_send_work'],
+          [' -d ${{ matrix.database }}', ''],
+        );
+      }
+      for (const [original, replacement] of mutations) {
+        assert.equal(job.split(original).length, 2, `${id}: one mutation target for ${original}`);
+        const changed = current.replace(job, () => job.replace(original, () => replacement));
+        assert.throws(() => assertSnapshot(changed), /expected PostgreSQL health options block/,
+          `${id}: reject replacing ${original} with ${JSON.stringify(replacement)}`);
+      }
+    }
+  }
   if (file === 'mobile-unit-ci.yml') {
     for (const [line, replacement, error] of [
       ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],
@@ -978,12 +1032,35 @@ test('backend checks runner pin rejects latest, 26.04, missing and array values'
     assert.throws(()=>assertBackendChecksRunner(mutant.jobs.checks),/backend checks require the installed PG16 runner image/);
   }
 });
+test('backend checks start only the pinned PostgreSQL image on the integration lane', async t => {
+  const before = backendChecksBeforeMatrix();
+  const job = parse(read('backend-ci.yml')).jobs.checks;
+  backendChecksAtBase(job, before);
+
+  const pin = before.services.postgres.image;
+  for (const [label, image] of [
+    ['unconditional image', pin],
+    ['inverted lane', "${{ matrix.lane == 'static' && '" + pin + "' || '' }}"],
+    ['disabled integration', "${{ matrix.lane == 'integration' && '' || '' }}"],
+    ['changed digest', "${{ matrix.lane == 'integration' && 'postgres@sha256:" + '0'.repeat(64) + "' || '' }}"],
+  ]) {
+    await t.test(label, () => {
+      const mutant = structuredClone(job);
+      mutant.services.postgres.image = image;
+      assert.throws(() => backendChecksAtBase(mutant, before), /exact job settings, lane matrix, and services/);
+    });
+  }
+});
+
 test('backend application checks retain their historical contract across both lanes', async t => {
   const file = 'backend-ci.yml';
   const before = backendChecksBeforeMatrix();
   const job = parse(read(file)).jobs.checks;
   backendChecksAtBase(job, before);
-  assert.equal(jobText(readRaw(file), 'verify'), jobText(backendChecksBase(), 'verify'), 'required verify job stays byte-identical');
+  const historicalInputs = '          fetch-depth: 0\n          persist-credentials: false\n';
+  const expectedVerify = jobText(backendChecksBase(), 'verify')
+    .replaceAll(historicalInputs, historicalInputs + '          sparse-checkout: scripts/ci\n');
+  assert.equal(jobText(readRaw(file), 'verify'), expectedVerify, 'required verify job adds only sparse inputs to both attempts');
 
   const step = (job, name) => job.steps.find(step => step.name === name);
   const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
@@ -1453,7 +1530,7 @@ function assertReusableScope(workflow, previous, previousScope) {
   assert.deepEqual(workflow.jobs.classify.outputs, {...previous.jobs.classify.outputs, ...scopeOutputs},
     'classification exports the scope step outcome and data');
   assert.deepEqual(workflow.jobs.classify.steps, [...previous.jobs.classify.steps, {...previousScope, if: scopeCondition}],
-    'scope follows validation and the artifact handoff on the unchanged full-history credential-free checkout');
+    'scope follows validation and the artifact handoff with the historical full-history credential-free checkout inputs');
 }
 
 test('reusable backend scope shares protected classification history and only exports approved outputs', () => {
@@ -1463,7 +1540,7 @@ test('reusable backend scope shares protected classification history and only ex
   const previousScope = atBase('backend-ci.yml').jobs['test-scope'].steps.find(step => step.id === 'scope');
   assertReusableScope(reusable, previous, previousScope);
   for (const [change, error] of [
-    [job => { job.steps[0].with['fetch-depth'] = 1; }, /unchanged full-history/],
+    [job => { job.steps[0].with['fetch-depth'] = 1; }, /full-history credential-free checkout/],
     [job => { job.steps[0].with['persist-credentials'] = true; }, /credential-free checkout/],
     [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("github.event_name != 'pull_request' || ", ''); }, /scope follows validation/],
     [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("inputs.component == 'backend' && ", ''); }, /scope follows validation/],
