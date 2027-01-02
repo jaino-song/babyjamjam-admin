@@ -261,6 +261,17 @@ function isApiRoute(pathname: string): boolean {
 }
 
 /**
+ * Redirect whose target depends on the session. `no-store` keeps the browser from
+ * replaying a stored redirect on a history-type navigation (tab restore, back/forward):
+ * a stored redirect to the same URL loops until the browser's redirect limit.
+ */
+function sessionRedirect(url: Parameters<typeof NextResponse.redirect>[0]): NextResponse {
+  const response = NextResponse.redirect(url);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
+/**
  * Authors a middleware API error body with a machine-readable code plus the
  * legacy English text as a compatibility alias (EM v1.0 API boundary: clients
  * compare `code`, never the message text). `AUTH_REQUIRED` is a registered
@@ -336,7 +347,7 @@ export async function middleware(request: NextRequest) {
     && authToken
     && !isTokenExpired(authToken)
   ) {
-    return NextResponse.redirect(new URL("/", request.url));
+    return sessionRedirect(new URL("/", request.url));
   }
   if (
     isRouteMatch(pathname, LOGIN_ROUTE)
@@ -348,7 +359,7 @@ export async function middleware(request: NextRequest) {
     if (loginRefreshToken) {
       const refreshAttempt = await tryRefreshAuthSession(loginRefreshToken);
       if (refreshAttempt?.kind === "success") {
-        const response = NextResponse.redirect(new URL("/", request.url));
+        const response = sessionRedirect(new URL("/", request.url));
         setSessionCookies(response, {
           accessToken: refreshAttempt.accessToken,
           refreshToken: refreshAttempt.refreshToken,
@@ -425,7 +436,7 @@ export async function middleware(request: NextRequest) {
       refreshedSession = refreshAttempt;
       authToken = refreshAttempt.accessToken;
       if (request.method === "GET" || request.method === "HEAD") {
-        const response = NextResponse.redirect(request.nextUrl);
+        const response = sessionRedirect(request.nextUrl);
         setSessionCookies(response, {
           accessToken: refreshAttempt.accessToken,
           refreshToken: refreshAttempt.refreshToken,
@@ -445,7 +456,7 @@ export async function middleware(request: NextRequest) {
     }
 
     const loginUrl = new URL("/login", request.url);
-    const response = NextResponse.redirect(loginUrl);
+    const response = sessionRedirect(loginUrl);
     clearAuthCookies(response);
     return response;
   }
@@ -477,7 +488,7 @@ export async function middleware(request: NextRequest) {
     }
 
     const selectBranchUrl = new URL("/select-branch", request.url);
-    const response = NextResponse.redirect(selectBranchUrl);
+    const response = sessionRedirect(selectBranchUrl);
     if (refreshedSession) {
       setSessionCookies(response, {
         accessToken: refreshedSession.accessToken,
