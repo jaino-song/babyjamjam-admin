@@ -64,6 +64,7 @@ describe("AgentActionApprovalCard", () => {
         expect(screen.getByText("resend")).toBeInTheDocument();
         expect(screen.getByText("예상 비용")).toBeInTheDocument();
         expect(screen.getByText("₩100")).toBeInTheDocument();
+        expect(screen.getByText("만료 2099.08.03 09:00")).toBeInTheDocument();
 
         expect(screen.getByRole("button", { name: "승인하고 실행" })).toHaveClass("min-h-11");
         expect(screen.getByRole("button", { name: "거절" })).toHaveClass("min-h-11");

@@ -144,6 +144,18 @@ describe("FileStorageScreen documents load states", () => {
     expect(within(pane).queryByText("파일을 불러오는 중입니다.")).not.toBeInTheDocument();
   });
 
+  it("shows Korea time and the invalid-date placeholder in the file details", () => {
+    mockDocuments(success([makeDocument("1", {
+      createdAt: "2026-12-31T15:04:05Z",
+      updatedAt: "invalid",
+    })]));
+    const { container } = render(<FileStorageScreen />);
+    const pane = openDetailPane(container, "계약서 1.pdf");
+
+    expect(within(pane).getByText("등록일").nextElementSibling?.textContent).toBe("2027.01.01 00:04");
+    expect(within(pane).getByText("수정일").nextElementSibling?.textContent).toBe("-");
+  });
+
   it("shows the loading skeleton and unknown counts while the documents load", () => {
     mockDocuments(LOADING);
     render(<FileStorageScreen />);

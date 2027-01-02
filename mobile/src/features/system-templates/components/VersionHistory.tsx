@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { History, Eye, RotateCcw, RefreshCcw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { formatDateTimeKo } from '@babyjamjam/shared/utils/date';
 
 import { LoadingState } from '@/components/app/ui/LoadingState';
 import { MobileTwoButtonModal } from '@/components/app/ui/MobileTwoButtonModal';
@@ -112,7 +113,7 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium">{`버전 ${version.versionNumber}`}</p>
                       <p className="text-xs text-muted-foreground">
-                        {new Date(version.createdAt).toLocaleString('ko-KR')}
+                        {formatDateTimeKo(version.createdAt)}
                         {version.createdBy && ` · ${version.createdBy}`}
                       </p>
                     </div>
@@ -172,7 +173,7 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
             <>
               {previewVersion && (
                 <p className="text-sm text-muted-foreground mb-2">
-                  {new Date(previewVersion.createdAt).toLocaleString('ko-KR')}
+                  {formatDateTimeKo(previewVersion.createdAt)}
                   {previewVersion.createdBy && ` · ${previewVersion.createdBy}`}
                 </p>
               )}

@@ -43,6 +43,17 @@ describe('VersionHistory title alignment', () => {
   });
 });
 
+it('shows the version timestamp in Korea time in the history and preview', () => {
+  render(<VersionHistory templateKey="test-template" />);
+  fireEvent.click(screen.getByRole('button', { name: '버전 기록' }));
+  const history = screen.getByRole('dialog', { name: '버전 기록' });
+  expect(within(history).getByText('2026.11.18 09:00')).toBeInTheDocument();
+
+  fireEvent.click(within(history).getByTitle('미리보기'));
+  const preview = screen.getByRole('dialog', { name: '버전 2 미리보기' });
+  expect(within(preview).getByText('2026.11.18 09:00')).toBeInTheDocument();
+});
+
 it('shows the last rollback text and labels until exit, then opens reset with its own copy', () => {
   const original = window.getComputedStyle.bind(window);
   const style = jest.spyOn(window, 'getComputedStyle').mockImplementation((element) => {

@@ -339,6 +339,8 @@ describe("MessageTriggerEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "수신자별 미리보기" }));
     expect(await screen.findByText("서버가 만든 본문")).toBeInTheDocument();
     expect(screen.getByText(/배정 없음/)).toBeInTheDocument();
+    expect(screen.getByText("2026.11.07 09:00")).toBeInTheDocument();
+    expect(screen.getByText("예약 없음")).toBeInTheDocument();
     expect(mockPreview).toHaveBeenCalledWith({ draft: expect.objectContaining({ recipientMode: "BOTH_EMPLOYEES", recipientTemplates: { PRIMARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE", SECONDARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE" } }) }, "branch-1");
     expect(createRule).not.toHaveBeenCalled();
   });
