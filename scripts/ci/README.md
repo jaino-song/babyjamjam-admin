@@ -177,3 +177,12 @@ suites across shards. For backend auth E2E, check both tenant isolation
 modes and the real auth, deterministic runtime and conversation task
 suite counts. Report queue delays separately from execution time and
 sum runner time across jobs to make parallelism costs visible.
+
+For each baseline and candidate run attempt, sum the start-to-finish durations
+of all checkout steps that ran, including retries, in each Backend, Frontend,
+and Mobile `impact / classify` and `verify` job, then report separate totals for
+the three `impact / classify` jobs and the three `verify` jobs alongside queue
+wait. Check that the protected `impact-backend`, `impact-frontend`, and
+`impact-mobile` artifacts report the expected event SHAs and the same
+`selected` flags across comparable runs, and confirm that each `verify` job's
+protected-base completion step succeeds.
