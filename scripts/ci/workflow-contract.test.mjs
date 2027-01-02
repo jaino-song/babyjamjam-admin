@@ -38,13 +38,24 @@ function externalActionReferences(workflow, fileName) {
 }
 
 function externalServiceImages(workflow, fileName) {
-    return workflow.split("\n").flatMap((line, index) => {
-        const match = line.match(/^\s*image:\s+([^\s#]+)(?:\s+#\s*(.*))?$/);
-        if (!match || match[1].startsWith("./")) {
+    const lines = workflow.split("\n");
+    const checks = fileName === "backend-ci.yml" ? jobBlock(workflow, "checks", fileName) : [];
+    const services = checks.indexOf("    services:");
+    const conditionalImageLine = services >= 0 && checks[services + 1] === "      postgres:"
+        ? lines.indexOf("  checks:") + services + 2
+        : -1;
+
+    return lines.flatMap((line, index) => {
+        const match = line.match(/^\s*image:\s*([^#]*?)(?:\s+#\s*(.*))?$/);
+        const image = match?.[1].trim();
+        if (!match || image.startsWith("./")) {
             return [];
         }
 
-        return [{ fileName, line: index + 1, reference: match[1], comment: match[2]?.trim() ?? "" }];
+        const conditionalPin = index === conditionalImageLine
+            ? image.match(/^\$\{\{ matrix\.lane == 'integration' && '(postgres@sha256:[0-9a-f]{64})' \|\| '' \}\}$/)?.[1]
+            : undefined;
+        return [{ fileName, line: index + 1, reference: conditionalPin ?? image, comment: match[2]?.trim() ?? "" }];
     });
 }
 
