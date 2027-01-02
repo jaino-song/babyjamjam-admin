@@ -16,7 +16,8 @@ it("leaves the badges alone for a client without document states", () => {
 
 it("always shows what needs a review", () => {
     expect(labels([active], state({ contractReview: true, serviceRecordReview: true }), undefined))
-        .toEqual(["계약서 검토 필요", "기록지 검토 필요", "진행중"]);
+        .toEqual(["계약서·기록지 검토 필요", "진행중"]);
+    expect(labels([active], state({ serviceRecordReview: true }), undefined)).toEqual(["기록지 검토 필요", "진행중"]);
 });
 
 it("shows 서명 대기 and 만료 only while the list is narrowed to them", () => {

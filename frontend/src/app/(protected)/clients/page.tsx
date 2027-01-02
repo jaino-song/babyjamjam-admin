@@ -606,6 +606,8 @@ export default function ClientsPage() {
     };
 
     const activeDocumentFilter = DOCUMENT_FILTERS.find((item) => item.value === documentFilter);
+    // With a tab or a search on top, an empty list says nothing about the document filter alone.
+    const isNarrowedFurther = activeFilter !== "all" || Boolean(debouncedSearchQuery);
     const isUnlinkedPanelShown = isUnlinkedOpen && !shouldShowClientFormPanel && !activeSelectedClient
         && !isDeepLinkedClientLoadFailed;
     const isDirectoryUnavailable = directory.isBranchContextUnavailable;
@@ -729,7 +731,7 @@ export default function ClientsPage() {
                     }
                     emptyState={!isDirectoryInitialLoading && !isDirectoryUnavailable && directory.isSuccessfulEmpty ? (
                         activeDocumentFilter
-                            ? <ListEmptyState icon={FileSearch} message={activeDocumentFilter.emptyMessage} />
+                            ? <ListEmptyState icon={FileSearch} message={isNarrowedFurther ? "조건에 맞는 고객이 없어요" : activeDocumentFilter.emptyMessage} />
                             : <ListEmptyState icon={Users} message={t(locale, "clients.no-data")} />
                     ) : undefined}
                 >

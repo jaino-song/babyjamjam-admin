@@ -96,6 +96,10 @@ it("explains an empty document filter", () => {
   renderPage();
   fireEvent.click(documentChips().getByRole("button", { name: /^만료/ }));
   expect(screen.getByText("계약서가 만료된 고객이 없어요")).toBeInTheDocument();
+
+  // With a tab on top, the filter alone may still have clients.
+  fireEvent.click(screen.getByRole("button", { name: "완료" }));
+  expect(screen.getByText("조건에 맞는 고객이 없어요")).toBeInTheDocument();
 });
 
 it("opens the unlinked documents and leaves them when a client is selected", () => {

@@ -42,6 +42,8 @@ export function DocumentDeleteDialog({
         if (!isPending) onOpenChange(next);
       }}
       data-component={dataComponent}
+      size="review"
+      isDescriptionVisuallyHidden={false}
       title="문서를 삭제하시겠습니까?"
       description={isUnavailable
         ? "문서의 최신 상태를 확인하지 못했어요. 다시 확인한 뒤 삭제할 수 있어요."

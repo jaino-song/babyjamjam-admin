@@ -95,7 +95,7 @@
     },
     "frontend/src/app/(protected)/clients/page.tsx": {
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "723:39-727:30|visualTailwindInPage"
+        "725:39-729:30|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/consultations/page.tsx": {

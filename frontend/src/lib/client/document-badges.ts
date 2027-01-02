@@ -16,11 +16,12 @@ export function withClientDocumentBadges(
     filter: ClientDocumentFilter | undefined,
 ): ClientBadge[] {
     if (!state) return badges;
+    // One badge for both: a row has room for one, and a second would hide behind "+N".
+    const reviewed = [state.contractReview && "계약서", state.serviceRecordReview && "기록지"].filter(Boolean).join("·");
     const documentBadges: ClientBadge[] = [
         ...(state.pending && filter === "pending" ? [documentBadge("계약서 서명 대기", "pending", "neutral")] : []),
         ...(state.expired && filter === "expired" ? [documentBadge("계약서 만료", "expired", "danger")] : []),
-        ...(state.contractReview ? [documentBadge("계약서 검토 필요", "review", "warning")] : []),
-        ...(state.serviceRecordReview ? [documentBadge("기록지 검토 필요", "review", "warning")] : []),
+        ...(reviewed ? [documentBadge(`${reviewed} 검토 필요`, "review", "warning")] : []),
     ];
     if (filter) return [...documentBadges, ...badges];
     return [

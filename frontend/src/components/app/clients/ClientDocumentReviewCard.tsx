@@ -213,14 +213,37 @@ export function ClientDocumentReviewCard({
     const rows = renderRows?.(detail) ?? [];
     const title = isContract ? "산모 계약서" : "제공기록지 전자문서";
     const canReRequest = !isArchived && displayStatus !== "voided" && canReRequestStatus(rowStatus(doc));
+    const hasFooter = Boolean(canReRequest || leadingActions || trailingActions || isReceiptSendable);
 
     return (
         <InfoCard
             title={title}
             description={doc.templateName || doc.documentName || undefined}
             titleTrailing={(
-                <span className="ml-auto">
+                <span className="ml-auto flex items-center gap-1">
                     <StatusBadge status={contractStatusBadgeType(statusLabel)} label={statusLabel} />
+                    <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                data-component={`${dataComponent}_more-menu_trigger`}
+                                aria-label="문서 작업 더보기"
+                            >
+                                <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent data-component={`${dataComponent}_more-menu_content`} align="end">
+                            <DropdownMenuItem
+                                data-component={`${dataComponent}_more-menu_content_delete`}
+                                variant="destructive"
+                                onSelect={() => setIsDeleteOpen(true)}
+                            >
+                                문서 삭제
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
                 </span>
             )}
             data-component={dataComponent}
@@ -285,58 +308,36 @@ export function ClientDocumentReviewCard({
                     </div>
                 </div>
             ) : null}
-            <div data-component={`${dataComponent}_actions`} className="mt-3 flex flex-wrap items-center gap-2">
-                {canReRequest ? (
-                    <Button
-                        type="button"
-                        variant="neutral"
-                        size="sm"
-                        data-component={`${dataComponent}_re-request`}
-                        onClick={() => setIsReRequestOpen(true)}
-                    >
-                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                        재요청
-                    </Button>
-                ) : null}
-                {leadingActions}
-                {isReceiptSendable ? (
-                    <Button
-                        type="button"
-                        variant="neutral"
-                        size="sm"
-                        data-component={`${dataComponent}_receipt-send`}
-                        onClick={() => setIsReceiptConfirmOpen(true)}
-                    >
-                        <Send className="h-4 w-4" aria-hidden="true" />
-                        영수증 문자 발송
-                    </Button>
-                ) : null}
-                <div className="ml-auto flex items-center gap-2">
-                    {trailingActions}
-                    <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                data-component={`${dataComponent}_more-menu_trigger`}
-                                aria-label="문서 작업 더보기"
-                            >
-                                <MoreVertical className="h-4 w-4" aria-hidden="true" />
-                            </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent data-component={`${dataComponent}_more-menu_content`} align="end">
-                            <DropdownMenuItem
-                                data-component={`${dataComponent}_more-menu_content_delete`}
-                                variant="destructive"
-                                onSelect={() => setIsDeleteOpen(true)}
-                            >
-                                문서 삭제
-                            </DropdownMenuItem>
-                        </DropdownMenuContent>
-                    </DropdownMenu>
+            {hasFooter ? (
+                <div data-component={`${dataComponent}_actions`} className="mt-3 flex flex-wrap items-center gap-2">
+                    {canReRequest ? (
+                        <Button
+                            type="button"
+                            variant="neutral"
+                            size="sm"
+                            data-component={`${dataComponent}_re-request`}
+                            onClick={() => setIsReRequestOpen(true)}
+                        >
+                            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                            재요청
+                        </Button>
+                    ) : null}
+                    {leadingActions}
+                    {isReceiptSendable ? (
+                        <Button
+                            type="button"
+                            variant="neutral"
+                            size="sm"
+                            data-component={`${dataComponent}_receipt-send`}
+                            onClick={() => setIsReceiptConfirmOpen(true)}
+                        >
+                            <Send className="h-4 w-4" aria-hidden="true" />
+                            영수증 문자 발송
+                        </Button>
+                    ) : null}
+                    {trailingActions ? <div className="ml-auto">{trailingActions}</div> : null}
                 </div>
-            </div>
+            ) : null}
 
             <DocumentReRequestDialog
                 data-component={`${dataComponent}_re-request-dialog`}
