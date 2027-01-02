@@ -25,7 +25,8 @@ jest.mock("@/features/service-records/api/service-records.api", () => ({
     serviceRecordsApi: { getClientOverview: jest.fn() },
 }));
 jest.mock("@/services/api", () => ({
-    eformsignApi: { getDocument: jest.fn(), sendReceiptLink: jest.fn(), enqueueDocumentFinalization: jest.fn() },
+    eformsignApi: { getDocument: jest.fn(), sendReceiptLink: jest.fn(), enqueueDocumentFinalization: jest.fn(), reRequestDocument: jest.fn(), deleteDocument: jest.fn() },
+    withEformsignReauth: (run: () => unknown) => run(),
 }));
 jest.mock("@/components/app/contracts/ContractDocumentPreviewModal", () => ({
     ContractDocumentPreviewModal: () => null,
@@ -202,5 +203,61 @@ describe("buildContractSteps", () => {
     });
     it("shows the sent date without the year", () => {
         expect(buildContractSteps(row, undefined, "review").steps[1].caption).toBe("12.09");
+    });
+});
+
+describe("ClientDocumentReviewCard: 재요청과 삭제", () => {
+    const pendingRow = { ...row, statusType: "060", stepType: "05", stepIndex: "2", displayStatus: null } as unknown as LocalEformsignDocRecord;
+    const pendingDetail = {
+        ...detail(undefined, "060"),
+        display_status: null,
+        current_status: {
+            status_type: "060", step_type: "05", step_index: "2", step_name: "이용자",
+            step_recipients: [{ recipient_type: "02", name: "이서연", sms: "01000000000" }],
+        },
+    };
+    const openDelete = async () => {
+        fireEvent.keyDown(screen.getByRole("button", { name: "문서 작업 더보기" }), { key: "ArrowDown" });
+        fireEvent.click(await screen.findByRole("menuitem", { name: "문서 삭제" }));
+        return screen.findByRole("dialog");
+    };
+
+    it("re-requests a document that waits for a signature and refreshes the client's documents", async () => {
+        getDocument.mockResolvedValue(pendingDetail);
+        (eformsignApi.reRequestDocument as jest.Mock).mockResolvedValue({});
+        renderCard({ doc: pendingRow });
+        const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+
+        fireEvent.click(screen.getByRole("button", { name: "재요청" }));
+        const submit = await within(await screen.findByRole("dialog")).findByRole("button", { name: "재요청" });
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+
+        await waitFor(() => expect(eformsignApi.reRequestDocument).toHaveBeenCalledWith("doc-1", expect.objectContaining({
+            stepType: "05", stepSeq: "2", recipientPhone: undefined,
+        })));
+        await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["eformsign-docs", "client"] }));
+    });
+
+    it("offers no re-request once the document is under review, voided or archived", () => {
+        const { unmount } = renderCard();
+        expect(screen.queryByRole("button", { name: "재요청" })).not.toBeInTheDocument();
+        unmount();
+        renderCard({ doc: { ...pendingRow, displayStatus: "voided" } as LocalEformsignDocRecord });
+        expect(screen.queryByRole("button", { name: "재요청" })).not.toBeInTheDocument();
+    });
+
+    it("deletes only after the confirmation and refreshes the client's documents", async () => {
+        (eformsignApi.deleteDocument as jest.Mock).mockResolvedValue({ result: { success_result: ["doc-1"] } });
+        renderCard();
+        const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+        const dialog = await openDelete();
+        expect(eformsignApi.deleteDocument).not.toHaveBeenCalled();
+
+        const approve = within(dialog).getByRole("button", { name: "삭제" });
+        await waitFor(() => expect(approve).toBeEnabled());
+        fireEvent.click(approve);
+        await waitFor(() => expect(eformsignApi.deleteDocument).toHaveBeenCalled());
+        await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["eformsign-docs", "client", 7] }));
     });
 });

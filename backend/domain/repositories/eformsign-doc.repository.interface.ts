@@ -284,6 +284,20 @@ export interface ReviewStageContract {
     isCurrentContract: boolean;
 }
 
+/** The fields the client list needs to judge a linked document; never its payload or contacts. */
+export interface ClientDocumentStateRow {
+    documentId: string;
+    clientId: number;
+    statusType: string;
+    stepType: string;
+    stepName: string;
+    documentKind: string | null;
+    serviceRecordCaseId: string | null;
+    templateId: string | null;
+    permanentPurgeRequestedAt: Date | null;
+    voidedAt: Date | null;
+}
+
 export interface IEformsignDocRepository {
     /** Unlinked contract-or-unclassified documents owned by the branch. */
     findLinkConfirmationCandidates(branchId: string, normalizedPhone?: string): Promise<EformsignLinkConfirmationCandidate[]>;
@@ -317,6 +331,12 @@ export interface IEformsignDocRepository {
      * contract would silently fall back to an older one.
      */
     findContractCandidatesByClientId(clientId: number): Promise<EformsignContractCandidateRow[]>;
+    /**
+     * Every document linked to a live client of the branch, INCLUDING voided and purge-requested
+     * rows so `selectCurrentContractDocument` can judge the newest contract. Ordered
+     * `createdDate desc, id desc` by the database.
+     */
+    findClientDocumentStateRows(branchid: string): Promise<ClientDocumentStateRow[]>;
     /**
      * The `take` most recently updated contract-or-unclassified documents for the
      * branch (never a service-record snapshot, never a permanently-purged or

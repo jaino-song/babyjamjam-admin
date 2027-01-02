@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
-  useMutation,
   useQuery,
   useQueryClient,
   type QueryStatus,
@@ -18,7 +17,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
-import { formatKoreanPhoneNumber, normalizeKoreanPhoneDigits } from "@/lib/phone";
+import { formatKoreanPhoneNumber } from "@/lib/phone";
 import {
   FileText,
   FileSignature,
@@ -37,10 +36,6 @@ import {
   Bell,
   Workflow,
 } from "lucide-react";
-import {
-  useContractClientCandidate,
-  useDeleteEformsignDocument,
-} from "@/hooks/useEformsignDocuments";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
 import { useEformsignDocsLiveStream } from "@/hooks/useEformsignDocsLiveStream";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -93,19 +88,18 @@ import type { StatusType } from "@/components/app/v3";
 import { isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
-import { ClientFormDialog } from "@/components/app/clients/ClientFormDialog";
+import { ContractClientRegistrationDialog } from "@/components/app/contracts/ContractClientRegistrationDialog";
+import { DocumentReRequestDialog } from "@/components/app/contracts/DocumentReRequestDialog";
 import { ReceiptSendConfirmDialog } from "@/components/app/contracts/ReceiptSendConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { FormField, FormHelperText, FormTextInput } from "@/components/app/ui/form-section";
 
 import {
   DropdownMenu,
@@ -114,8 +108,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useToast } from "@/hooks/use-toast";
-import { eformsignApi, withEformsignReauth } from "@/services/api";
+import { eformsignApi } from "@/services/api";
 import { cn } from "@/lib/utils";
 import {
   extractDocumentAddress,
@@ -127,11 +120,9 @@ import {
   extractReRequestEvents,
 } from "@/lib/eformsign/document-details";
 import { resolveDocumentCustomerName } from "@/lib/eformsign/display-name";
-import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
 import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { inferVoucherDurationFromAmounts } from "@/lib/voucher/duration";
-import { contractCandidateToClientPrefill } from "@/lib/client/contract-client-prefill";
 import { ContractsListItem } from "@/components/app/contracts/ContractsListItem";
 import {
   ContractReviewActionButton,
@@ -149,6 +140,8 @@ import {
   isContractDetailQueryCurrent,
   readContractDetailQueryState,
 } from "@/features/contracts/contract-detail-query";
+import { useDocumentDeletion } from "@/features/contracts/use-document-deletion";
+import { canReRequestStatus } from "@/lib/eformsign/re-request";
 import { createFinalizeRequestKey, useDocumentFinalization } from "@/features/contracts/use-document-finalization";
 import { useSendReceiptLink } from "@/features/contracts/use-send-receipt-link";
 import {
@@ -342,14 +335,6 @@ function InfoRowsCard({
 }
 
 
-function canReRequestDocument(doc: EformsignDocument): boolean {
-  return (
-    getStatusCategory(doc.current_status?.status_type) === "in-progress" &&
-    doc.current_status?.step_type === "05" &&
-    Boolean(doc.current_status?.step_index)
-  );
-}
-
 const NAV_SECTIONS = [
   { id: "maternity", label: "산모 계약서", icon: FileSignature },
   { id: "service-records", label: "제공기록지", icon: ClipboardList },
@@ -394,28 +379,8 @@ export default function ContractsPage() {
   const activeBranchId = useActiveBranchId();
   const isStatsBranchContextReady = isBranchContextAligned(activeBranchId);
   useEformsignDocsLiveStream(isAuthenticated);
-  const { toast } = useToast();
   const queryClient = useQueryClient();
-  const deleteDocument = useDeleteEformsignDocument();
-  const registerCandidateQuery = useContractClientCandidate(registerClientDocumentId);
-  const registerClientPrefill = useMemo(
-    () => (registerCandidateQuery.data
-      ? contractCandidateToClientPrefill(registerCandidateQuery.data)
-      : undefined),
-    [registerCandidateQuery.data],
-  );
-  const registerClientOpen =
-    registerClientDocumentId !== null
-    && (registerCandidateQuery.isSuccess || registerCandidateQuery.isError);
-  useEffect(() => {
-    if (registerClientDocumentId !== null && registerCandidateQuery.isError) {
-      toast({
-        variant: "destructive",
-        title: "계약 정보를 불러오지 못했어요",
-        description: "고객 정보를 직접 입력해 주세요",
-      });
-    }
-  }, [registerCandidateQuery.isError, registerClientDocumentId, toast]);
+  const { deleteDocument, isPending: isDeletePending } = useDocumentDeletion();
   const {
     data: documentClientSummaries = [],
     isPending: isClientSummariesPending,
@@ -558,6 +523,7 @@ export default function ContractsPage() {
   useEffect(() => {
     if (searchParams.get("create") !== "1") return;
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consumes a one-shot URL parameter that the next line clears
     setActiveSection("maternity");
     handleStartContractCreation();
     router.replace("/contracts", { scroll: false });
@@ -571,6 +537,7 @@ export default function ContractsPage() {
     const documentIdParam = searchParams.get("documentId");
     if (!documentIdParam) return;
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consumes a one-shot URL parameter that the next line clears
     setActiveSection("maternity");
     setSelectedDocId(documentIdParam);
     router.replace("/contracts", { scroll: false });
@@ -582,6 +549,7 @@ export default function ContractsPage() {
     const recoverJobIdParam = searchParams.get("recoverJobId");
     if (!recoverJobIdParam) return;
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consumes a one-shot URL parameter that the next line clears
     setRecoverJobId(recoverJobIdParam);
     router.replace("/contracts", { scroll: false });
   }, [router, searchParams]);
@@ -643,41 +611,16 @@ export default function ContractsPage() {
       return;
     }
 
-    try {
-      const response = await deleteDocument.mutateAsync(deleteTargetDocumentId);
-      const deleted = response.result?.success_result?.includes(deleteTargetDocumentId);
+    if (!(await deleteDocument(deleteTargetDocumentId))) return;
 
-      if (!deleted) {
-        // Upstream per-item failure detail is never forwarded; locally
-        // authored copy covers the vendor-side delete failure.
-        throw new Error("문서 삭제에 실패했어요.");
-      }
-
-      if (selectedDocId === deleteTargetDocumentId) {
-        setSelectedDocId(null);
-      }
-      if (selectedServiceRecordDocId === deleteTargetDocumentId) {
-        setSelectedServiceRecordDocId(null);
-      }
-
-      setRegisterClientDocumentId(null);
-      setDeleteTargetDocumentId(null);
-      toast({
-        variant: "success",
-        title: "문서를 삭제했어요",
-        description: "선택한 문서를 목록에서 지웠어요",
-      });
-    } catch (deleteError) {
-      console.error("Failed to delete contract document:", summarizeErrorForLog(deleteError));
-      // Registered problem message (verified) or locally authored copy —
-      // upstream internals are never rendered.
-      const normalized = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
-      toast({
-        title: "문서를 삭제하지 못했어요",
-        description: normalized.verified ? normalized.message : "문서 삭제에 실패했어요.",
-        variant: "destructive",
-      });
+    if (selectedDocId === deleteTargetDocumentId) {
+      setSelectedDocId(null);
     }
+    if (selectedServiceRecordDocId === deleteTargetDocumentId) {
+      setSelectedServiceRecordDocId(null);
+    }
+    setRegisterClientDocumentId(null);
+    setDeleteTargetDocumentId(null);
   };
   if (authError) {
     return (
@@ -1107,7 +1050,7 @@ export default function ContractsPage() {
       <TwoButtonModal
         open={deleteTargetDocumentId != null}
         onOpenChange={(open) => {
-          if (!open && !deleteDocument.isPending) {
+          if (!open && !isDeletePending) {
             setDeleteTargetDocumentId(null);
           }
         }}
@@ -1117,25 +1060,17 @@ export default function ContractsPage() {
         approvalLabel="삭제"
         pendingLabel="삭제 중"
         approvalVariant="destructive"
-        isPending={deleteDocument.isPending}
+        isPending={isDeletePending}
         approvalDisabled={!isDeleteTargetCurrent}
         onApprove={() => void handleDeleteConfirm()}
       />
 
       {registerClientDocumentId !== null && (
-        <ClientFormDialog
+        <ContractClientRegistrationDialog
+          key={registerClientDocumentId}
           data-component="desktop_contracts_page_modals_register-client"
-          open={registerClientOpen}
+          documentId={registerClientDocumentId}
           onClose={() => setRegisterClientDocumentId(null)}
-          prefill={registerClientPrefill}
-          notice={registerCandidateQuery.isError
-            ? "계약서에서 정보를 불러오지 못했습니다. 계약서의 전화번호와 동일하게 입력해야 자동 연결됩니다."
-            : "전화번호를 변경하면 이 계약서와 자동 연결되지 않을 수 있습니다."}
-          onSuccess={() => {
-            setRegisterClientDocumentId(null);
-            void queryClient.invalidateQueries({ queryKey: ["eformsign-client-names"] });
-            void queryClient.invalidateQueries({ queryKey: ["eformsign-documents"] });
-          }}
         />
       )}
 
@@ -1192,7 +1127,6 @@ export function ContractDetail({
   const isMobile = useIsMobile();
   const activeBranchId = useActiveBranchId();
   const queryClient = useQueryClient();
-  const { toast } = useToast();
   // Display-only (status label, receipt gate): the built-in calendar stands in while it loads.
   const { calendar } = useBusinessDayCalendar();
   const detailQuery = useQuery<EformsignDocument>({
@@ -1324,33 +1258,8 @@ export function ContractDetail({
       ?? "";
   }
   // A voided contract is closed: no re-request, whatever step the provider code still reports.
-  const canReRequest = displayStatus !== "voided" && canReRequestDocument(detailedDocument);
-  const reRequestStepType = detailedDocument.current_status?.step_type ?? "";
-  const reRequestStepSeq = detailedDocument.current_status?.step_index ?? "";
-  const currentRecipient = detailedDocument.current_status?.step_recipients?.[0];
+  const canReRequest = displayStatus !== "voided" && canReRequestStatus(detailedDocument.current_status);
   const contactInfo = extractDocumentContactInfo(detailedDocument);
-  const initialRecipientPhone = normalizeKoreanPhoneDigits(currentRecipient?.sms);
-  // Who the re-request goes to: a replacement recipient with the same number is still another person.
-  const recipientIdentity = JSON.stringify([
-    currentRecipient?.recipient_type ?? null,
-    currentRecipient?.id ?? null,
-    currentRecipient?.name ?? null,
-    initialRecipientPhone,
-  ]);
-  // Only what the user typed is an override. The edit is bound to the recipient and step it was
-  // typed against: when a refetch moves either, the stale edit is dropped and the field shows
-  // the current recipient, so an untouched earlier number is never sent as a change.
-  const recipientEditKey = `${reRequestStepType}|${reRequestStepSeq}|${recipientIdentity}`;
-  // The recipient and step the open dialog was confirmed against (null while closed). When a
-  // refetch moves either, submission stays locked until the user confirms the new recipient.
-  const [reRequestConfirmedKey, setReRequestConfirmedKey] = useState<string | null>(null);
-  const [recipientPhoneEdit, setRecipientPhoneEdit] = useState<{ key: string; digits: string } | null>(null);
-  const activeRecipientPhoneEdit = recipientPhoneEdit?.key === recipientEditKey ? recipientPhoneEdit : null;
-  if (recipientPhoneEdit && !activeRecipientPhoneEdit) setRecipientPhoneEdit(null);
-  const recipientPhoneDigits = activeRecipientPhoneEdit?.digits ?? initialRecipientPhone;
-  const hasEditedRecipientPhone = activeRecipientPhoneEdit !== null && recipientPhoneDigits !== initialRecipientPhone;
-  const isRecipientPhoneValid =
-    !hasEditedRecipientPhone || (recipientPhoneDigits.length >= 10 && recipientPhoneDigits.length <= 11);
   const documentAddress = extractDocumentAddress(detailedDocument);
   const customerAddress = documentAddress ?? null;
   const isCustomerInfoLoading = isBaseDetailLoading
@@ -1530,61 +1439,9 @@ export function ContractDetail({
   const canSubmitFinalizeEndDate = normalizeFinalizeEndDate(finalizeEndDate) !== null
     && (!isFinalizeMappingPending || activeFinalizeDialog?.manualEndDate != null);
 
-  const isReRequestRecipientChanged = isReRequestDialogOpen && reRequestConfirmedKey !== recipientEditKey;
-
-  const handleReRequestDialogChange = (open: boolean) => {
-    setIsReRequestDialogOpen(open);
-    setReRequestConfirmedKey(open ? recipientEditKey : null);
-    setRecipientPhoneEdit(null);
-  };
-
   const resetFinalizeState = () => {
     setFinalizeDialog(null);
     setIsServiceRecordFinalizeConfirmOpen(false);
-  };
-
-  const reRequestMutation = useMutation({
-    mutationFn: async () => {
-      return withEformsignReauth(() =>
-        eformsignApi.reRequestDocument(doc.id, {
-          stepType: reRequestStepType,
-          stepSeq: reRequestStepSeq,
-          comment: "재요청입니다.",
-          recipientPhone: hasEditedRecipientPhone
-            ? {
-                countryCode: "+82",
-                phoneNumber: recipientPhoneDigits,
-              }
-            : undefined,
-        }),
-      );
-    },
-    onSuccess: () => {
-      handleReRequestDialogChange(false);
-      queryClient.invalidateQueries({ queryKey: ["eformsign-documents"] });
-      toast({
-        variant: "success",
-        description: `${customerName}님에게 전자문서 작성을 재요청했어요`,
-      });
-    },
-    onError: (error) => {
-      // Registered problem message (verified) or locally authored copy —
-      // upstream internals are never rendered.
-      const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
-      toast({
-        variant: "destructive",
-        description: normalized.verified ? normalized.message : "재요청하지 못했어요",
-      });
-    },
-  });
-
-  // Re-request needs the settled detail to still show a re-requestable step, checked again at
-  // submit because the dialog can stay open while the detail is refetched or replaced.
-  const canSubmitReRequest = isDetailCurrent && canReRequest && isRecipientPhoneValid
-    && !isReRequestRecipientChanged && !reRequestMutation.isPending;
-  const handleReRequestSubmit = () => {
-    if (!canSubmitReRequest || !isRenderedDetailSettled()) return;
-    reRequestMutation.mutate();
   };
 
   const openStaffCompletionMutation = useDocumentFinalization(doc.id, {
@@ -2010,7 +1867,7 @@ export function ContractDetail({
             {canReRequest && (
               <DropdownMenuItem
                 data-component={`${dataComponent}_header_stepper-actions_more-menu_content_rerequest`}
-                onSelect={() => isDetailCurrent && handleReRequestDialogChange(true)}
+                onSelect={() => isDetailCurrent && setIsReRequestDialogOpen(true)}
               >
                 재요청
               </DropdownMenuItem>
@@ -2192,92 +2049,16 @@ export function ContractDetail({
         ]}
       />
 
-      <Dialog open={isReRequestDialogOpen} onOpenChange={handleReRequestDialogChange}>
-        <DialogContent className="sm:max-w-[400px]">
-          <DialogHeader>
-            <DialogTitle>재요청</DialogTitle>
-            <DialogDescription>
-              {customerName} 님에게 전자문서 작성을 재요청 할까요?
-            </DialogDescription>
-          </DialogHeader>
-          <FormField
-            data-component={`${dataComponent}_dialogs_rerequest_phone-field`}
-            className="pb-[calc(8px*var(--glint-ui-scale,1))]"
-            htmlFor={`contract-rerequest-phone-${doc.id}`}
-            label="전송 전화번호"
-          >
-            <FormTextInput
-              data-component={`${dataComponent}_dialogs_rerequest_phone-field_input`}
-              id={`contract-rerequest-phone-${doc.id}`}
-              type="tel"
-              inputMode="numeric"
-              placeholder="010-1234-5678"
-              value={formatKoreanPhoneNumber(recipientPhoneDigits)}
-              onChange={(event) =>
-                setRecipientPhoneEdit({
-                  key: recipientEditKey,
-                  digits: normalizeKoreanPhoneDigits(event.target.value).slice(0, 11),
-                })
-              }
-              maxLength={20}
-              className="h-[calc(48px*var(--glint-ui-scale,1))] px-[calc(16px*var(--glint-ui-scale,1))]"
-              error={hasEditedRecipientPhone && !isRecipientPhoneValid}
-              aria-describedby={
-                hasEditedRecipientPhone && !isRecipientPhoneValid
-                  ? `contract-rerequest-phone-error-${doc.id}`
-                  : undefined
-              }
-            />
-            {hasEditedRecipientPhone && !isRecipientPhoneValid && (
-              <FormHelperText
-                id={`contract-rerequest-phone-error-${doc.id}`}
-                data-component={`${dataComponent}_dialogs_rerequest_phone-field_error`}
-                tone="error"
-              >
-                전송할 전화번호를 올바르게 입력해 주세요.
-              </FormHelperText>
-            )}
-          </FormField>
-          {isReRequestRecipientChanged && (
-            <div
-              data-component={`${dataComponent}_dialogs_rerequest_recipient-changed`}
-              role="alert"
-              className="flex flex-col items-start gap-[calc(8px*var(--glint-ui-scale,1))]"
-            >
-              <FormHelperText
-                data-component={`${dataComponent}_dialogs_rerequest_recipient-changed_message`}
-                tone="error"
-              >
-                수신자나 단계가 바뀌었어요. 전송 전화번호를 확인한 뒤 다시 재요청해 주세요.
-              </FormHelperText>
-              <Button
-                variant="neutral"
-                size="sm"
-                data-component={`${dataComponent}_dialogs_rerequest_recipient-changed_confirm`}
-                onClick={() => setReRequestConfirmedKey(recipientEditKey)}
-              >
-                변경 확인
-              </Button>
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              variant="neutral"
-              onClick={() => handleReRequestDialogChange(false)}
-              disabled={reRequestMutation.isPending}
-            >
-              취소
-            </Button>
-            <Button
-              variant="positive"
-              onClick={handleReRequestSubmit}
-              disabled={!canSubmitReRequest}
-            >
-              재요청
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DocumentReRequestDialog
+        data-component={`${dataComponent}_dialogs_rerequest`}
+        documentId={doc.id}
+        customerName={customerName}
+        detail={detailedDocument}
+        isDetailCurrent={isDetailCurrent}
+        isRenderedDetailSettled={isRenderedDetailSettled}
+        open={isReRequestDialogOpen}
+        onOpenChange={setIsReRequestDialogOpen}
+      />
       <TwoButtonModal
         open={isServiceRecordFinalizeConfirmOpen}
         onOpenChange={setIsServiceRecordFinalizeConfirmOpen}

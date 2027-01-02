@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Eye, Send } from "lucide-react";
+import { CheckCircle2, Eye, MoreVertical, RefreshCw, Send } from "lucide-react";
 import { isContractReceiptSendable } from "@babyjamjam/shared/constants/eformsign-doc-status";
 
 import { InfoCard, InfoRow, StatusBadge } from "@/components/app/v3";
@@ -11,9 +11,18 @@ import { Stepper } from "@/components/app/v3/Stepper";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { ContractFinalizeDialog } from "@/components/app/contracts/ContractFinalizeDialog";
+import { DocumentDeleteDialog } from "@/components/app/contracts/DocumentDeleteDialog";
+import { DocumentReRequestDialog } from "@/components/app/contracts/DocumentReRequestDialog";
 import { ReceiptSendConfirmDialog } from "@/components/app/contracts/ReceiptSendConfirmDialog";
 import { buildContractSteps, buildServiceRecordSteps } from "@/components/app/clients/client-document-steps";
 import { Button } from "@/components/ui/button";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { clientContractDocsQueryKey } from "@/components/app/clients/contract-link-confirm";
 import { clientKeys } from "@/features/clients/hooks/keys";
 import { useClient } from "@/features/clients/hooks/use-clients";
 import {
@@ -27,6 +36,7 @@ import { isBranchContextAligned, useActiveBranchId } from "@/features/system-tem
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
 import { CONTRACT_END_DATE_ALIASES, extractFieldDate } from "@/lib/eformsign/contract-field-dates";
+import { canReRequestStatus } from "@/lib/eformsign/re-request";
 import {
     calendarForEndDate,
     contractStatusBadgeType,
@@ -66,6 +76,7 @@ const rowStatus = (doc: LocalEformsignDocRecord) => ({
     status_type: doc.statusType,
     step_type: doc.stepType,
     step_name: doc.stepName,
+    step_index: doc.stepIndex,
 });
 
 export type ClientDocumentRow = { label: string; value: ReactNode };
@@ -140,6 +151,8 @@ export function ClientDocumentReviewCard({
     });
 
     const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+    const [isReRequestOpen, setIsReRequestOpen] = useState(false);
+    const [isDeleteOpen, setIsDeleteOpen] = useState(false);
     const [isReceiptConfirmOpen, setIsReceiptConfirmOpen] = useState(false);
     const [isRecordConfirmOpen, setIsRecordConfirmOpen] = useState(false);
     const [finalizeOpening, setFinalizeOpening] = useState<{
@@ -199,7 +212,7 @@ export function ClientDocumentReviewCard({
     const { steps, activeStep } = (isContract ? buildContractSteps : buildServiceRecordSteps)(doc, detail, displayStatus);
     const rows = renderRows?.(detail) ?? [];
     const title = isContract ? "산모 계약서" : "제공기록지 전자문서";
-    const hasFooter = Boolean(leadingActions || trailingActions || isReceiptSendable);
+    const canReRequest = !isArchived && displayStatus !== "voided" && canReRequestStatus(rowStatus(doc));
 
     return (
         <InfoCard
@@ -272,24 +285,81 @@ export function ClientDocumentReviewCard({
                     </div>
                 </div>
             ) : null}
-            {hasFooter ? (
-                <div data-component={`${dataComponent}_actions`} className="mt-3 flex flex-wrap items-center gap-2">
-                    {leadingActions}
-                    {isReceiptSendable ? (
-                        <Button
-                            type="button"
-                            variant="neutral"
-                            size="sm"
-                            data-component={`${dataComponent}_receipt-send`}
-                            onClick={() => setIsReceiptConfirmOpen(true)}
-                        >
-                            <Send className="h-4 w-4" aria-hidden="true" />
-                            영수증 문자 발송
-                        </Button>
-                    ) : null}
-                    {trailingActions ? <div className="ml-auto">{trailingActions}</div> : null}
+            <div data-component={`${dataComponent}_actions`} className="mt-3 flex flex-wrap items-center gap-2">
+                {canReRequest ? (
+                    <Button
+                        type="button"
+                        variant="neutral"
+                        size="sm"
+                        data-component={`${dataComponent}_re-request`}
+                        onClick={() => setIsReRequestOpen(true)}
+                    >
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        재요청
+                    </Button>
+                ) : null}
+                {leadingActions}
+                {isReceiptSendable ? (
+                    <Button
+                        type="button"
+                        variant="neutral"
+                        size="sm"
+                        data-component={`${dataComponent}_receipt-send`}
+                        onClick={() => setIsReceiptConfirmOpen(true)}
+                    >
+                        <Send className="h-4 w-4" aria-hidden="true" />
+                        영수증 문자 발송
+                    </Button>
+                ) : null}
+                <div className="ml-auto flex items-center gap-2">
+                    {trailingActions}
+                    <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                data-component={`${dataComponent}_more-menu_trigger`}
+                                aria-label="문서 작업 더보기"
+                            >
+                                <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent data-component={`${dataComponent}_more-menu_content`} align="end">
+                            <DropdownMenuItem
+                                data-component={`${dataComponent}_more-menu_content_delete`}
+                                variant="destructive"
+                                onSelect={() => setIsDeleteOpen(true)}
+                            >
+                                문서 삭제
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
                 </div>
-            ) : null}
+            </div>
+
+            <DocumentReRequestDialog
+                data-component={`${dataComponent}_re-request-dialog`}
+                documentId={doc.documentId}
+                customerName={clientName}
+                detail={detail}
+                isDetailCurrent={isCurrent}
+                isRenderedDetailSettled={isRenderedDetailSettled}
+                detailError={query.isError
+                    ? { onRetry: () => void query.refetch(), isRetrying: query.isFetching }
+                    : undefined}
+                open={isReRequestOpen}
+                onOpenChange={setIsReRequestOpen}
+            />
+            <DocumentDeleteDialog
+                data-component={`${dataComponent}_delete-dialog`}
+                documentId={doc.documentId}
+                open={isDeleteOpen}
+                onOpenChange={setIsDeleteOpen}
+                onDeleted={() => {
+                    void queryClient.invalidateQueries({ queryKey: clientContractDocsQueryKey(clientId) });
+                }}
+            />
 
             <ContractDocumentPreviewModal
                 data-component={`${dataComponent}_document-preview`}

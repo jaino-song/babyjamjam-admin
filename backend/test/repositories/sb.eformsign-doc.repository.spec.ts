@@ -445,6 +445,23 @@ describe("SbEformsignDocRepository", () => {
         expect(select).not.toHaveProperty("syncError");
     });
 
+    describe("findClientDocumentStateRows", () => {
+        it("reads the branch's live clients only, newest first, keeping voided and purge-requested rows", async () => {
+            const rows = [{ documentId: "doc-1", clientId: 7 }, { documentId: "doc-2", clientId: null }];
+            eformsignDocModel.findMany.mockResolvedValueOnce(rows);
+
+            await expect(repository.findClientDocumentStateRows("branch-1")).resolves.toEqual([rows[0]]);
+
+            const query = eformsignDocModel.findMany.mock.calls[0][0];
+            expect(query.where).toEqual({
+                branchId: "branch-1",
+                client: { is: { branchId: "branch-1", deletedAt: null } },
+            });
+            expect(query.orderBy).toEqual([{ createdDate: "desc" }, { id: "desc" }]);
+            expect(query.select).not.toHaveProperty("detailPayload");
+        });
+    });
+
     describe("findContractCandidatesByClientId", () => {
         it.each([null, new Date("2026-10-13")])("carries voidedAt=%s without filtering or fallback", async (voidedAt) => {
             const rows = [{ id: 1, documentId: "doc-1", voidedAt }];

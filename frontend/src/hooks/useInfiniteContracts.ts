@@ -50,6 +50,7 @@ export const infiniteContractsQueryKeys = {
     status: DocumentFilterType,
     section?: ContractsSectionParam,
     search?: string,
+    unlinked?: UnlinkedDocumentScope,
   ) => [
     ...eformsignQueryKeys.documents(),
     "infinite",
@@ -58,6 +59,7 @@ export const infiniteContractsQueryKeys = {
     // Search is part of the key so a new term never reuses another term's
     // cached pages (which would render as the search silently not applying).
     search || "",
+    ...(unlinked ? ["unlinked", unlinked] : []),
   ] as const,
 };
 
@@ -68,6 +70,9 @@ export const infiniteContractsQueryKeys = {
  * templateId/templateMatch any more.
  */
 export type ContractsSectionParam = "maternity" | "service-records";
+
+/** Documents no client owns yet: still moving (open), or completed, expired or voided (closed). */
+export type UnlinkedDocumentScope = "open" | "closed";
 
 interface UseInfiniteContractsOptions {
   enabled?: boolean;
@@ -82,6 +87,8 @@ interface UseInfiniteContractsOptions {
    * table client-side.
    */
   search?: string;
+  /** Only unlinked documents. Applies to the merged list, so leave `filterType` null. */
+  unlinked?: UnlinkedDocumentScope;
 }
 
 /**
@@ -113,12 +120,13 @@ export function useInfiniteContracts({
   filterType = null,
   section,
   search,
+  unlinked,
 }: UseInfiniteContractsOptions = {}) {
   const queryClient = useQueryClient();
   const normalizedSearch = search?.trim() ?? "";
   const queryKey = useMemo(
-    () => infiniteContractsQueryKeys.documents(filterType, section, normalizedSearch),
-    [filterType, section, normalizedSearch],
+    () => infiniteContractsQueryKeys.documents(filterType, section, normalizedSearch, unlinked),
+    [filterType, section, normalizedSearch, unlinked],
   );
   const query = useInfiniteQuery<EformsignDocumentsResponse>({
     queryKey,
@@ -148,6 +156,7 @@ export function useInfiniteContracts({
             // right after they deleted it; the 기간 만료 tab is where deleted
             // contracts are meant to appear. Mobile has always sent this.
             excludeDeleted: true,
+            ...(unlinked ? { unlinked } : {}),
           });
       }
     },

@@ -4,6 +4,12 @@ import type { ClientEndDateChangePreview, ClientTerminationPreview } from "@baby
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ClientService } from "application/services/client.service";
 import {
+    CLIENT_DOCUMENT_FILTER_VALUES,
+    SummarizeClientDocumentsUsecase,
+    type ClientDocumentFilter,
+    type ClientDocumentSummary,
+} from "application/usecases/client/summarize-client-documents.usecase";
+import {
     CLIENT_LIST_TAB_VALUES,
     ClientEndDateChangePreviewDto,
     CreateClientDto,
@@ -31,13 +37,32 @@ function parseClientListTab(value: string | undefined): ClientListTab {
     }));
 }
 
+function parseClientDocumentFilter(value: string | undefined): ClientDocumentFilter | undefined {
+    if (value === undefined || value === "") return undefined;
+    if ((CLIENT_DOCUMENT_FILTER_VALUES as readonly string[]).includes(value)) {
+        return value as ClientDocumentFilter;
+    }
+
+    throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+        pointer: "/documentFilter",
+        code: "INVALID_VALUE",
+        detail: "documentFilter 값이 올바르지 않아요.",
+    }));
+}
+
 @Controller("clients")
 @UseGuards(JwtGuard, TenantGuard)
 export class ClientController {
     constructor(
         private readonly clientService: ClientService,
         @Optional() private readonly endDateChange?: ClientEndDateChangeService,
+        @Optional() private readonly clientDocuments?: SummarizeClientDocumentsUsecase,
     ) {}
+
+    private requireClientDocuments(): SummarizeClientDocumentsUsecase {
+        if (!this.clientDocuments) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.clientDocuments;
+    }
 
     @Post()
     create(@CurrentTenant() tenant: { branchId?: string }, @Body() dto: CreateClientDto) {
@@ -100,16 +125,32 @@ export class ClientController {
     }
 
     @Get()
-    findAll(
+    async findAll(
         @CurrentTenant() tenant: { branchId?: string },
         @Query("page") page?: string,
         @Query("limit") limit?: string,
         @Query("search") search?: string,
         @Query("filter") filter?: string,
         @Query("tab") tab?: string,
+        @Query("documentFilter") documentFilter?: string,
     ) {
         if (filter) {
             return this.clientService.findByFilter(tenant.branchId ?? "", filter);
+        }
+        const parsedDocumentFilter = parseClientDocumentFilter(documentFilter);
+        if (parsedDocumentFilter) {
+            const branchid = tenant.branchId ?? "";
+            const parsedPage = parseInteger(page, "page", { defaultValue: 1, min: 1 });
+            const parsedLimit = parseInteger(limit, "limit", { defaultValue: 20, min: 1, max: 100 });
+            const parsedTab = parseClientListTab(tab);
+            return this.clientService.findAllPaginated(
+                branchid,
+                parsedPage,
+                parsedLimit,
+                search,
+                parsedTab,
+                await this.requireClientDocuments().findClientIds(branchid, parsedDocumentFilter),
+            );
         }
         if (page !== undefined || limit !== undefined || tab !== undefined) {
             const branchid = tenant.branchId ?? "";
@@ -146,6 +187,12 @@ export class ClientController {
         @Query("search") search?: string,
     ) {
         return this.clientService.getListSummary(tenant.branchId ?? "", search);
+    }
+
+    /** Clients with a 검토 필요, 서명 대기 or 만료 document: chip counts and row badges. */
+    @Get("document-summary")
+    getDocumentSummary(@CurrentTenant() tenant: { branchId?: string }): Promise<ClientDocumentSummary> {
+        return this.requireClientDocuments().execute(tenant.branchId ?? "");
     }
 
     @Get("dashboard-overview")

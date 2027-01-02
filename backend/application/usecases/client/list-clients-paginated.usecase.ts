@@ -20,7 +20,8 @@ export class ListClientsPaginatedUsecase {
         search?: string,
         tab?: ClientListTab,
         now?: Date,
+        clientIds?: readonly number[],
     ): Promise<ClientListPage> {
-        return this.clientRepository.findAllPaginated(branchid, page, limit, search, tab, now);
+        return this.clientRepository.findAllPaginated(branchid, page, limit, search, tab, now, clientIds);
     }
 }

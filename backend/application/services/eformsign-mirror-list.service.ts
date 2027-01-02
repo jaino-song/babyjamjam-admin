@@ -33,6 +33,8 @@ import {
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 
+export type UnlinkedDocumentScope = "open" | "closed";
+
 export interface MirrorListQuery {
     branchId: string;
     isHeadquarters: boolean;
@@ -44,6 +46,8 @@ export interface MirrorListQuery {
     search?: string;
     excludeDeleted?: boolean;
     displayStatus?: EformsignDocDisplayStatus;
+    /** Only documents no client owns yet: those still moving, or those already finished. */
+    unlinked?: UnlinkedDocumentScope;
 }
 
 export interface MirrorListResult {
@@ -207,7 +211,12 @@ export class EformsignMirrorListService {
             ? statusFiltered
             : statusFiltered.filter((document) =>
                 resolveEformsignDocDisplayStatus(document, new Date(), calendar) === query.displayStatus);
-        const searchFiltered = filterBySearch(displayStatusFiltered, query.search);
+        const linkFiltered = query.unlinked
+            ? displayStatusFiltered.filter((document) =>
+                document[MIRROR_UNASSIGNED_KEY] === true
+                && unlinkedScopeOf(document) === query.unlinked)
+            : displayStatusFiltered;
+        const searchFiltered = filterBySearch(linkFiltered, query.search);
 
         return { documents: sortDocumentsByCreatedDate(searchFiltered) };
     }
@@ -219,6 +228,20 @@ export class EformsignMirrorListService {
             this.holidayCalendar.forBranch(query.branchId),
         ]);
         return this.filterScope(documents, query, calendar);
+    }
+}
+
+/** An unknown status belongs to neither: nothing useful can be said or done about it. */
+function unlinkedScopeOf(document: EformsignListDoc): UnlinkedDocumentScope | null {
+    switch (getDocumentStatusCategory(document)) {
+        case "drafting":
+        case "in-progress":
+            return "open";
+        case "completed":
+        case "expired":
+            return "closed";
+        default:
+            return null;
     }
 }
 

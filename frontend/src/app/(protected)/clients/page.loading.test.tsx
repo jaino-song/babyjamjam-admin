@@ -24,6 +24,10 @@ jest.mock("@/features/system-templates/branch-context", () => ({
   ...jest.requireActual("@/features/system-templates/branch-context"),
   useActiveBranchId: () => "qa-branch",
 }));
+jest.mock("@/components/app/clients/UnlinkedDocuments", () => ({
+  UnlinkedDocumentsCard: () => null,
+  UnlinkedDocumentsPanel: () => null,
+}));
 jest.mock("@/features/clients/hooks/use-clients", () => ({
   useClientDirectory: () => ({
     clients: mockDirectoryPending ? [] : mockIncludeSecondRow ? [mockClient, mockOtherClient] : [mockClient],
@@ -33,6 +37,7 @@ jest.mock("@/features/clients/hooks/use-clients", () => ({
     isInitialLoading: mockDirectoryPending, isInitialError: false, isSuccessfulEmpty: false,
     hasNextPage: false, isFetchingNextPage: false,
   }),
+  useClientDocumentSummary: () => ({ data: undefined }),
   useClientListSummary: () => ({
     data: mockSummaryPending ? undefined : {
       dueDate: { thisMonth: 3, nextMonth: 2 },

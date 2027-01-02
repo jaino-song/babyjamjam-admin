@@ -1895,9 +1895,12 @@ export class ClientService {
         limit: number,
         search?: string,
         tab?: ClientListTab,
+        clientIds?: readonly number[],
     ): Promise<PaginatedClientWithEmployees> {
         const now = new Date();
-        const result = await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search, tab, now);
+        const result = await this.listClientsPaginatedUsecase.execute(
+            branchid, page, limit, search, tab, now, ...(clientIds ? [clientIds] : []),
+        );
         const clientsWithEmployees = await this.attachEmployeesToClients(result.data, branchid, {
             now,
             recordCompletion: result.recordCompletion,

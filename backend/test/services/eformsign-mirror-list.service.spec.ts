@@ -430,6 +430,24 @@ describe("EformsignMirrorListService", () => {
         expect(select({ displayStatus: "voided" }).map((doc) => doc.id)).toEqual(["voided"]);
     });
 
+    it("splits the documents no client owns into open and closed ones", async () => {
+        repository.findAllVisibleInMirror.mockResolvedValue([
+            createMirrorDocument({ documentId: "linked", clientId: 7 }),
+            createMirrorDocument({ documentId: "signing" }),
+            createMirrorDocument({ documentId: "review", statusType: "070", stepType: "06" }),
+            createMirrorDocument({ documentId: "completed", statusType: "072" }),
+            createMirrorDocument({ documentId: "expired", statusType: "080" }),
+            createMirrorDocument({ documentId: "deleted", statusType: "049" }),
+        ]);
+
+        const ids = async (overrides: Partial<MirrorListQuery>) =>
+            (await service.buildList(createQuery(overrides))).documents.map((doc) => doc.id).sort();
+
+        await expect(ids({})).resolves.toHaveLength(6);
+        await expect(ids({ unlinked: "open" })).resolves.toEqual(["review", "signing"]);
+        await expect(ids({ unlinked: "closed" })).resolves.toEqual(["completed", "expired"]);
+    });
+
     it("does not read detail payloads when nothing sits in the provider-review step", async () => {
         repository.findAllVisibleInMirror.mockResolvedValue([
             createMirrorDocument({ documentId: "doc-waiting" }),

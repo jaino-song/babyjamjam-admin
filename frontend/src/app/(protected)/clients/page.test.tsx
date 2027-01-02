@@ -59,8 +59,13 @@ jest.mock("@/features/system-templates/branch-context", () => ({
   useActiveBranchId: () => mockActiveBranchId,
 }));
 
+jest.mock("@/components/app/clients/UnlinkedDocuments", () => ({
+  UnlinkedDocumentsCard: () => null,
+  UnlinkedDocumentsPanel: () => null,
+}));
 jest.mock("@/features/clients/hooks/use-clients", () => ({
   useClientDirectory: () => mockDirectory(),
+  useClientDocumentSummary: () => ({ data: undefined }),
   useClientListSummary: () => mockListSummary(),
   useServiceRecordMissingClients: () => mockServiceRecordMissing(),
   useDeleteClient: () => ({ mutateAsync: jest.fn(), isPending: false }),
@@ -301,6 +306,7 @@ jest.mock("@/components/app/v3", () => ({
   AnimatedSlotListItemContent: ({ title }: { title: ReactNode }) => <span>{title}</span>,
   DetailPanel: ({ children, overlay }: { children?: ReactNode; overlay?: ReactNode }) => <div>{overlay}{children}</div>,
   EmptyState: ({ message }: { message: ReactNode }) => <div>{message}</div>,
+  FilterChips: () => null,
   HeaderActionButton: ({ label, onClick }: { label: ReactNode; onClick: () => void }) => <button type="button" onClick={onClick}>{label}</button>,
   InfoCard: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ListEmptyState: ({ message }: { message: ReactNode }) => <div>{message}</div>,

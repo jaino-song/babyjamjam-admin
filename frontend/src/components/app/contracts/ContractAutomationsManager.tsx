@@ -51,15 +51,12 @@ function formatGraceDays(graceDays: number): string {
   return graceDays === 0 ? "종료일 당일" : `종료일 ${graceDays}일 후`;
 }
 
-export interface ContractAutomationsManagerProps {
-  dataComponent: string;
-}
+export const CONTRACT_AUTO_FINALIZE_TITLE = "계약 종료일 자동 완료";
 
-export function ContractAutomationsManager({ dataComponent }: ContractAutomationsManagerProps) {
+/** The 계약 종료일 자동 완료 rule: its saved policy, the unsaved draft, and how each is written. */
+export function useContractAutoFinalizeRule() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<(typeof DETAIL_TABS)[number]["key"]>("settings");
   const [draft, setDraft] = useState<ContractAutoFinalizeConfig | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const query = useQuery({
@@ -81,33 +78,7 @@ export function ContractAutomationsManager({ dataComponent }: ContractAutomation
     if (saved && !isDirty) setDraft(saved);
   }, [saved, isDirty]);
 
-  const component = (suffix: string) => `${dataComponent}_${suffix}`;
   const current = query.isError ? undefined : draft ?? saved;
-  const queryErrorState = query.isError ? (
-    <Alert
-      data-component={component("query-error")}
-      variant="destructive"
-      className="pointer-events-auto"
-    >
-      <AlertTitle>자동화 설정을 불러오지 못했습니다</AlertTitle>
-      <AlertDescription>
-        설정을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.
-        <Button
-          loading={query.isFetching}
-          loadingLabel="재시도 중"
-          data-component={component("query-error_retry")}
-          type="button"
-          variant="outline"
-          size="sm"
-          className="mt-3"
-          onClick={() => void query.refetch()}
-          disabled={query.isFetching}
-        >
-          다시 시도
-        </Button>
-      </AlertDescription>
-    </Alert>
-  ) : undefined;
   const summary = useMemo(() => {
     if (query.isError) return "자동화 설정을 불러오지 못했습니다";
     if (!saved) return "검토 필요 → 계약 완료";
@@ -133,6 +104,127 @@ export function ContractAutomationsManager({ dataComponent }: ContractAutomation
     mutation.mutate({ ...saved, enabled });
   };
 
+  return { query, saved, current, summary, isDirty, isSaving: mutation.isPending, updateDraft, save, reset, toggle };
+}
+
+export type ContractAutoFinalizeRule = ReturnType<typeof useContractAutoFinalizeRule>;
+
+interface ContractAutoFinalizePartProps {
+  rule: ContractAutoFinalizeRule;
+  dataComponent: string;
+}
+
+export function ContractAutoFinalizeQueryError({ rule: { query }, dataComponent }: ContractAutoFinalizePartProps) {
+  return (
+    <Alert
+      data-component={dataComponent}
+      variant="destructive"
+      className="pointer-events-auto"
+    >
+      <AlertTitle>자동화 설정을 불러오지 못했습니다</AlertTitle>
+      <AlertDescription>
+        설정을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.
+        <Button
+          loading={query.isFetching}
+          loadingLabel="재시도 중"
+          data-component={`${dataComponent}_retry`}
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-3"
+          onClick={() => void query.refetch()}
+          disabled={query.isFetching}
+        >
+          다시 시도
+        </Button>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/** The switch that turns the rule on and off from a list row; nothing while its state is unknown. */
+export function ContractAutoFinalizeSwitch({ rule: { query, saved, isSaving, toggle } }: { rule: ContractAutoFinalizeRule }) {
+  if (!saved || query.isError) return null;
+  return (
+    <Switch
+      aria-label="계약 종료일 자동 완료 활성화"
+      checked={saved.enabled}
+      disabled={isSaving}
+      onClick={(event) => event.stopPropagation()}
+      onCheckedChange={toggle}
+    />
+  );
+}
+
+interface ContractAutoFinalizeDetailPanelProps extends ContractAutoFinalizePartProps {
+  compactBackLabel?: string;
+}
+
+/** `dataComponent` is the manager's base: the panel and its fields keep their names under it. */
+export function ContractAutoFinalizeDetailPanel({ rule, dataComponent, compactBackLabel }: ContractAutoFinalizeDetailPanelProps) {
+  const [activeTab, setActiveTab] = useState<(typeof DETAIL_TABS)[number]["key"]>("settings");
+  const { query, saved, current, isDirty, isSaving, updateDraft, save, reset } = rule;
+  const component = (suffix: string) => `${dataComponent}_${suffix}`;
+
+  return (
+    <DetailPanel
+      data-component={component("detail-panel")}
+      isLoading={query.isLoading}
+      compactBackLabel={compactBackLabel}
+      title={query.isError ? "자동화 설정 오류" : CONTRACT_AUTO_FINALIZE_TITLE}
+      subtitle={query.isError ? undefined : "검토 필요 상태의 산모 계약서를 계약 종료일 이후 자동으로 완료 처리합니다."}
+      tabs={query.isError ? undefined : <DetailTabs tabs={[...DETAIL_TABS]} activeTab={activeTab} onTabChange={(key) => setActiveTab(key as typeof activeTab)} />}
+      footer={current ? (
+        <>
+          <Button type="button" variant="outline" size="sm" width="sm" onClick={reset} disabled={!isDirty || isSaving}>되돌리기</Button>
+          <Button loading={isSaving} loadingLabel="저장 중" type="button" variant="positive" size="sm" width="sm" onClick={save} disabled={!isDirty || isSaving}>저장</Button>
+        </>
+      ) : undefined}
+    >
+      {query.isError ? <ContractAutoFinalizeQueryError rule={rule} dataComponent={component("query-error")} /> : <DetailTabPanels
+        insetPanels
+        activeTab={activeTab}
+        dataComponent={component("detail-tabs")}
+        className="flex min-h-0 flex-1"
+        trackClassName="min-h-0 flex-1"
+        panelClassName="h-full min-h-0"
+        panels={[
+          {
+            key: "settings",
+            children: current ? (
+              <SteppedWizardPanelContent dataComponent={component("form")} flattenStepContent className="py-0" stepContentClassName="justify-start gap-4">
+                <TitleSelectMolecule id="contract-auto-finalize-grace" label="실행 시점" value={String(current.graceDays)} options={GRACE_OPTIONS} onValueChange={(value) => updateDraft({ graceDays: Number(value) })} dataComponent={component("grace-days")} />
+                <TitleSelectMolecule id="contract-auto-finalize-attempts" label="최대 시도 횟수" value={String(current.maxAttempts)} options={ATTEMPT_OPTIONS} onValueChange={(value) => updateDraft({ maxAttempts: Number(value) })} dataComponent={component("max-attempts")} />
+                <div className="flex items-center justify-between">
+                  <span>자동화 사용</span>
+                  <Switch aria-label="자동화 사용" checked={current.enabled} onCheckedChange={(enabled) => updateDraft({ enabled })} />
+                </div>
+                <InfoCard title="실행 조건" data-component={component("conditions")}>
+                  <div className="space-y-2 text-sm text-v3-text-muted"><p>매일 17:00 (KST) 실행</p><p>대상: 제공기관 검토 단계(검토 필요) 산모 계약서</p><p>계약 종료일이 지난 문서만</p><p>eformsign &apos;검토 완료 확인&apos;을 자동 실행</p></div>
+                </InfoCard>
+              </SteppedWizardPanelContent>
+            ) : <Skeleton className="h-32 w-full bg-v3-dim-white" />,
+          },
+          {
+            key: "description",
+            children: saved ? <div className="space-y-3 text-sm leading-relaxed text-v3-text-muted"><p>실행 시점은 {formatGraceDays(saved.graceDays)}입니다. 매일 17:00 (KST)에 검토 필요 상태의 산모 계약서를 확인합니다.</p><p>대상 문서에는 eformsign의 &apos;검토 완료 확인&apos; 동작을 자동 실행해 계약 완료로 전환합니다.</p><p>실패 시 최대 시도 횟수까지 재시도 후 알림이 발송됩니다.</p></div> : null,
+          },
+        ]}
+      />}
+    </DetailPanel>
+  );
+}
+
+export interface ContractAutomationsManagerProps {
+  dataComponent: string;
+}
+
+export function ContractAutomationsManager({ dataComponent }: ContractAutomationsManagerProps) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const rule = useContractAutoFinalizeRule();
+  const { query, saved, summary } = rule;
+  const component = (suffix: string) => `${dataComponent}_${suffix}`;
+
   return (
     <section data-component={dataComponent} data-slot="contract-automations" className="flex h-full min-h-0 flex-1 flex-col">
       <SplitLayout data-component={component("split-layout")} hasSelection={selectedId !== null}>
@@ -140,7 +232,9 @@ export function ContractAutomationsManager({ dataComponent }: ContractAutomation
           data-component={component("list-panel")}
           title="자동화"
           subtitle="계약서 상태를 자동으로 처리하는 규칙을 관리합니다"
-          emptyState={queryErrorState}
+          emptyState={query.isError
+            ? <ContractAutoFinalizeQueryError rule={rule} dataComponent={component("query-error")} />
+            : undefined}
         >
           <AnimatedSlotList
             data-component={component("list")}
@@ -157,9 +251,9 @@ export function ContractAutomationsManager({ dataComponent }: ContractAutomation
                 <AnimatedSlotListItemContent
                   dataComponent={component("row")}
                   icon={CalendarCheck}
-                  title="계약 종료일 자동 완료"
+                  title={CONTRACT_AUTO_FINALIZE_TITLE}
                   subtitle={summary}
-                  status={<Switch aria-label="계약 종료일 자동 완료 활성화" checked={saved.enabled} disabled={mutation.isPending} onClick={(event) => event.stopPropagation()} onCheckedChange={toggle} />}
+                  status={<ContractAutoFinalizeSwitch rule={rule} />}
                 />
               );
             }}
@@ -171,50 +265,7 @@ export function ContractAutomationsManager({ dataComponent }: ContractAutomation
             {null}
           </DetailPanel>
         ) : (
-          <DetailPanel
-            data-component={component("detail-panel")}
-            isLoading={query.isLoading}
-            title={query.isError ? "자동화 설정 오류" : "계약 종료일 자동 완료"}
-            subtitle={query.isError ? undefined : "검토 필요 상태의 산모 계약서를 계약 종료일 이후 자동으로 완료 처리합니다."}
-            tabs={query.isError ? undefined : <DetailTabs tabs={[...DETAIL_TABS]} activeTab={activeTab} onTabChange={(key) => setActiveTab(key as typeof activeTab)} />}
-            footer={current ? (
-              <>
-                <Button type="button" variant="outline" size="sm" width="sm" onClick={reset} disabled={!isDirty || mutation.isPending}>되돌리기</Button>
-                <Button loading={mutation.isPending} loadingLabel="저장 중" type="button" variant="positive" size="sm" width="sm" onClick={save} disabled={!isDirty || mutation.isPending}>저장</Button>
-              </>
-            ) : undefined}
-          >
-            {query.isError ? queryErrorState : <DetailTabPanels
-              insetPanels
-              activeTab={activeTab}
-              dataComponent={component("detail-tabs")}
-              className="flex min-h-0 flex-1"
-              trackClassName="min-h-0 flex-1"
-              panelClassName="h-full min-h-0"
-              panels={[
-                {
-                  key: "settings",
-                  children: current ? (
-                    <SteppedWizardPanelContent dataComponent={component("form")} flattenStepContent className="py-0" stepContentClassName="justify-start gap-4">
-                      <TitleSelectMolecule id="contract-auto-finalize-grace" label="실행 시점" value={String(current.graceDays)} options={GRACE_OPTIONS} onValueChange={(value) => updateDraft({ graceDays: Number(value) })} dataComponent={component("grace-days")} />
-                      <TitleSelectMolecule id="contract-auto-finalize-attempts" label="최대 시도 횟수" value={String(current.maxAttempts)} options={ATTEMPT_OPTIONS} onValueChange={(value) => updateDraft({ maxAttempts: Number(value) })} dataComponent={component("max-attempts")} />
-                      <div className="flex items-center justify-between">
-                        <span>자동화 사용</span>
-                        <Switch aria-label="자동화 사용" checked={current.enabled} onCheckedChange={(enabled) => updateDraft({ enabled })} />
-                      </div>
-                      <InfoCard title="실행 조건" data-component={component("conditions")}>
-                        <div className="space-y-2 text-sm text-v3-text-muted"><p>매일 17:00 (KST) 실행</p><p>대상: 제공기관 검토 단계(검토 필요) 산모 계약서</p><p>계약 종료일이 지난 문서만</p><p>eformsign &apos;검토 완료 확인&apos;을 자동 실행</p></div>
-                      </InfoCard>
-                    </SteppedWizardPanelContent>
-                  ) : <Skeleton className="h-32 w-full bg-v3-dim-white" />,
-                },
-                {
-                  key: "description",
-                  children: saved ? <div className="space-y-3 text-sm leading-relaxed text-v3-text-muted"><p>실행 시점은 {formatGraceDays(saved.graceDays)}입니다. 매일 17:00 (KST)에 검토 필요 상태의 산모 계약서를 확인합니다.</p><p>대상 문서에는 eformsign의 &apos;검토 완료 확인&apos; 동작을 자동 실행해 계약 완료로 전환합니다.</p><p>실패 시 최대 시도 횟수까지 재시도 후 알림이 발송됩니다.</p></div> : null,
-                },
-              ]}
-            />}
-          </DetailPanel>
+          <ContractAutoFinalizeDetailPanel rule={rule} dataComponent={dataComponent} />
         )}
       </SplitLayout>
     </section>

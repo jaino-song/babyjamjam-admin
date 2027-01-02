@@ -20,8 +20,13 @@ jest.mock("@/hooks/useGetAuthUser", () => ({ useGetAuthUser: () => ({}) }));
 jest.mock("@/features/system-templates/branch-context", () => ({
   useActiveBranchId: () => "b1",
 }));
+jest.mock("@/components/app/clients/UnlinkedDocuments", () => ({
+  UnlinkedDocumentsCard: () => null,
+  UnlinkedDocumentsPanel: () => null,
+}));
 jest.mock("@/features/clients/hooks/use-clients", () => ({
   useClientDirectory: () => ({ clients: mockClients, isBranchContextReady: true }),
+  useClientDocumentSummary: () => ({ data: undefined }),
   useClientListSummary: () => ({}),
   useDeleteClient: () => ({}),
   useClient: () => ({ isBranchContextReady: true }),

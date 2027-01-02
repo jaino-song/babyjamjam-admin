@@ -471,7 +471,7 @@ export class SbClientRepository implements IClientRepository {
             .map((candidate) => candidate.id);
     }
 
-    private withClientIds(where: Prisma.clientWhereInput, ids: number[]): Prisma.clientWhereInput {
+    private withClientIds(where: Prisma.clientWhereInput, ids: readonly number[]): Prisma.clientWhereInput {
         const existingAnd = Array.isArray(where.AND)
             ? where.AND
             : where.AND
@@ -479,7 +479,7 @@ export class SbClientRepository implements IClientRepository {
                 : [];
         return {
             ...where,
-            AND: [...existingAnd, { id: { in: ids } }],
+            AND: [...existingAnd, { id: { in: [...ids] } }],
         };
     }
 
@@ -490,6 +490,7 @@ export class SbClientRepository implements IClientRepository {
         search?: string,
         tab: ClientListTab = "all",
         now?: Date,
+        clientIds?: readonly number[],
     ): Promise<ClientListPage> {
         const skip = (page - 1) * limit;
         const ranges = getClientListDateRanges(now);
@@ -503,7 +504,8 @@ export class SbClientRepository implements IClientRepository {
                 const latchTargets = tab === "all" ? undefined : await loadLatchedClientTargets(transaction, branchid);
                 const latchIds = latchTargets?.map(Number) ?? [];
                 const baseWhere = buildClientListWhere(branchid, specialSearch ? undefined : search, tab, ranges.todayStart, latchIds);
-                const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
+                const searchedWhere = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
+                const where = clientIds === undefined ? searchedWhere : this.withClientIds(searchedWhere, clientIds);
                 const [clients, total] = await Promise.all([
                     transaction.client.findMany({
                         where,
