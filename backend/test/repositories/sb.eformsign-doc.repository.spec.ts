@@ -3190,7 +3190,7 @@ describe("SbEformsignDocRepository", () => {
         });
     });
 
-    it("selects only provider lookup fields and uses the first schedule per client", async () => {
+    it("keeps schedule scalars, selects provider name and branch, and uses the first schedule per client", async () => {
         const scheduleFindMany = jest.fn().mockResolvedValue([
             { clientId: 55, branchId: "branch-1", primaryEmployee: { name: "Newest provider", branchId: "branch-1" } },
             { clientId: 55, branchId: "branch-1", primaryEmployee: { name: "Older provider", branchId: "branch-1" } },
@@ -3220,9 +3220,7 @@ describe("SbEformsignDocRepository", () => {
         ]);
         expect(scheduleFindMany.mock.calls).toStrictEqual([[{
             where: { clientId: { in: [55, 56] }, branchId: "branch-1", replaced: false },
-            select: {
-                clientId: true,
-                branchId: true,
+            include: {
                 primaryEmployee: { select: { name: true, branchId: true } },
             },
             orderBy: { id: "desc" },

@@ -785,9 +785,8 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                     branchId: branchid,
                     replaced: false,
                 },
-                select: {
-                    clientId: true,
-                    branchId: true,
+                // Keep schedule Date fields because they count toward the tenant scan budget.
+                include: {
                     primaryEmployee: { select: { name: true, branchId: true } },
                 },
                 orderBy: { id: "desc" },
