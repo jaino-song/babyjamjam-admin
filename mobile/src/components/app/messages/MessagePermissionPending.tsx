@@ -10,6 +10,7 @@ import { MobileDetailSlideUp } from "@/components/app/mobile-redesign/mobile-det
 import { FilterPills, ListCard, ListCountSkeleton, ListRowsSkeleton } from "@/components/app/mobile-redesign/primitives";
 import { SettingsListCard, SettingsListItem, SettingsListRowsSkeleton, SettingsSwitchSkeleton } from "@/components/app/mobile-redesign/settings/SettingsListCard";
 import { SlidingCard } from "@/components/app/mobile-redesign/sliding-card";
+import { useUpcomingRowsHint } from "@/components/app/mobile-redesign/use-upcoming-rows-hint";
 import { ContentPaper } from "@/components/app/root/content-paper";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Button } from "@/components/ui/button";
@@ -29,6 +30,7 @@ const LIST_BASE = `${SLIDING_BASE}_stage_list-pane_list`;
 
 export function MessagePermissionPending({ pathname }: { pathname: string | null }) {
   const authUserQuery = useGetAuthUser();
+  const { skeletonRows: upcomingSkeletonRows } = useUpcomingRowsHint();
 
   if (pathname === "/messages/templates" || pathname === "/messages/system-templates") {
     return <MessageTemplatesPending />;
@@ -212,7 +214,7 @@ export function MessagePermissionPending({ pathname }: { pathname: string | null
       {isHistory ? (
         <>
           <h3 className="section-header" data-component={`${cardBase}_body_upcoming_title`} data-slot="section-header">{MESSAGE_RECORD_ZONE_LABELS.upcoming}</h3>
-          {Array.from({ length: 3 }, (_, index) => (
+          {Array.from({ length: upcomingSkeletonRows }, (_, index) => (
             <MessageHistoryRowSkeleton key={index} dataComponent={`${cardBase}_body_upcoming_row-${index + 1}`} variant="upcoming" />
           ))}
           <h3 className="section-header" data-component={`${cardBase}_body_past_title`} data-slot="section-header">{MESSAGE_RECORD_ZONE_LABELS.past}</h3>

@@ -1,9 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, QueryObserver, type QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { clientKeys } from "@/features/clients/hooks/keys";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
+import { getQueryClient } from "@/lib/queryClient";
 import { allEntityQueryRoots, queryRootsForKinds } from "@/lib/realtime/entity-query-keys";
 
 import { useRealtimeInvalidation } from "../useRealtimeInvalidation";
@@ -107,6 +108,275 @@ describe("useRealtimeInvalidation", () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  describe("settled document replay", () => {
+    const list = ["eformsign-documents", "paginated", "branch-1", "all", "signed", "", "maternity"];
+    const counts = ["eformsign-documents", "status-counts", "branch-1", "maternity", ""];
+    const names = ["eformsign-doc-client-names"];
+    const template = ["eformsign-docs", "service-record-template-id"];
+    const links = ["eformsign-docs", "link-confirmations", "all", "branch-1"];
+    const firstPage = { documents: [], total_rows: 0, limit: 9, skip: 0 };
+    const singlePage = { pages: [firstPage], pageParams: [{ limit: 9, skip: 0 }] };
+    const marked = { entities: ["document"], replaySettled: true };
+    const immediate = queryRootsForKinds(["document"]);
+    let stopObservers: Array<() => void>;
+
+    beforeEach(() => {
+      queryClient = getQueryClient();
+      queryClient.clear();
+      invalidateSpy = jest.spyOn(queryClient, "invalidateQueries");
+      stopObservers = [];
+    });
+
+    afterEach(() => {
+      stopObservers.forEach((stop) => stop());
+      queryClient.clear();
+      invalidateSpy.mockRestore();
+      jest.restoreAllMocks();
+      onlineManager.setOnline(true);
+    });
+
+    function observe(key: QueryKey, initialData: unknown = [], queryFn = jest.fn(async (): Promise<unknown> => initialData)) {
+      const observer = new QueryObserver(queryClient, { queryKey: key, queryFn, initialData, staleTime: Infinity, retry: false });
+      stopObservers.push(observer.subscribe(() => {}));
+      return queryFn;
+    }
+
+    async function reopen(priorLive = false) {
+      const hook = renderHook(({ identity }) => useRealtimeInvalidation(identity), {
+        wrapper, initialProps: { identity: IDENTITY },
+      });
+      await flushConnection();
+      act(() => {
+        latest().dispatch("open");
+        latest().dispatch("ready", '{"resumed":false}', "original");
+        if (priorLive) latest().dispatch("entity-changed", '{"entities":["document"]}', "prior-live");
+        latest().readyState = MockEventSource.CLOSED;
+        setVisibilityState("visible");
+      });
+      await act(async () => { jest.advanceTimersByTime(0); });
+      expect(latest().url).toBe(`/api/realtime/events?since=${priorLive ? "prior-live" : "original"}`);
+      act(() => { latest().dispatch("open"); });
+      invalidateSpy.mockClear();
+      return hook;
+    }
+
+    async function replay(payload: unknown = marked, id = "replay", resumed = true, priorMessage?: "ping" | "entity-changed" | "reset") {
+      await act(async () => {
+        latest().dispatch("ready", JSON.stringify({ resumed }), "resume-ready");
+        if (priorMessage) latest().dispatch(priorMessage, '{"entities":["unknown"]}', "first-message");
+        latest().dispatch("entity-changed", JSON.stringify(payload), id);
+      });
+    }
+
+    async function lag() {
+      await act(async () => { jest.advanceTimersByTime(1500); });
+    }
+
+    it("fetches all roots immediately, skips only the five proven keys at lag, and leaves no listener or polling", async () => {
+      const eligible = [observe(list, singlePage), ...[counts, names, template, links].map((key) => observe(key))];
+      const retained = [
+        ["clients", "list"], ["dashboard"], ["eformsign-document-detail", "one"], ["eformsign-document-details", "one"],
+        [...list, "suffix"], list.slice(0, -1), [...list.slice(0, 2), 1, ...list.slice(3)],
+        [...counts, "suffix"], counts.slice(0, -1), [...counts.slice(0, 2), "unknown", ...counts.slice(3)],
+        [...counts.slice(0, 2), "", ...counts.slice(3)], [...counts.slice(0, -1), {}],
+        [...names, "extra"], [...template, "extra"], [template[0], "other-template"],
+        [...links, "extra"], links.slice(0, -1), [links[0], links[1], "client", "branch-1"],
+        [links[0], links[1], "all", ""], [links[0], links[1], "all", "unknown"],
+        ["eformsign-documents", "other"], ["eformsign-docs", "other"],
+      ].map((key) => observe(key));
+      const unrelated = [observe(["jobs"]), observe(["messages"])];
+      await reopen();
+      const cache = queryClient.getQueryCache();
+      const originalSubscribe = cache.subscribe.bind(cache);
+      const subscribe = jest.spyOn(cache, "subscribe");
+      const unsubscribe = jest.fn();
+      subscribe.mockImplementationOnce((listener) => {
+        const stop = originalSubscribe(listener);
+        return () => { unsubscribe(); stop(); };
+      });
+
+      await replay();
+      expect(invalidatedRoots(invalidateSpy)).toEqual(immediate.map((key) => JSON.stringify(key)));
+      expect(subscribe.mock.invocationCallOrder[0]).toBeLessThan(invalidateSpy.mock.invocationCallOrder[0]!);
+      for (const fetch of [...eligible, ...retained]) expect(fetch).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).not.toHaveBeenCalled();
+      await lag();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      for (const fetch of eligible) expect(fetch).toHaveBeenCalledTimes(1);
+      for (const fetch of retained) expect(fetch).toHaveBeenCalledTimes(2);
+      for (const fetch of unrelated) expect(fetch).not.toHaveBeenCalled();
+      await act(async () => { jest.advanceTimersByTime(6000); });
+      for (const fetch of [...retained, ...unrelated]) {
+        expect(fetch).toHaveBeenCalledTimes(unrelated.includes(fetch) ? 0 : 2);
+      }
+    });
+
+    it.each([
+      ["missing marker", { entities: ["document"] }, "replay", true, undefined],
+      ["non-boolean marker", { entities: ["document"], replaySettled: "true" }, "replay", true, undefined],
+      ["mixed", { ...marked, entities: ["document", "client"] }, "replay", true, undefined],
+      ["unknown kind", { ...marked, entities: ["document", "unknown"] }, "replay", true, undefined],
+      ["duplicate kind", { ...marked, entities: ["document", "document"] }, "replay", true, undefined],
+      ["invalid cursor", marked, "bad@id", true, undefined],
+      ["ready cursor inherited", marked, "resume-ready", true, undefined],
+      ["original cursor", marked, "original", true, undefined],
+      ["resumed false", marked, "replay", false, undefined],
+      ["after a ping", marked, "replay", true, "ping"],
+      ["after another event", marked, "replay", true, "entity-changed"],
+      ["after a reset", marked, "replay", true, "reset"],
+    ] as const)("keeps the lag read for %s", async (_label, payload, id, resumed, priorMessage) => {
+      const fetch = observe(names);
+      await reopen();
+      await replay(payload, id, resumed, priorMessage);
+      expect(fetch).toHaveBeenCalled();
+      fetch.mockClear();
+      await lag();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores a marker when the connection sent no resume cursor", async () => {
+      const fetch = observe(names);
+      renderHook(() => useRealtimeInvalidation(IDENTITY), { wrapper });
+      await flushConnection();
+      act(() => { latest().dispatch("open"); });
+      await replay();
+      await lag();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the legacy lag read on a plain QueryClient", async () => {
+      invalidateSpy.mockRestore();
+      queryClient = new QueryClient();
+      invalidateSpy = jest.spyOn(queryClient, "invalidateQueries");
+      const fetch = observe(names);
+      await reopen();
+      await replay();
+      await lag();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["before", "after"])("preserves a live lag obligation arriving %s the replay", async (when) => {
+      const fetch = observe(names);
+      fetch.mockResolvedValueOnce(["old"]).mockResolvedValueOnce(["old"]).mockResolvedValueOnce(["updated"]);
+      await reopen(when === "before");
+      await replay();
+      if (when === "after") {
+        await act(async () => {
+          jest.advanceTimersByTime(1000);
+          latest().dispatch("entity-changed", JSON.stringify(marked), "later-live");
+        });
+      }
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryData(names)).toEqual(["old"]);
+      await act(async () => { jest.advanceTimersByTime(when === "after" ? 500 : 1500); });
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(queryClient.getQueryData(names)).toEqual(["updated"]);
+    });
+
+    it.each(["multistart", "multiresult", "bad start", "bad result", "short page"])("retains the list follow-up for %s", async (scenario) => {
+      const multi = { pages: [firstPage, firstPage], pageParams: [{ limit: 9, skip: 0 }, { limit: 6, skip: 9 }] };
+      const bad = { ...singlePage, pageParams: [{ limit: 9, skip: 9 }] };
+      const short = { ...singlePage, pages: [{ ...firstPage, total_rows: 1 }] };
+      const before = scenario === "multistart" ? multi : scenario === "bad start" ? bad : singlePage;
+      const after = scenario === "multiresult" ? multi : scenario === "bad result" ? bad : scenario === "short page" ? short : singlePage;
+      const fetch = observe(list, before, jest.fn(async () => after));
+      await reopen();
+      await replay();
+      await lag();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["preexisting", "manual", "canceled", "overlap", "slow", "failed", "superseded", "later invalidate", "nested invalidate"])(
+      "keeps the lag read for a %s fetch",
+      async (scenario) => {
+        let resolveRead: (data: unknown) => void = () => {};
+        const pendingRead = new Promise((resolve) => { resolveRead = resolve; });
+        const fetch = observe(names);
+        if (scenario === "failed") fetch.mockRejectedValueOnce(new Error("read failed"));
+        else fetch.mockReturnValueOnce(pendingRead);
+        const { unmount } = await reopen();
+        if (scenario === "preexisting") void queryClient.refetchQueries({ queryKey: names });
+        if (scenario === "nested invalidate") {
+          const stop = queryClient.getQueryCache().subscribe((event) => {
+            if (event.type === "updated" && event.action.type === "fetch") {
+              stop();
+              void queryClient.invalidateQueries({ queryKey: ["unrelated"], refetchType: "none" });
+            }
+          });
+        }
+        await replay();
+        if (scenario === "later invalidate") {
+          // A second invalidation of an already invalidated query emits no cache action.
+          expect(queryClient.getQueryState(names)?.isInvalidated).toBe(true);
+          await queryClient.invalidateQueries({ queryKey: names, refetchType: "none" });
+          expect(queryClient.getQueryState(names)?.isInvalidated).toBe(true);
+        }
+        if (scenario === "overlap") await act(async () => {
+          void queryClient.refetchQueries({ queryKey: names });
+        });
+        if (scenario === "manual") {
+          queryClient.setQueryData(names, ["optimistic"]);
+        }
+        if (scenario === "canceled") await queryClient.cancelQueries({ queryKey: names });
+        if (scenario !== "slow" && scenario !== "manual") await act(async () => { resolveRead(["response"]); });
+        if (scenario === "superseded") queryClient.setQueryData(names, ["optimistic"]);
+        fetch.mockClear();
+        await lag();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        unmount();
+      },
+    );
+
+    it("keeps trailing invalidation for inactive and replaced cache entries", async () => {
+      const oldFetch = observe(names);
+      const inactive = ["eformsign-docs", "service-record-template-id"];
+      queryClient.setQueryData(inactive, []);
+      await reopen();
+      await replay();
+      expect(oldFetch).toHaveBeenCalledTimes(1);
+      queryClient.removeQueries({ queryKey: names });
+      const newFetch = observe(names);
+      queryClient.setQueryData(inactive, ["manual"]);
+      await lag();
+      expect(newFetch).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryState(inactive)?.isInvalidated).toBe(true);
+    });
+
+    it("keeps trailing invalidation for a paused read", async () => {
+      const fetch = observe(names);
+      await reopen();
+      onlineManager.setOnline(false);
+      await replay();
+      expect(queryClient.getQueryState(names)?.fetchStatus).toBe("paused");
+      expect(fetch).not.toHaveBeenCalled();
+      const cache = queryClient.getQueryCache();
+      const query = cache.find({ queryKey: names, exact: true })!;
+      const invalidate = jest.spyOn(query, "invalidate");
+      await lag();
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["unmount", "identity change"])("removes the proof listener on %s", async (action) => {
+      observe(names);
+      const hook = await reopen();
+      const cache = queryClient.getQueryCache();
+      const originalSubscribe = cache.subscribe.bind(cache);
+      const stopped = jest.fn();
+      jest.spyOn(cache, "subscribe").mockImplementationOnce((listener) => {
+        const stop = originalSubscribe(listener);
+        return () => { stopped(); stop(); };
+      });
+      await replay();
+      expect(stopped).not.toHaveBeenCalled();
+      if (action === "unmount") hook.unmount();
+      else hook.rerender({ identity: "user-2:branch-2" });
+      expect(stopped).toHaveBeenCalledTimes(1);
+      invalidateSpy.mockClear();
+      await lag();
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
   });
 
   it("does not connect without an identity (logged out)", async () => {

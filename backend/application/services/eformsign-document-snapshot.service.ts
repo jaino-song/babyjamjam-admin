@@ -7,8 +7,10 @@ import {
     EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY,
     IEformsignDocumentMirrorRepository,
 } from "domain/repositories/eformsign-document-mirror.repository.interface";
+import { collectDeferredEntityChangeHint } from "infrastructure/database/entity-change-deferral";
 
 import { EformsignDocsEventBus } from "./eformsign-docs-event-bus.service";
+import { entityChangeEventBus } from "./entity-change-event-bus.service";
 
 /**
  * 계약 목록 읽기 경로별 스냅샷 스코프. 외부 eformsign 목록 엔드포인트가 서로 다른
@@ -330,6 +332,14 @@ export class EformsignDocumentSnapshotService implements OnModuleDestroy {
                     `Snapshot version bump failed for branch ${branchId}: ${describeError(error)}`,
                 );
                 return null;
+            }
+
+            try {
+                if (branchId?.trim() && !collectDeferredEntityChangeHint(entityChangeEventBus, branchId, "document")) {
+                    entityChangeEventBus.emitBranchIfUncovered(branchId, "document");
+                }
+            } catch {
+                // The version is already committed. Keep the local invalidation and return it.
             }
         }
 

@@ -242,7 +242,7 @@ export function useClientDetailController({
   // (BJJ-434): hold the loading state until the load can actually succeed or fail.
   const isNotificationLogsLoading =
     isNotificationLogsQueryLoading || (isNotificationLogsPaused && !hasNotificationLogsData);
-  const { data: detailContractDocument } = useQuery<EformsignDocument>({
+  const { data: detailContractDocument, isLoading: isContractDocumentLoading } = useQuery<EformsignDocument>({
     queryKey: ["eformsign-docs", "document", localDetailClient?.eDocId],
     queryFn: async () => {
       if (!localDetailClient?.eDocId) throw new Error("documentId is required");
@@ -376,6 +376,7 @@ export function useClientDetailController({
           data-component={dataComponent}
           client={localDetailClient}
           contractDocument={detailContractDocument ?? null}
+          areValuesPending={isDetailRefreshing || isContractDocumentLoading}
           linkConfirmations={linkConfirmationsQuery.data}
           isLinkConfirmationsError={linkConfirmationsQuery.isError}
           isLinkConfirmationsFetching={linkConfirmationsQuery.isFetching}

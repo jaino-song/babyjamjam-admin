@@ -135,13 +135,32 @@ describe("CallsPage", () => {
   it("switches to the call-log tab and shows its empty state", async () => {
     const user = userEvent.setup();
     mockUseCallRecords.mockReturnValue(recordsResult([]));
-    render(<CallsPage />);
+    const { container } = render(<CallsPage />);
 
     // FilterPills renders each tab label as a button with a trailing count span.
     // getByText with exact:false matches the button node that contains the label text.
     await user.click(screen.getByText("통화 기록", { exact: false, selector: "button" }));
 
     expect(screen.getByText("통화 기록이 없습니다")).toBeInTheDocument();
+    const empty = container.querySelector('[data-component="mobile_call-inbox_detail-sheet_stack_list-page_content_list-card_body_log-empty"]');
+    expect(empty).toHaveTextContent("통화 기록이 없습니다");
+    expect(empty).toHaveTextContent("녹음된 통화가 처리되면 여기에 표시됩니다.");
+  });
+
+  it("shows category and search hints for an empty call log", async () => {
+    const user = userEvent.setup();
+    mockUseCallRecords.mockReturnValue(recordsResult([]));
+    render(<CallsPage />);
+    await user.click(screen.getByText("통화 기록", { exact: false, selector: "button" }));
+    await user.click(screen.getByRole("button", { name: "신규상담" }));
+
+    expect(screen.getByText("다른 분류를 선택해 보세요.")).toBeInTheDocument();
+
+    await user.type(screen.getByRole("textbox", { name: "이름, 전화번호 검색" }), "없는 고객");
+
+    expect(mockUseCallRecords).toHaveBeenLastCalledWith("NEW_CONSULTATION", "없는 고객");
+    expect(screen.getByText("통화 기록이 없습니다")).toBeInTheDocument();
+    expect(screen.getByText("다른 검색어로 다시 찾아보세요.")).toBeInTheDocument();
   });
 
   it("says the queue failed to load rather than that it is empty", () => {
@@ -154,9 +173,12 @@ describe("CallsPage", () => {
 
   it("still says the queue is empty when the request simply returned nothing", () => {
     mockUseClientDrafts.mockReturnValue(draftsResult([]));
-    render(<CallsPage />);
+    const { container } = render(<CallsPage />);
 
     expect(screen.getByText("검토할 통화가 없습니다")).toBeInTheDocument();
+    const empty = container.querySelector('[data-component="mobile_call-inbox_detail-sheet_stack_list-page_content_list-card_body_queue-empty"]');
+    expect(empty).toHaveTextContent("검토할 통화가 없습니다");
+    expect(empty).toHaveTextContent("검토가 필요한 통화가 생기면 여기에 표시됩니다.");
   });
 
   // A page-2 failure sets isError too, so keying the message off it alone would

@@ -47,6 +47,7 @@ import {
   type SystemAdminUser,
 } from "@/lib/api/system-admin";
 import { useToast } from "@/hooks/use-toast";
+import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 import { extractApiError } from "@/lib/errors/api-error-mapper";
 
 import "@/components/app/mobile-redesign/redesign.css";
@@ -122,14 +123,8 @@ function roleLabel(role: string | null | undefined): string {
 }
 
 function dateLabel(value: string | null | undefined): string {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "-";
-  return new Intl.DateTimeFormat("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  if (!value || Number.isNaN(new Date(value).getTime())) return "-";
+  return formatDateForDisplay(value);
 }
 
 function locationLabel(branch: SystemAdminBranchRequest): string {

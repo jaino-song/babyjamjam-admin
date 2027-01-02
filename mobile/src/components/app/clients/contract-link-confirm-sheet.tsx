@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Button } from "@/components/ui/button";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { clientQueryKeys, useUpdateClient } from "@/hooks/useClients";
 import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
@@ -29,6 +30,11 @@ export function ContractLinkConfirmSheet({ "data-component": dataComponent, entr
   const inFlight = useRef(false);
   const clientUpdated = useRef(false);
   const clientId = entry.client.id;
+  const closeSheet = () => {
+    if (!inFlight.current) onClose();
+  };
+  // Both callers mount this sheet only while a confirmation is open.
+  useBackClosesLayer(true, closeSheet, { closeDisabled: isPending });
 
   const succeed = () => {
     void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
@@ -82,7 +88,7 @@ export function ContractLinkConfirmSheet({ "data-component": dataComponent, entr
   };
 
   return (
-    <Dialog open onOpenChange={open => { if (!open && !inFlight.current) onClose(); }}>
+    <Dialog open onOpenChange={open => { if (!open) closeSheet(); }}>
       <DialogContent data-component={dataComponent} showCloseButton={false}
         onEscapeKeyDown={event => { if (inFlight.current) event.preventDefault(); }}
         onInteractOutside={event => { if (inFlight.current) event.preventDefault(); }}>
@@ -112,7 +118,7 @@ export function ContractLinkConfirmSheet({ "data-component": dataComponent, entr
         <p data-component={`${dataComponent}_guidance`}>{"'계약서' 값을 고르면 고객 정보가 그 값으로 수정됩니다."}</p>
         {error && <p role="alert" data-component={`${dataComponent}_error`}>{error}</p>}
         <DialogFooter data-component={`${dataComponent}_footer`}>
-          <Button variant="v3-outline" disabled={isPending} onClick={onClose} data-component={`${dataComponent}_footer_cancel`}>취소</Button>
+          <Button variant="v3-outline" disabled={isPending} onClick={closeSheet} data-component={`${dataComponent}_footer_cancel`}>취소</Button>
           <Button variant="v3" disabled={isPending || !canConfirmContractLink(entry, choices)} onClick={() => { void confirm(); }} data-component={`${dataComponent}_footer_confirm`}>확정</Button>
         </DialogFooter>
       </DialogContent>

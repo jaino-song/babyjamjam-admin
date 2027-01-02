@@ -98,6 +98,8 @@ import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { useResendMessageTriggerJob, useRetryMessageHistory } from "@/features/message-triggers/hooks/use-message-triggers";
 import { canRetryFailedHistory, getResendableJobId, retryMessageHistory } from "@/features/message-triggers/retry-history";
 
+import { ContractDocumentPreview } from "@/components/app/contracts/contract-document-preview";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { ContractLinkConfirmSheet } from "./contract-link-confirm-sheet";
 import { formatPrice, SessionCutValue } from "./SessionCutValue";
 import { SERVICE_RECORD_OVERDUE_NOTICE } from "./service-record-overdue";
@@ -723,6 +725,7 @@ export function ClientDetailContent({
   refetchLinkConfirmations,
   onContractLinked,
   onContractVoided,
+  areValuesPending = false,
   activeTab,
   notificationLogs = [],
   hasMoreNotificationLogs = false,
@@ -747,6 +750,11 @@ export function ClientDetailContent({
   refetchLinkConfirmations?: () => Promise<{ data?: EformsignLinkConfirmation[]; isError?: boolean }>;
   onContractLinked?: () => void;
   onContractVoided?: () => void;
+  /**
+   * The fresh client or its contract document is still loading. A value that is empty so far shows a
+   * skeleton instead of "-", because it may still arrive.
+   */
+  areValuesPending?: boolean;
   activeTab: DetailTabId;
   notificationLogs?: ClientNotificationLogRecord[];
   /** The server holds older records than `notificationLogs`; say so instead of presenting a complete history. */
@@ -769,6 +777,13 @@ export function ClientDetailContent({
   const detailKey = `${activeTab}:${client.id}`;
   const [voidModalDocumentId, setVoidModalDocumentId] = useState<string | null>(null);
   const [isVoidingContract, setIsVoidingContract] = useState(false);
+  const [previewDocumentId, setPreviewDocumentId] = useState<string | null>(null);
+  const isContractPreviewOpen = previewDocumentId !== null && previewDocumentId === client.eDocId;
+  const closeContractPreview = () => setPreviewDocumentId(null);
+  useBackClosesLayer(isContractPreviewOpen, closeContractPreview);
+  // While the document is open no tab panel matches, so the preview is the only content below the header.
+  const panelTab = isContractPreviewOpen ? "contract-preview" : activeTab;
+  const pending = (value: unknown) => areValuesPending && (value === null || value === undefined || value === "");
   const voidInFlightRef = useRef(false);
   const canVoidContract = Boolean(contractDocument
     && contractDocument.id === (client.latestContractDocumentId ?? client.eDocId)
@@ -901,6 +916,33 @@ export function ClientDetailContent({
   const confirmBookingMutation = useConfirmBooking();
   const confirmBookingInFlightRef = useRef(false);
   const [confirmBookingOpen, setConfirmBookingOpen] = useState(false);
+
+  const closeMessageDetail = () => setSelectedEntry(null);
+  const closeMessageRetry = () => {
+    if (!isRetryingMessage) setMessageRetryTarget(null);
+  };
+  const closeVoidConfirm = () => {
+    if (!voidInFlightRef.current) setVoidModalDocumentId(null);
+  };
+  const closeBookingConfirm = () => {
+    if (!confirmBookingMutation.isPending) setConfirmBookingOpen(false);
+  };
+  const closeResetConfirm = () => {
+    if (!isResettingLink) setResetLinkTarget(null);
+  };
+  const closeResetResult = () => setResetLinkResult(null);
+  const isVoidConfirmOpen = voidModalDocumentId !== null && voidModalDocumentId === contractDocument?.id && activeTab === "contracts";
+  const isMessageRetryOpen = retryLog !== null && activeTab === "message";
+  const isResetConfirmOpen = resetLinkTarget?.clientId === client.id;
+  const isResetResultOpen = resetResult !== null;
+
+  useBackClosesLayer(panelTab === "message" && selectedLog !== null, closeMessageDetail);
+  useBackClosesLayer(isMessageRetryOpen, closeMessageRetry, { closeDisabled: isRetryingMessage });
+  useBackClosesLayer(isVoidConfirmOpen, closeVoidConfirm, { closeDisabled: isVoidingContract });
+  useBackClosesLayer(confirmBookingOpen, closeBookingConfirm, { closeDisabled: confirmBookingMutation.isPending });
+  useBackClosesLayer(isResetConfirmOpen, closeResetConfirm, { closeDisabled: isResettingLink });
+  useBackClosesLayer(isResetResultOpen, closeResetResult);
+  useBackClosesLayer(Boolean(receipt.dialog), () => receipt.dialog?.dismiss(), { closeDisabled: receipt.dialog?.isPending });
 
   const showResetScopeChanged = () => {
     toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
@@ -1383,7 +1425,17 @@ export function ClientDetailContent({
         }
       />
 
-      {canConfirmBooking && isBookingDateMissing ? (
+      {isContractPreviewOpen && client.eDocId ? (
+        <ContractDocumentPreview
+          data-component={`${dataComponent}_contract-preview`}
+          documentId={client.eDocId}
+          fileName={`${client.name} 서비스 계약서`}
+          backLabel="고객 상세로 돌아가기"
+          onBack={closeContractPreview}
+        />
+      ) : null}
+
+      {!isContractPreviewOpen && canConfirmBooking && isBookingDateMissing ? (
         <p
           className="px-1 pb-2 text-[0.75rem] leading-snug text-v3-text-muted"
           data-component={`${dataComponent}_actions_confirm-booking-helper`}
@@ -1392,6 +1444,7 @@ export function ClientDetailContent({
         </p>
       ) : null}
 
+      {isContractPreviewOpen ? null : (
       <MobileDetailActions data-component={`${dataComponent}_actions`}
         name="clients"
         actions={[
@@ -1423,13 +1476,12 @@ export function ClientDetailContent({
           },
         ]}
       />
+      )}
 
       <ApprovalTwoButtonModal
         open={confirmBookingOpen}
         onOpenChange={(open) => {
-          if (!open && !confirmBookingMutation.isPending) {
-            setConfirmBookingOpen(false);
-          }
+          if (!open) closeBookingConfirm();
         }}
         data-component={`${dataComponent}_confirm-booking-approval-modal`}
         title="예약을 확정할까요?"
@@ -1442,11 +1494,9 @@ export function ClientDetailContent({
       />
 
       <ApprovalTwoButtonModal
-        open={resetLinkTarget?.clientId === client.id}
+        open={isResetConfirmOpen}
         onOpenChange={(open) => {
-          if (!open && !isResettingLink) {
-            setResetLinkTarget(null);
-          }
+          if (!open) closeResetConfirm();
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
         title={resetLinkQuestion}
@@ -1481,14 +1531,15 @@ export function ClientDetailContent({
 
       <ServiceRecordLinkResetResultModal
         data-component={`${dataComponent}_reset-link-result-modal`}
-        open={resetResult !== null}
+        open={isResetResultOpen}
         serviceRecordUrl={resetResult?.url}
         household={resetResult?.household}
         babyLabel={resetResult?.babyLabel}
-        onClose={() => setResetLinkResult(null)}
+        onClose={closeResetResult}
         onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
       />
 
+      {isContractPreviewOpen ? null : (
       <DetailTabPills
         data-component={`${dataComponent}_tabs`}
         tabs={[
@@ -1500,32 +1551,36 @@ export function ClientDetailContent({
         activeTab={activeTab}
         onTabChange={(id) => onTabChange(id as DetailTabId)}
       />
+      )}
 
-      <MobileDetailTabPanel data-component={`${dataComponent}_tab-panel_basic`} name="clients" tabId="basic" activeTab={activeTab}>
+      <MobileDetailTabPanel data-component={`${dataComponent}_tab-panel_basic`} name="clients" tabId="basic" activeTab={panelTab}>
         <InfoCard data-component={`${dataComponent}_tab-panel_basic_client-card`} title="고객 정보">
           <InfoRow label="이름" value={client.name} />
-          <InfoRow label="생년월일" value={birthDate ? formatBirthdayYYMMDD(birthDate) : "-"} />
-          <InfoRow label="출산 예정일" value={formatDate(dueDate)} />
-          <InfoRow label="연락처" value={phone ? formatKoreanPhoneNumber(phone) : "-"} />
-          <InfoRow label="주소" value={address ?? "-"} />
+          <InfoRow label="생년월일" isLoading={pending(birthDate)} value={birthDate ? formatBirthdayYYMMDD(birthDate) : "-"} />
+          <InfoRow label="출산 예정일" isLoading={pending(dueDate)} value={formatDate(dueDate)} />
+          <InfoRow label="연락처" isLoading={pending(phone)} value={phone ? formatKoreanPhoneNumber(phone) : "-"} />
+          <InfoRow label="주소" isLoading={pending(address)} value={address ?? "-"} />
         </InfoCard>
         <InfoCard data-component={`${dataComponent}_tab-panel_basic_employee-card`} title="담당 관리사" delay={60}>
-          <InfoRow label="주 담당 인력" value={primaryEmployeeName ?? "-"} />
+          <InfoRow label="주 담당 인력" isLoading={pending(primaryEmployeeName)} value={primaryEmployeeName ?? "-"} />
           <InfoRow
             label="주 담당 인력 연락처"
+            isLoading={pending(primaryEmployeePhone)}
             value={primaryEmployeePhone ? formatKoreanPhoneNumber(primaryEmployeePhone) : "-"}
           />
-          <InfoRow label="보조 담당 인력" value={secondaryEmployeeName ?? "-"} />
+          <InfoRow label="보조 담당 인력" isLoading={pending(secondaryEmployeeName)} value={secondaryEmployeeName ?? "-"} />
           <InfoRow
             label="보조 담당 인력 연락처"
+            isLoading={pending(secondaryEmployeePhone)}
             value={secondaryEmployeePhone ? formatKoreanPhoneNumber(secondaryEmployeePhone) : "-"}
           />
         </InfoCard>
         <InfoCard data-component={serviceCardComponent} title="서비스 정보" delay={120}>
-          <InfoRow label="바우처 유형" value={serviceType ?? "-"} />
+          <InfoRow label="바우처 유형" isLoading={pending(serviceType)} value={serviceType ?? "-"} />
           <InfoRow
             data-component={originalDuration === null ? undefined : servicePeriodComponent}
             label="서비스 기간"
+            isLoading={pending(serviceDuration)}
             value={originalDuration === null ? servicePeriodLabel : (
               <SessionCutValue
                 data-component={`${servicePeriodComponent}_value_session-cut`}
@@ -1534,12 +1589,12 @@ export function ClientDetailContent({
               />
             )}
           />
-          <InfoRow label="시작일" value={formatDate(serviceStartDate)} />
-          <InfoRow label="종료일" value={formatDate(serviceEndDate)} />
+          <InfoRow label="시작일" isLoading={pending(serviceStartDate)} value={formatDate(serviceStartDate)} />
+          <InfoRow label="종료일" isLoading={pending(serviceEndDate)} value={formatDate(serviceEndDate)} />
           {amountRows.map(({ field, label, slot, price }) => {
             const original = sessionCutOriginal(client, field);
             const current = formatPrice(price);
-            if (original === null) return <InfoRow key={field} label={label} value={current} />;
+            if (original === null) return <InfoRow key={field} label={label} isLoading={pending(price)} value={current} />;
 
             const rowComponent = `${serviceCardComponent}_${slot}`;
             return (
@@ -1561,7 +1616,7 @@ export function ClientDetailContent({
         </InfoCard>
       </MobileDetailTabPanel>
 
-      <MobileDetailTabPanel data-component={`${dataComponent}_tab-panel_contracts`} name="clients" tabId="contracts" activeTab={activeTab}>
+      <MobileDetailTabPanel data-component={`${dataComponent}_tab-panel_contracts`} name="clients" tabId="contracts" activeTab={panelTab}>
         {isLinkConfirmationsError ? (
           <QueryErrorState
             dataComponent={`${dataComponent}_tab-panel_contracts_link-confirmations-error`}
@@ -1613,12 +1668,19 @@ export function ClientDetailContent({
                 badge={contractCard.label}
                 tone={contractCard.tone}
               />
-              {canVoidContract ? (
-                <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-button`}
-                  variant="destructive" size="sm" onClick={() => setVoidModalDocumentId(contractDocument?.id ?? null)}>
-                  {CONTRACT_VOID_COPY.action}
+              <div className="flex flex-wrap items-center gap-3 pt-3"
+                data-component={`${dataComponent}_tab-panel_contracts_contract-card_actions`}>
+                <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_view-button`}
+                  variant="v3-outline" size="sm" onClick={() => setPreviewDocumentId(client.eDocId ?? null)}>
+                  문서 보기
                 </Button>
-              ) : null}
+                {canVoidContract ? (
+                  <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-button`}
+                    variant="destructive" size="sm" onClick={() => setVoidModalDocumentId(contractDocument?.id ?? null)}>
+                    {CONTRACT_VOID_COPY.action}
+                  </Button>
+                ) : null}
+              </div>
             </InfoCard>
             <InfoCard data-component={`${dataComponent}_tab-panel_contracts_activity-card`} title="최근 진행 상황" delay={60}>
               <InfoRow label="현재 단계" value={contractCard.label} tone={contractCard.rowTone} />
@@ -1628,7 +1690,7 @@ export function ClientDetailContent({
                   label={CONTRACT_VOID_ROW_LABEL}
                   value={`${formatMessageDateTimeCompact(contractDocument.voided_at ?? null)} · ${contractDocument.voided_by_name ?? CONTRACT_VOIDED_BY_UNKNOWN_LABEL}`} />
               ) : null}
-              <InfoRow label="발송일" value={formatDate(contractDocSentDate)} />
+              <InfoRow label="발송일" isLoading={pending(contractDocSentDate)} value={formatDate(contractDocSentDate)} />
               {isContractCompleted && <InfoRow label="완료일" value={formatDate(contractDocCompletedDate)} />}
             </InfoCard>
           </>
@@ -1643,22 +1705,22 @@ export function ClientDetailContent({
 
       <MobileTwoButtonModal
         data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-modal`}
-        open={voidModalDocumentId !== null && voidModalDocumentId === contractDocument?.id && activeTab === "contracts"}
+        open={isVoidConfirmOpen}
         title={CONTRACT_VOID_COPY.confirmTitle}
         description={`${CONTRACT_VOID_COPY.confirmDescription} ${CONTRACT_VOID_COPY.confirmTitle}`}
         cancelLabel={CONTRACT_VOID_COPY.cancel}
         actionOrder="cancel-confirm"
         confirmLabel={isVoidingContract ? CONTRACT_VOID_COPY.pending : CONTRACT_VOID_COPY.confirm}
         loading={isVoidingContract}
-        onOpenChange={(open) => { if (!open && !voidInFlightRef.current) setVoidModalDocumentId(null); }}
-        onCancel={() => { if (!voidInFlightRef.current) setVoidModalDocumentId(null); }}
+        onOpenChange={(open) => { if (!open) closeVoidConfirm(); }}
+        onCancel={closeVoidConfirm}
         onConfirm={handleVoidContract}
       />
 
       <ApprovalTwoButtonModal
         data-component={`${dataComponent}_tab-panel_message_retry-modal`}
-        open={retryLog !== null && activeTab === "message"}
-        onOpenChange={(open) => { if (!open && !isRetryingMessage) setMessageRetryTarget(null); }}
+        open={isMessageRetryOpen}
+        onOpenChange={(open) => { if (!open) closeMessageRetry(); }}
         title="메시지를 다시 보낼까요?"
         description={`${shownRetryRecipient} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
@@ -1668,7 +1730,7 @@ export function ClientDetailContent({
         onApprove={handleConfirmMessageRetry}
       />
 
-      <MobileDetailTabPanel data-component={`${dataComponent}_tab-panel_message`} name="clients" tabId="message" activeTab={activeTab}>
+      <MobileDetailTabPanel data-component={`${dataComponent}_tab-panel_message`} name="clients" tabId="message" activeTab={panelTab}>
         {selectedLog ? (
           <>
           {isNotificationLogsError && displayNotificationLogs.length > 0 ? (
@@ -1706,7 +1768,7 @@ export function ClientDetailContent({
                 ? formatMessageFailureReason(selectedLog.errorMessage) || null
                 : null,
             }}
-            onBack={() => setSelectedEntry(null)}
+            onBack={closeMessageDetail}
             canRetry={canRetryMessage}
             isRetrying={isRetryingMessage}
             retryBlock={retryBlock}
@@ -1795,13 +1857,13 @@ export function ClientDetailContent({
       <MobileDetailTabPanel
         name="clients"
         tabId="serviceRecords"
-        activeTab={activeTab}
+        activeTab={panelTab}
         data-component={`${dataComponent}_tab-panel_service-records`}
       >
         <ClientServiceRecords
           data-component={`${dataComponent}_tab-panel_service-records_content`}
           client={client}
-          activeTab={activeTab}
+          activeTab={panelTab}
           overview={serviceRecordsQuery.data}
           isLoading={isServiceRecordsLoading}
           isError={serviceRecordsQuery.isError}

@@ -7,10 +7,10 @@ const controls = fs.readFileSync(
   path.join(__dirname, "../../../../components/app/employees/employee-wizard-controls.tsx"),
   "utf8",
 );
-const rule = (selector: string) => {
-  const start = css.indexOf(`${selector} {`);
+const rule = (selector: string, stylesheet = css) => {
+  const start = stylesheet.indexOf(`${selector} {`);
   expect(start).toBeGreaterThanOrEqual(0);
-  return css.slice(start, css.indexOf("}", start));
+  return stylesheet.slice(start, stylesheet.indexOf("}", start));
 };
 
 describe("mobile employees form unified styles", () => {
@@ -51,9 +51,36 @@ describe("mobile employees form unified styles", () => {
   });
 });
 
-it("preserves the employee secondary action colors", () => {
-  expect(rule(".secondary")).toContain("background: hsl(var(--v3-border));");
-  expect(rule(".secondary")).toContain("color: hsl(var(--v3-text));");
+it("matches the client wizard secondary action", () => {
+  const secondary = rule(".secondary");
+  expect(secondary).toContain("background: #fff;");
+  expect(secondary).toContain("color: #004bad;");
+  expect(secondary).toContain("border: 2px solid #004bad;");
+  expect(secondary).toContain("box-shadow: none;");
+});
+
+it("uses the blue progress gradient", () => {
+  expect(rule(".progressFill")).toContain(
+    "background: linear-gradient(90deg, hsl(var(--v3-primary)), hsl(214 100% 50%));",
+  );
+});
+
+it("does not use the purple hue in the wizard stylesheet", () => {
+  expect(css).not.toContain("hsl(267");
+});
+
+it("keeps the progress and secondary action declarations in sync with the client wizard", () => {
+  const clientCss = fs.readFileSync(path.join(__dirname, "../../clients/new/page.module.css"), "utf8");
+
+  const progressBackground = /^\s*background: [^;]+;/gm;
+  expect(rule(".progressFill").match(progressBackground)).toEqual(
+    rule(".progressFill", clientCss).match(progressBackground),
+  );
+
+  const secondaryDeclarations = /^\s*(?:background|color|border|box-shadow): [^;]+;/gm;
+  expect(rule(".secondary").match(secondaryDeclarations)).toEqual(
+    rule(".secondaryButton", clientCss).match(secondaryDeclarations),
+  );
 });
 
 it("keeps the label class with 12px type and no uppercase transformation", () => {

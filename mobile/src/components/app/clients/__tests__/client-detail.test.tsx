@@ -11,6 +11,7 @@ import type { ServiceRecordOverview } from "@babyjamjam/shared/types/service-rec
 import { AxiosError, AxiosHeaders } from "axios";
 import { CONTRACT_VOID_COPY } from "@babyjamjam/shared/constants/eformsign-doc-status";
 import { eformsignApi } from "@/services/api";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { toast } from "@/hooks/use-toast";
 import { fetchClientServiceRecords, resetServiceRecordLink } from "@/hooks/useServiceRecords";
 
@@ -23,6 +24,11 @@ import type { Client } from "@/lib/client/types";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/use-back-closes-layer");
+
+const backLayers = { message: 1, retry: 2, void: 3, reset: 5, resetResult: 6, receipt: 7 } as const;
+const backLayer = (layer: keyof typeof backLayers) =>
+  jest.mocked(useBackClosesLayer).mock.calls.slice(-8)[backLayers[layer]];
 
 const mockRetryHistory = jest.fn();
 const mockResendJob = jest.fn();
@@ -30,6 +36,7 @@ const mockUseResendJob = jest.fn<{ mutateAsync: typeof mockResendJob; isPending:
 const mockUseRetryHistory = jest.fn<{ mutateAsync: typeof mockRetryHistory; isPending: boolean }, [clientId?: unknown]>(() => ({ mutateAsync: mockRetryHistory, isPending: false }));
 let mockMessageBranchRole = "manager";
 let mockMessageRole = "user";
+let mockReceiptPending = false;
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
   useRetryMessageHistory: (...args: unknown[]) => mockUseRetryHistory(...args),
   useResendMessageTriggerJob: (...args: unknown[]) => mockUseResendJob(...args),
@@ -73,6 +80,7 @@ describe("customer message retry", () => {
     mockMessageRole = "user";
     mockRetryHistory.mockReset().mockResolvedValue({ status: "sent" });
     mockResendJob.mockReset().mockResolvedValue({ status: "sent" });
+    mockUseRetryHistory.mockReturnValue({ mutateAsync: mockRetryHistory, isPending: false });
   });
   afterEach(() => { mockMessageBranchRole = "manager"; mockMessageRole = "user"; });
   async function openRecord(status = "failed", overrides: Partial<ClientNotificationLogRecord> = {}) {
@@ -81,6 +89,55 @@ describe("customer message retry", () => {
       onTabChange={jest.fn()} onMessage={jest.fn()} onIssueContract={jest.fn()} onEdit={jest.fn()} onDelete={jest.fn()} onClientUpdated={jest.fn()} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /메시지 · 제공기록지 작성 링크/ }));
   }
+  it("closes the message detail on Back while keeping the detail tabs", async () => {
+    const detail = (logs: ClientNotificationLogRecord[]) => (
+      <ClientDetailContent data-component="mobile_clients_detail-sheet_content"
+        client={client} activeTab="message" notificationLogs={logs}
+        onTabChange={jest.fn()} onMessage={jest.fn()} onIssueContract={jest.fn()}
+        onEdit={jest.fn()} onDelete={jest.fn()} onClientUpdated={jest.fn()} />
+    );
+    render(detail([row]));
+    expect(backLayer("message")).toEqual([false, expect.any(Function)]);
+    await userEvent.setup().click(screen.getByRole("button", { name: /메시지 · 제공기록지 작성 링크/ }));
+    expect(backLayer("message")).toEqual([true, expect.any(Function)]);
+    expect(screen.getByText("내용")).toBeVisible();
+
+    act(() => backLayer("message")[1]());
+    expect(backLayer("message")[0]).toBe(false);
+    expect(screen.queryByText("내용")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /메시지 · 제공기록지 작성 링크/ })).toBeVisible();
+    expect(screen.getByRole("tablist")).toBeVisible();
+  });
+
+  it("closes only the retry confirmation and blocks Back while retrying", async () => {
+    const detail = () => (
+      <ClientDetailContent data-component="mobile_clients_detail-sheet_content"
+        client={client} activeTab="message" notificationLogs={[row]}
+        onTabChange={jest.fn()} onMessage={jest.fn()} onIssueContract={jest.fn()}
+        onEdit={jest.fn()} onDelete={jest.fn()} onClientUpdated={jest.fn()} />
+    );
+    const { rerender } = render(detail());
+    expect(backLayer("retry")).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /메시지 · 제공기록지 작성 링크/ }));
+    await user.click(screen.getByRole("button", { name: "재발송" }));
+    expect(backLayer("retry")).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+
+    mockUseRetryHistory.mockReturnValue({ mutateAsync: mockRetryHistory, isPending: true });
+    rerender(detail());
+    expect(backLayer("retry")).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+    act(() => backLayer("retry")[1]());
+    expect(screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" })).toBeVisible();
+
+    mockUseRetryHistory.mockReturnValue({ mutateAsync: mockRetryHistory, isPending: false });
+    rerender(detail());
+    act(() => backLayer("retry")[1]());
+    expect(backLayer("retry")[0]).toBe(false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("내용")).toBeVisible();
+    expect(backLayer("message")[0]).toBe(true);
+  });
+
   it("confirms before retrying the numeric log id and closes the snapshot", async () => {
     await openRecord("failed", { resentByLogId: null, retryBlockedByLogId: null });
     expect(screen.getByRole("button", { name: "재발송" })).toBeEnabled();
@@ -387,8 +444,8 @@ jest.mock("@/hooks/use-send-client-receipt", () => ({
     return {
       open: () => setOpen(true),
       dialog: open ? {
-        date: "", canSubmit: false, error: null, isPending: false,
-        editDate: jest.fn(), submit: jest.fn(), dismiss: () => setOpen(false),
+        date: "", canSubmit: false, error: null, isPending: mockReceiptPending,
+        editDate: jest.fn(), submit: jest.fn(), dismiss: () => { if (!mockReceiptPending) setOpen(false); },
       } : null,
     };
   },
@@ -476,6 +533,7 @@ function renderDetail(
   contractDocument: EformsignDocument | null = null,
   detailClient: Client = client,
   activeTab: DetailTabId = "basic",
+  onEdit = jest.fn(),
 ) {
   return render(
     <ClientDetailContent
@@ -486,7 +544,7 @@ function renderDetail(
       onTabChange={jest.fn()}
       onMessage={jest.fn()}
       onIssueContract={jest.fn()}
-      onEdit={jest.fn()}
+      onEdit={onEdit}
       onDelete={jest.fn()}
       onClientUpdated={jest.fn()}
     />,
@@ -551,6 +609,29 @@ describe("contract void workflow", () => {
     jest.mocked(toast).mockClear();
     refresh.mockClear();
   });
+  it("closes only the void confirmation and guards its Back entry while voiding", async () => {
+    let finish!: (response: Awaited<ReturnType<typeof eformsignApi.voidDocument>>) => void;
+    jest.mocked(eformsignApi.voidDocument).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    renderVoid();
+    expect(backLayer("void")).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+    const open = () => fireEvent.click(screen.getByRole("button", { name: CONTRACT_VOID_COPY.action }));
+    open();
+    expect(backLayer("void")).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+
+    act(() => backLayer("void")[1]());
+    expect(backLayer("void")[0]).toBe(false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "문서 보기" })).toBeVisible();
+
+    open();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: CONTRACT_VOID_COPY.confirm }));
+    expect(backLayer("void")).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+    act(() => backLayer("void")[1]());
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await act(async () => finish({ documentId: "document-1", voidedAt, voidedByName: null, displayStatus: "voided" }));
+    expect(backLayer("void")[0]).toBe(false);
+  });
+
   it.each(["003", "060"])("voided overrides provider code %s and shows time/name with no action", (code) => {
     const doc = document("voided");
     doc.current_status.status_type = code;
@@ -1020,6 +1101,61 @@ describe("ClientDetailContent", () => {
     expect(within(dialog).getByRole("textbox", { name: "본인부담금 납부일" })).toHaveValue("");
     expect(within(dialog).getByRole("button", { name: "취소" })).toBeEnabled();
     expect(within(dialog).getByRole("button", { name: "전송" })).toBeDisabled();
+  });
+
+  it("edits a customer from the options menu without traversing history", async () => {
+    const realHook = jest.requireActual<typeof import("@/hooks/use-back-closes-layer")>("@/hooks/use-back-closes-layer");
+    realHook.resetBackClosesLayerForTests();
+    window.history.replaceState(null, "");
+    jest.mocked(useBackClosesLayer).mockImplementation(realHook.useBackClosesLayer);
+    const go = jest.spyOn(window.history, "go").mockImplementation(() => undefined);
+    jest.useFakeTimers();
+    const onEdit = jest.fn();
+    const { unmount } = renderDetail(null, client, "basic", onEdit);
+
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      await user.click(screen.getByRole("button", { name: "고객 옵션" }));
+      await user.click(screen.getByRole("menuitem", { name: "수정" }));
+      act(() => jest.runOnlyPendingTimers());
+
+      expect(onEdit).toHaveBeenCalledTimes(1);
+      expect(onEdit).toHaveBeenCalledWith(client);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(go).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      realHook.resetBackClosesLayerForTests();
+      window.history.replaceState(null, "");
+      jest.mocked(useBackClosesLayer).mockReset();
+      go.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("uses receipt dismiss for Back with pending=%s", async (pending) => {
+    mockReceiptPending = pending;
+    try {
+      renderDetail();
+      expect(backLayer("receipt")).toEqual([false, expect.any(Function), { closeDisabled: undefined }]);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "고객 옵션" }));
+      await user.click(screen.getByRole("menuitem", { name: /본인부담금 영수증 발송/ }));
+      const dialog = screen.getByRole("dialog", { name: "본인부담금 영수증 발송" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(backLayer("receipt")).toEqual([true, expect.any(Function), { closeDisabled: pending }]);
+
+      act(() => backLayer("receipt")[1]());
+      expect(backLayer("receipt")[0]).toBe(pending);
+      if (pending) {
+        expect(dialog).toBeVisible();
+      } else {
+        expect(dialog).not.toBeInTheDocument();
+        expect(screen.getByRole("tablist")).toBeVisible();
+      }
+    } finally {
+      mockReceiptPending = false;
+    }
   });
 
   it("should show employee phone rows with a dash when phone numbers are missing", () => {
@@ -1627,6 +1763,49 @@ describe("제공기록지 일정 변경 menu item", () => {
     await user.click(screen.getByRole("button", { name: "고객 옵션" }));
     await user.click(screen.getByRole("menuitem", { name: "제공기록지 링크 재설정" }));
   };
+
+  it("gives Back to the reset confirmation, then to the result after the same-render swap", async () => {
+    const user = userEvent.setup();
+    const confirm = () => screen.queryByRole("dialog", { name: "제공기록지 링크를 재설정하시겠습니까?" });
+    const result = () => screen.queryByRole("dialog", { name: /제공기록지 링크가 재설정되었습니다/ });
+    const open = async () => {
+      await user.click(screen.getByRole("button", { name: "고객 옵션" }));
+      await user.click(screen.getByRole("menuitem", { name: "제공기록지 링크 재설정" }));
+    };
+    const resetOverview = overview(31);
+    jest.mocked(fetchClientServiceRecords)
+      .mockResolvedValueOnce(resetOverview)
+      .mockResolvedValueOnce(resetOverview)
+      .mockResolvedValueOnce(resetOverview);
+    let finish!: (response: Awaited<ReturnType<typeof resetServiceRecordLink>>) => void;
+    reset.mockReset().mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    renderDetail(null, confirmedClient);
+    expect(backLayer("reset")).toEqual([false, expect.any(Function), { closeDisabled: false }]);
+    expect(backLayer("resetResult")).toEqual([false, expect.any(Function)]);
+
+    await open();
+    expect(backLayer("reset")).toEqual([true, expect.any(Function), { closeDisabled: false }]);
+    act(() => backLayer("reset")[1]());
+    expect(backLayer("reset")[0]).toBe(false);
+    expect(confirm()).not.toBeInTheDocument();
+    expect(screen.getByRole("tablist")).toBeVisible();
+
+    await open();
+    await user.click(screen.getByRole("button", { name: "링크 재설정" }));
+    expect(backLayer("reset")).toEqual([true, expect.any(Function), { closeDisabled: true }]);
+    act(() => backLayer("reset")[1]());
+    expect(confirm()).toBeVisible();
+    await act(async () => finish({ kind: "group", employeeId: 31, members: [firstLink, secondLink] }));
+
+    expect(backLayer("reset")[0]).toBe(false);
+    expect(confirm()).not.toBeInTheDocument();
+    expect(backLayer("resetResult")).toEqual([true, expect.any(Function)]);
+    expect(result()).toBeVisible();
+    act(() => backLayer("resetResult")[1]());
+    expect(backLayer("resetResult")[0]).toBe(false);
+    expect(result()).not.toBeInTheDocument();
+    expect(screen.getByRole("tablist")).toBeVisible();
+  });
 
   it("resets both babies, shows both URLs, and copies them in rank order", async () => {
     const user = userEvent.setup();

@@ -12,6 +12,7 @@ import { serviceRecordsApi } from "@/features/service-records/api/service-record
 import type { ServiceRecordOverview, ServiceRecordSession } from "@/features/service-records/types";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { queryKeyRootsForKinds } from "@/lib/realtime/entity-query-keys";
+import { CONTRACT_END_DATE_ALIASES } from "@/lib/eformsign/contract-field-dates";
 import { ContractStatsBar } from "@/components/app/contracts/ContractStatsBar";
 
 import ContractsPage, { ContractDetail, contractStatsQueryKeys, getContractStatsValues } from "./page";
@@ -30,7 +31,7 @@ describe("ContractsPage provider summaries", () => {
 
   it("derives the contract end date through split and full-field aliases", () => {
     expect(source).toContain("formatIsoDateInput(\n    extractFieldDate(detailedDocument");
-    expect(source).toContain('full: ["계약 종료일", "계약종료일", "endDate", "contractEndDate"]');
+    expect(CONTRACT_END_DATE_ALIASES.full).toEqual(["계약 종료일", "계약종료일", "endDate", "contractEndDate"]);
   });
 });
 

@@ -5,7 +5,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getFeedbackList, getFeedbackStats, FeedbackItem } from '@/lib/api/admin';
 import { cn } from '@/lib/utils';
-import { ThumbsUp, ThumbsDown } from 'lucide-react';
+import { MessageSquare, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { StatsBar, ListPanel, AnimatedSlotList, ListEmptyState } from '@/components/app/v3';
 import { QueryErrorState } from '@/components/app/ui/QueryErrorState';
 import { FeedbackListItemContent, FeedbackListItemSkeleton } from '@/components/app/admin/feedback-list-item';
@@ -114,7 +114,11 @@ export default function AdminFeedbackPage() {
             isRetrying={isFeedbackRetrying}
           />
         ) : !isFeedbackLoading && filteredList.length === 0 ? (
-          <ListEmptyState message={searchQuery ? '검색 결과가 없습니다' : '피드백이 없습니다'} />
+          <ListEmptyState
+            icon={MessageSquare}
+            message={searchQuery ? '검색 결과가 없습니다' : '피드백이 없습니다'}
+            hint={searchQuery ? '다른 검색어로 다시 찾아보세요.' : '등록된 피드백이 여기에 표시됩니다.'}
+          />
         ) : (
           <AnimatedSlotList<FeedbackItem>
             data-component={FEEDBACK_LIST}

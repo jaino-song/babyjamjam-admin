@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError } from "@babyjamjam/shared";
+import { formatDateTimeKo } from "@babyjamjam/shared/utils/date";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import type { EformsignDocument } from "@/lib/eformsign/types";
@@ -262,17 +263,7 @@ export function formatDate(value: string | number | undefined | null): string {
 }
 
 function formatDateTime(value: string | number | undefined | null): string {
-  if (value === undefined || value === null || value === "") return "-";
-  const d = typeof value === "number" ? new Date(value) : new Date(value);
-  if (Number.isNaN(d.getTime())) return "-";
-  return d.toLocaleString("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return formatDateTimeKo(value);
 }
 
 function isRecord(value: unknown): value is UnknownRecord {

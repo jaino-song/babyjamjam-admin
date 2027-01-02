@@ -49,6 +49,7 @@ import { StatusBadge } from "@/components/app/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import {
     isAmbiguousServiceRecordLinkRequest, prepareServiceRecordGroupLink,
     useClientServiceRecords, useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink,
@@ -248,6 +249,9 @@ function ClientServiceRecordsContent({
     const selectedAssignment = selectedEntry?.key === detailKey
         ? assignments.find((assignment) => assignment.scheduleId === selectedEntry.assignmentScheduleId) ?? null
         : null;
+    const closeSessionDetail = () => setSelectedEntry(null);
+    useBackClosesLayer(activeTab === "serviceRecords" && Boolean(selectedAssignment) && !isLoading, closeSessionDetail);
+
     if (isLoading) {
         return <>{picker}<ServiceRecordsSkeleton /></>;
     }
@@ -308,7 +312,7 @@ function ClientServiceRecordsContent({
                                 babyLabel={babyLabel}
                                 expectedDate={slot?.expectedDate ?? null}
                                 sessionIndex={selectedEntry.sessionIndex}
-                                onBack={() => setSelectedEntry(null)}
+                                onBack={closeSessionDetail}
                             />
                         );
                     }}
@@ -532,6 +536,17 @@ function LinkCard({
     // A link past its date that stays valid until the record is complete (missing value = false).
     const validUntilRecordComplete = assignment.link.token?.validUntilRecordComplete === true;
     const isPending = isSending || sendLinkMutation.isPending;
+    const isFormViewerOpen = Boolean(formCaseId) && formViewerOpen;
+    const isLinkApprovalOpen = resendModalOpen || Boolean(bundlePreview);
+    const closeFormViewer = () => setFormViewerOpen(false);
+    const handleLinkApprovalOpenChange = (open: boolean) => {
+        if (isPending) return;
+        setResendModalOpen(open);
+        if (!open) setBundlePreview(undefined);
+    };
+
+    useBackClosesLayer(isFormViewerOpen, closeFormViewer);
+    useBackClosesLayer(isLinkApprovalOpen, () => handleLinkApprovalOpenChange(false), { closeDisabled: isPending });
     // A link in "sending" is already being delivered by the scheduler, so a manual
     // send is blocked to avoid a second SMS. "scheduled" stays sendable on purpose:
     // it is the manual "send now" path.
@@ -753,21 +768,16 @@ function LinkCard({
             {formCaseId ? (
                 <ServiceRecordFormViewer
                     data-component={`${dataComponent}_form-viewer`}
-                    open={formViewerOpen}
-                    onClose={() => setFormViewerOpen(false)}
+                    open={isFormViewerOpen}
+                    onClose={closeFormViewer}
                     clientId={clientId}
                     caseId={formCaseId}
                     babyLabel={babyLabel}
                 />
             ) : null}
             <ApprovalTwoButtonModal
-                open={resendModalOpen || Boolean(bundlePreview)}
-                onOpenChange={(open) => {
-                    if (!isPending) {
-                        setResendModalOpen(open);
-                        if (!open) setBundlePreview(undefined);
-                    }
-                }}
+                open={isLinkApprovalOpen}
+                onOpenChange={handleLinkApprovalOpenChange}
                 data-component={`${dataComponent}_resend-approval`}
                 title={resendModalOpen ? resendQuestion : "제공기록지 메시지를 발송하시겠습니까?"}
                 description={isLinkSending
