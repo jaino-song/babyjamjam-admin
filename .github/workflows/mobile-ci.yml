@@ -425,7 +425,7 @@ jobs:
         run: pnpm --filter ./mobile exec playwright test tests/agent-real-backend.spec.ts
 
       - name: Upload Playwright report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')
         with:
           name: mobile-playwright-report
@@ -433,7 +433,7 @@ jobs:
           retention-days: 30
 
       - name: Upload operational copilot Playwright report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')
         with:
           name: mobile-playwright-report-agent-real
@@ -441,7 +441,7 @@ jobs:
           retention-days: 30
 
       - name: Upload backend log
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success')
         with:
           name: mobile-backend-log
