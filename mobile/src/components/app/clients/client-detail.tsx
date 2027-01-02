@@ -1645,7 +1645,7 @@ export function ClientDetailContent({
                 badge={contractCard.label}
                 tone={contractCard.tone}
               />
-              <div className="flex flex-wrap items-center gap-3"
+              <div className="flex flex-wrap items-center gap-3 pt-3"
                 data-component={`${dataComponent}_tab-panel_contracts_contract-card_actions`}>
                 <Button data-component={`${dataComponent}_tab-panel_contracts_contract-card_view-button`}
                   variant="v3-outline" size="sm" onClick={() => setPreviewDocumentId(client.eDocId ?? null)}>
