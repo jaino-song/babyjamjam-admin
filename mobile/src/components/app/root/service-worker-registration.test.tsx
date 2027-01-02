@@ -1,4 +1,9 @@
-import { registerOfflineServiceWorker } from "@/components/app/root/service-worker-registration";
+import { render } from "@testing-library/react";
+
+import {
+  registerOfflineServiceWorker,
+  ServiceWorkerRegistration,
+} from "@/components/app/root/service-worker-registration";
 
 function mockRegistration() {
   const register = jest.fn().mockResolvedValue({});
@@ -12,6 +17,26 @@ function mockRegistration() {
 afterEach(() => {
   Reflect.deleteProperty(navigator, "serviceWorker");
   jest.restoreAllMocks();
+});
+
+describe("ServiceWorkerRegistration", () => {
+  it("registers the worker at the root scope on mount in production", () => {
+    const register = mockRegistration();
+    jest.replaceProperty(process, "env", { ...process.env, NODE_ENV: "production" });
+
+    render(<ServiceWorkerRegistration />);
+
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledWith("/sw.js", { scope: "/" });
+  });
+
+  it("skips worker registration on mount in the test environment", () => {
+    const register = mockRegistration();
+
+    render(<ServiceWorkerRegistration />);
+
+    expect(register).not.toHaveBeenCalled();
+  });
 });
 
 it("registers the worker at the root scope in production", () => {
