@@ -220,6 +220,9 @@ const PUBLIC_ROUTES = [
   "/favicon.ico",
   "/manifest.json",
   "/sw.js",
+  // The service worker precaches this during install, even before sign-in.
+  // Redirecting to /login would cache the login page as the offline page.
+  "/offline.html",
   "/service-record",
   "/receipt",
   // The PDF preview loads this as a Web Worker. A redirect here would not just
