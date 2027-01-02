@@ -532,14 +532,14 @@ test("Mobile CI runs two parallel lanes with both Jest shards when selected", as
     const afterInstall = (lane) => `        if: \${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == '${lane}' }}`;
     const shards = steps.filter((step) => stepName(step).startsWith("Unit tests"));
     assert.equal(shards.length, 2, "Mobile CI must define exactly two Jest shards");
-    for (const [step, shard, condition] of [
-        [shards[0], 2, afterInstall("static")],
-        [shards[1], 1, "        if: matrix.lane == 'build'"],
+    for (const [step, shard, condition, testFlags] of [
+        [shards[0], 2, afterInstall("static"), "--shard=2/2"],
+        [shards[1], 1, "        if: matrix.lane == 'build'", "--shard=1/2 --maxWorkers=100%"],
     ]) {
         assert.deepEqual(contentLines(step), [
             `      - name: Unit tests (${shard}/2)`,
             condition,
-            `        run: pnpm --filter ./mobile test --shard=${shard}/2`,
+            `        run: pnpm --filter ./mobile test ${testFlags}`,
             "        env:",
             "          CI: true",
         ], `Mobile CI Jest shard ${shard}/2 must use its exact predicate, command, and CI env`);

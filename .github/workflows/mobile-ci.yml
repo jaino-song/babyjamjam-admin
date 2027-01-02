@@ -140,7 +140,7 @@ jobs:
 
       - name: Unit tests (1/2)
         if: matrix.lane == 'build'
-        run: pnpm --filter ./mobile test --shard=1/2
+        run: pnpm --filter ./mobile test --shard=1/2 --maxWorkers=100%
         env:
           CI: true
 
