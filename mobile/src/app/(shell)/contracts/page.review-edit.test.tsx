@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
+import type { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { eformsignApi } from "@/services/api";
 
@@ -22,6 +24,13 @@ const mockSaveValues = jest.fn();
 const mockToast = jest.fn();
 const mockReceiptSendable = jest.fn();
 const mockOpenEventSource = jest.fn();
+const mockDeleteDocument = jest.fn();
+const mockSendReceiptLink = jest.fn();
+const mockUseBackClosesLayer = jest.fn<void, Parameters<typeof useBackClosesLayer>>();
+
+jest.mock("@/hooks/use-back-closes-layer", () => ({
+  useBackClosesLayer: (...args: Parameters<typeof useBackClosesLayer>) => mockUseBackClosesLayer(...args),
+}));
 
 jest.mock("@/hooks/useInfiniteContracts", () => ({
   CONTRACTS_NEXT_PAGE_SIZE: 6,
@@ -34,7 +43,7 @@ jest.mock("@/hooks/useEformsignAuth", () => ({
 jest.mock("@/hooks/useEformsignDocumentEvents", () => ({ useEformsignDocumentEvents: jest.fn() }));
 jest.mock("@/hooks/useEformsignDocuments", () => ({
   eformsignQueryKeys: { documents: () => ["eformsign-documents"] },
-  useDeleteEformsignDocument: () => ({ isPending: false, mutateAsync: jest.fn() }),
+  useDeleteEformsignDocument: () => ({ isPending: false, mutateAsync: mockDeleteDocument }),
 }));
 jest.mock("@/hooks/useEformsign", () => ({
   useEformsign: () => ({ isLoaded: false, openDocument: jest.fn() }),
@@ -93,6 +102,7 @@ jest.mock("@/services/api", () => {
       getDocument: (...args: unknown[]) => mockGetDocument(...args),
       getContractReviewEdit: (...args: unknown[]) => mockReadValues(...args),
       saveContractReviewEdit: (...args: unknown[]) => mockSaveValues(...args),
+      sendReceiptLink: (...args: unknown[]) => mockSendReceiptLink(...args),
     },
   };
 });
@@ -155,7 +165,7 @@ function byDataComponent(value: string): HTMLElement | null {
   return document.querySelector(`[data-component="${value}"]`);
 }
 
-async function openDetail(options: DocOptions = {}) {
+function renderContracts(options: DocOptions) {
   const doc = reviewDoc(options);
   mockUseInfiniteContracts.mockReturnValue({
     data: { pages: [{ documents: [doc] }] },
@@ -178,6 +188,10 @@ async function openDetail(options: DocOptions = {}) {
       <ContractsPage />
     </QueryClientProvider>,
   );
+}
+
+async function openDetail(options: DocOptions = {}) {
+  renderContracts(options);
   await tick();
   fireEvent.click(byDataComponent(`${LIST}_body_row`)!);
   await tick();
@@ -220,6 +234,7 @@ function actionLabels(): string[] {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseBackClosesLayer.mockReset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { retry: false } },
   });
@@ -229,6 +244,170 @@ beforeEach(() => {
   mockReceiptSendable.mockReturnValue(true);
   mockReadValues.mockResolvedValue({ revision: 3, values: { provider1Name: "이전이름" } });
   mockSaveValues.mockResolvedValue({ ok: true });
+});
+
+describe("browser Back in contracts", () => {
+  function expectLayer(name: string, open: boolean, closeDisabled?: boolean) {
+    const call = mockUseBackClosesLayer.mock.calls.findLast(([, close]) => close.name === name);
+    if (!call) throw new Error(`No Back hook call for ${name}`);
+    expect(call).toEqual(closeDisabled === undefined
+      ? [open, expect.any(Function)]
+      : [open, expect.any(Function), { closeDisabled }]);
+    return call[1];
+  }
+
+  it("closes the detail sheet and returns to the list", async () => {
+    renderContracts({});
+    expectLayer("closeDetailSheet", false, false);
+    const row = byDataComponent(`${LIST}_body_row`)!;
+    fireEvent.click(row);
+    const close = expectLayer("closeDetailSheet", true, false);
+
+    act(close);
+
+    expectLayer("closeDetailSheet", false, false);
+    expect(sheetIsOpen()).toBe(false);
+    expect(row).toBeVisible();
+  });
+
+  it("closes only the values editor and holds both layers while saving", async () => {
+    mockSaveValues.mockReturnValueOnce(new Promise(() => undefined));
+    await openDetail();
+    expectLayer("closeValuesEditor", false, false);
+    await openEditView();
+    const close = expectLayer("closeValuesEditor", true, false);
+
+    act(close);
+
+    expectLayer("closeValuesEditor", false, false);
+    expectEditView(false);
+    expect(sheetIsOpen()).toBe(true);
+
+    await openEditView();
+    fireEvent.change(providerInput(), { target: { value: "새이름" } });
+    fireEvent.click(byDataComponent(`${PANE}_footer_save`)!);
+    await tick();
+
+    expectLayer("closeValuesEditor", true, true);
+    expectLayer("closeDetailSheet", true, true);
+    expect(headerBack()).toBeDisabled();
+    expect(sheetClose()).toBeDisabled();
+  });
+
+  it("closes only the PDF preview", async () => {
+    await openDetail();
+    expectLayer("closePreview", false);
+    fireEvent.click(byDataComponent(`${ACTIONS}_preview`)!);
+    const close = expectLayer("closePreview", true);
+    expect(screen.getByRole("region", { name: "계약서 PDF 미리보기" })).toBeVisible();
+
+    act(close);
+
+    expectLayer("closePreview", false);
+    expect(screen.queryByRole("region", { name: "계약서 PDF 미리보기" })).not.toBeInTheDocument();
+    expect(sheetIsOpen()).toBe(true);
+  });
+
+  it("closes only the delete confirmation and holds it while deleting", async () => {
+    mockDeleteDocument.mockReturnValueOnce(new Promise(() => undefined));
+    await openDetail();
+    expectLayer("cancelDeleteDocument", false, false);
+    const user = userEvent.setup();
+    const openDelete = async () => {
+      await user.click(screen.getByRole("button", { name: "계약 옵션" }));
+      await user.click(screen.getByRole("menuitem", { name: "삭제" }));
+      return screen.findByRole("dialog", { name: "계약서 삭제" });
+    };
+    await openDelete();
+    const close = expectLayer("cancelDeleteDocument", true, false);
+
+    act(close);
+
+    expectLayer("cancelDeleteDocument", false, false);
+    expect(screen.queryByRole("dialog", { name: "계약서 삭제" })).not.toBeInTheDocument();
+    expect(sheetIsOpen()).toBe(true);
+
+    const confirmation = await openDelete();
+    fireEvent.click(within(confirmation).getByRole("button", { name: "삭제" }));
+    expectLayer("cancelDeleteDocument", true, true);
+    expect(within(confirmation).getByRole("button", { name: "취소" })).toBeDisabled();
+  });
+
+  it.each([
+    ["최종 확인", "closeFinalizeDialog", "산모 계약서"],
+    ["완료할까요?", "cancelServiceRecordFinalize", "제공기록지"],
+  ])("closes only the %s confirmation", async (title, callback, templateName) => {
+    await openDetail({ templateName });
+    expectLayer(callback, false, false);
+    fireEvent.click(byDataComponent(`${ACTIONS}_sign`)!);
+    const close = expectLayer(callback, true, false);
+    expect(screen.getByRole("dialog", { name: title })).toBeVisible();
+
+    act(close);
+
+    expectLayer(callback, false, false);
+    expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument();
+    expect(sheetIsOpen()).toBe(true);
+  });
+
+  it("closes only the receipt confirmation and holds it while sending", async () => {
+    mockSendReceiptLink.mockReturnValueOnce(new Promise(() => undefined));
+    await openDetail();
+    const title = "서비스 종료 안내 문자를 보낼까요?";
+    expectLayer("closeReceiptSendConfirm", false, false);
+    fireEvent.click(screen.getByRole("button", { name: "영수증 문자 발송" }));
+    const close = expectLayer("closeReceiptSendConfirm", true, false);
+    expect(screen.getByRole("dialog", { name: title })).toBeVisible();
+
+    act(close);
+
+    expectLayer("closeReceiptSendConfirm", false, false);
+    expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument();
+    expect(sheetIsOpen()).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "영수증 문자 발송" }));
+    const confirmation = screen.getByRole("dialog", { name: title });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "발송하기" }));
+    expectLayer("closeReceiptSendConfirm", true, true);
+    expect(within(confirmation).getByRole("button", { name: "취소" })).toBeDisabled();
+  });
+
+  it("takes two Back presses to close the PDF preview and then the detail sheet", async () => {
+    const realHook = jest.requireActual<typeof import("@/hooks/use-back-closes-layer")>("@/hooks/use-back-closes-layer");
+    const initialState: unknown = window.history.state;
+    const pageState = { kept: true };
+    const go = jest.spyOn(window.history, "go").mockImplementation(() => undefined);
+    const backTo = (state: unknown) => act(() => {
+      window.history.replaceState(state, "");
+      window.dispatchEvent(new PopStateEvent("popstate", { state }));
+    });
+    realHook.resetBackClosesLayerForTests();
+    mockUseBackClosesLayer.mockImplementation(realHook.useBackClosesLayer);
+    window.history.replaceState(pageState, "");
+
+    try {
+      await openDetail();
+      const sheetState: unknown = window.history.state;
+      expect(sheetState).toMatchObject({ ...pageState, __bjjLayer: expect.any(Number) });
+      fireEvent.click(byDataComponent(`${ACTIONS}_preview`)!);
+      expect(screen.getByRole("region", { name: "계약서 PDF 미리보기" })).toBeVisible();
+      expect(window.history.state).not.toEqual(sheetState);
+
+      backTo(sheetState);
+      expect(screen.queryByRole("region", { name: "계약서 PDF 미리보기" })).not.toBeInTheDocument();
+      expect(sheetIsOpen()).toBe(true);
+
+      backTo(pageState);
+      expect(sheetIsOpen()).toBe(false);
+      expect(byDataComponent(`${LIST}_body_row`)).toBeVisible();
+      expect(go).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      realHook.resetBackClosesLayerForTests();
+      window.history.replaceState(initialState, "");
+      go.mockRestore();
+    }
+  });
 });
 
 describe("문서 수정 button", () => {

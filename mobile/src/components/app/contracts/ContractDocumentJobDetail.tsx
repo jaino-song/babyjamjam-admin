@@ -14,6 +14,7 @@ import {
   jobFailureReason, jobOperation, jobStatus,
 } from "@/features/document-jobs/document-job-display";
 import { useManualDocumentJobRecovery } from "@/features/document-jobs/useManualDocumentJobRecovery";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { ContractJob } from "@/lib/eformsign/document-jobs-contract";
 import { RECOVERY_BRIDGE_PATH } from "@/lib/eformsign/recovery-bridge";
 import { documentJobsService, isDocumentJobsBranchCurrent } from "@/services/document-jobs";
@@ -95,6 +96,10 @@ export function ContractDocumentJobDetail({
   const recoveryBase = `${base}_recovery`;
   const info = `${base}_info`;
   const confirmCopy = confirm ? CONFIRM[confirm] : undefined;
+  const cancelJobConfirmation = () => {
+    if (!pending.current) setConfirm(null);
+  };
+  useBackClosesLayer(confirm !== null, cancelJobConfirmation, { closeDisabled: busy });
   const checkStatus = (component: string) => (
     <>
       {recovery.status === "checking" ? <LoadingState inline size="sm" label="전송 결과 확인 중" data-component={`${component}_checking`} /> : null}
@@ -152,8 +157,8 @@ export function ContractDocumentJobDetail({
           description={confirmCopy.description} cancelLabel="닫기" confirmLabel={confirmCopy.label}
           confirmVariant={confirm === "cancel" ? "destructive" : "default"} actionOrder="cancel-confirm"
           loading={busy} confirmDisabled={confirm !== null && !allowed(confirm)} onConfirm={submit}
-          onCancel={() => { if (!pending.current) setConfirm(null); }}
-          onOpenChange={next => { if (!next && !pending.current) setConfirm(null); }} />
+          onCancel={cancelJobConfirmation}
+          onOpenChange={next => { if (!next) cancelJobConfirmation(); }} />
       ) : null}
       {recovery.nonce ? (
         <Dialog open onOpenChange={next => { if (!next) recovery.close(); }}>
