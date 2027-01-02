@@ -4,12 +4,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { toast } from "@/hooks/use-toast";
 import type { ContractJob } from "@/lib/eformsign/document-jobs-contract";
 import { isRecoveryBridgeNonce, RECOVERY_BRIDGE_CHANNEL, RECOVERY_BRIDGE_PATH } from "@/lib/eformsign/recovery-bridge";
+import { readLayoutCountHint, rememberLayoutCount } from "@/lib/layout-count-hint";
 
 import { ContractDocumentJobsNotice } from "./ContractDocumentJobsNotice";
 
 jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 
 const branchId = "qa-branch";
+const layoutHintKey = `contract-jobs:${branchId}`;
+const noticeSkeleton = '[data-component$="_notice-skeleton"]';
 const jobId = "e9226841-8628-41b2-85c3-d3e716dc7500";
 const otherJobId = "e9226841-8628-41b2-85c3-d3e716dc7501";
 const time = "2026-12-30T05:30:00.000Z";
@@ -49,6 +52,7 @@ const originalFetch = global.fetch;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  window.localStorage.clear();
   document.cookie = `selected_branch_id=${branchId}; path=/`;
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   jobs = [job];
@@ -78,16 +82,66 @@ afterEach(() => {
   document.cookie = "selected_branch_id=; Max-Age=0; path=/";
 });
 
-function mount(reactStrictMode = false) {
+function mount(reactStrictMode = false, enabled?: boolean) {
   const onContractsChanged = jest.fn();
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <ContractDocumentJobsNotice data-component="mobile_contracts_page_document-jobs" branchId={branchId} onContractsChanged={onContractsChanged} />
+      <ContractDocumentJobsNotice data-component="mobile_contracts_page_document-jobs" branchId={branchId} onContractsChanged={onContractsChanged} enabled={enabled} />
     </QueryClientProvider>,
     { reactStrictMode },
   );
   return { onContractsChanged, ...view };
 }
+
+it("reserves the notice while the list request is pending and shows the resolved jobs", async () => {
+  rememberLayoutCount(layoutHintKey, 2);
+  let finish!: (value: Response) => void;
+  read.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  const { container } = mount();
+
+  expect(fetchCalls).toHaveBeenCalledWith("/api/eformsign-docs/jobs", expect.anything());
+  expect(container.querySelector(noticeSkeleton)).toBeInTheDocument();
+  expect(screen.queryByText(/문서 처리 실패/)).not.toBeInTheDocument();
+
+  finish(response({ requiresAttention: [job, { ...job, jobId: otherJobId }] }));
+  expect(await screen.findByRole("button", { name: "문서 처리 실패 2건" })).toBeInTheDocument();
+  expect(container.querySelector(noticeSkeleton)).not.toBeInTheDocument();
+  expect(readLayoutCountHint(layoutHintKey)).toBe(2);
+});
+
+it("renders nothing while the list request is pending without a hint", () => {
+  read.mockReturnValueOnce(new Promise<Response>(() => {}));
+  const { container } = mount();
+
+  expect(fetchCalls).toHaveBeenCalledWith("/api/eformsign-docs/jobs", expect.anything());
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("removes the reserved notice and records zero when the list resolves empty", async () => {
+  rememberLayoutCount(layoutHintKey, 2);
+  let finish!: (value: Response) => void;
+  read.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  const { container } = mount();
+  expect(container.querySelector(noticeSkeleton)).toBeInTheDocument();
+
+  finish(response({ requiresAttention: [] }));
+  await waitFor(() => expect(readLayoutCountHint(layoutHintKey)).toBe(0));
+  expect(container).toBeEmptyDOMElement();
+});
+
+it.each([2, null])("keeps the list query unmounted while disabled with hint %s", (hint) => {
+  if (hint !== null) rememberLayoutCount(layoutHintKey, hint);
+  const { container } = mount(false, false);
+
+  if (hint === null) {
+    expect(container).toBeEmptyDOMElement();
+  } else {
+    expect(container.querySelector(noticeSkeleton)).toBeInTheDocument();
+    expect(screen.queryByText(/문서 처리 실패/)).not.toBeInTheDocument();
+  }
+  expect(fetchCalls).not.toHaveBeenCalledWith("/api/eformsign-docs/jobs", expect.anything());
+  expect(queryClient.getQueryState(["eformsign-docs", "contract-jobs", branchId])).toBeUndefined();
+});
 
 async function selectJob(clientName = "김하늘") {
   fireEvent.click(await screen.findByRole("button", { name: /문서 처리 실패 \d건/ }));
@@ -124,6 +178,7 @@ function emit(frame: HTMLIFrameElement, nonce: string, type: string, overrides: 
 it("opens an accessible list and detail, displays safe job info and restores focus", async () => {
   mount();
   const detail = await selectJob();
+  expect(readLayoutCountHint(layoutHintKey)).toBe(1);
   expect(within(detail).getAllByText("서비스 계약서 생성")).toHaveLength(2);
   expect(within(detail).getAllByText("처리 실패")).toHaveLength(2);
   expect(within(detail).getByText("전송 결과를 확인하지 못했어요.")).toBeVisible();
@@ -310,9 +365,10 @@ it.each([
   const confirm = within(modal).getByRole("button", { name: confirmation });
   act(() => { confirm.click(); confirm.click(); });
   expect(handler).toHaveBeenCalledTimes(1);
-  jobs = [];
+  read.mockReturnValueOnce(new Promise<Response>(() => {}));
   await act(async () => finish(response(result)));
   await screen.findByText("확인이 필요한 계약서 작업이 없어요.");
+  expect(readLayoutCountHint(layoutHintKey)).toBe(0);
   expect(toast).toHaveBeenCalledWith(expect.objectContaining({ variant: "success" }));
 });
 

@@ -9,9 +9,11 @@ import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import { jobOperation, jobStatus } from "@/features/document-jobs/document-job-display";
 import { toast } from "@/hooks/use-toast";
 import type { ContractJob } from "@/lib/eformsign/document-jobs-contract";
+import { rememberLayoutCount, useLayoutCountHint } from "@/lib/layout-count-hint";
 import { documentJobsService, isDocumentJobsBranchCurrent } from "@/services/document-jobs";
 
 import { ContractDocumentJobDetail } from "./ContractDocumentJobDetail";
@@ -20,6 +22,7 @@ interface Props {
   "data-component": string;
   branchId: string;
   onContractsChanged: () => void;
+  enabled?: boolean;
 }
 
 function subscribeToBranchContext(onChange: () => void) {
@@ -33,13 +36,25 @@ function subscribeToBranchContext(onChange: () => void) {
   };
 }
 
-export function ContractDocumentJobsNotice(props: Props) {
-  const aligned = useSyncExternalStore(subscribeToBranchContext, () => isDocumentJobsBranchCurrent(props.branchId), () => false);
-  if (!aligned) return null;
-  return <BranchDocumentJobsNotice key={props.branchId} {...props} />;
+function DocumentJobsNoticePlaceholder({ base }: { base: string }) {
+  return (
+    <section data-component={base} data-slot="document-jobs" data-source-component="ContractDocumentJobsNotice" className="flex shrink-0 flex-col">
+      <Skeleton aria-hidden="true" data-component={`${base}_notice-skeleton`} className="min-h-11 w-full rounded-2xl" />
+    </section>
+  );
 }
 
-function BranchDocumentJobsNotice({ "data-component": base, branchId, onContractsChanged }: Props) {
+export function ContractDocumentJobsNotice({ enabled = true, ...props }: Props) {
+  const aligned = useSyncExternalStore(subscribeToBranchContext, () => isDocumentJobsBranchCurrent(props.branchId), () => false);
+  const hint = useLayoutCountHint(`contract-jobs:${props.branchId}`);
+  if (!aligned) return null;
+  if (!enabled) {
+    return hint !== null && hint > 0 ? <DocumentJobsNoticePlaceholder base={props["data-component"]} /> : null;
+  }
+  return <BranchDocumentJobsNotice key={props.branchId} {...props} hint={hint} />;
+}
+
+function BranchDocumentJobsNotice({ "data-component": base, branchId, onContractsChanged, hint }: Omit<Props, "enabled"> & { hint: number | null }) {
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState<ContractJob | null>(null);
   const [recoveryActive, setRecoveryActive] = useState(false);
@@ -64,6 +79,12 @@ function BranchDocumentJobsNotice({ "data-component": base, branchId, onContract
   useLayoutEffect(() => {
     if (open) title.current?.focus({ preventScroll: true });
   }, [open, selected?.jobId]);
+
+  useEffect(() => {
+    if (query.data !== undefined && query.isSuccess) {
+      rememberLayoutCount(`contract-jobs:${branchId}`, query.data.length);
+    }
+  }, [branchId, query.data, query.isSuccess]);
 
   const refreshJobs = query.refetch;
   const refetch = useCallback(() => {
@@ -95,7 +116,9 @@ function BranchDocumentJobsNotice({ "data-component": base, branchId, onContract
     refetch();
     if (contractsChanged) onContractsChanged();
   };
-  if (!open && !jobs.length && !query.isError) return null;
+  if (!open && !jobs.length && !query.isError) {
+    return query.isPending && hint !== null && hint > 0 ? <DocumentJobsNoticePlaceholder base={base} /> : null;
+  }
   return (
     <section data-component={base} data-slot="document-jobs" data-source-component="ContractDocumentJobsNotice" className="flex shrink-0 flex-col">
       {query.isError && !open ? (

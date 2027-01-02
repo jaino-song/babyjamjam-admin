@@ -2,9 +2,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 // Loading placeholder for one row, shaped like the row it stands in for so the
 // list does not reflow when the data lands: an upcoming row puts a badge above
-// a timestamp in a split trailing column, a past row stacks three copy lines
-// with the badge underneath. Mirrors desktop's AnimatedSlotList skeleton slots
-// instead of the single centered spinner this replaced.
+// a timestamp in the trailing column. A past row puts its title and recipient
+// metadata in the info column and a single badge in the trailing column.
 export function MessageHistoryRowSkeleton({ dataComponent, variant }: {
   dataComponent: string;
   variant: "upcoming" | "past";
@@ -26,13 +25,17 @@ export function MessageHistoryRowSkeleton({ dataComponent, variant }: {
           </div>
         </div>
       ) : (
-        <div className="message-data-row-copy" data-slot="message-data-row-copy">
+        <div className="message-data-row-copy message-data-row-copy-split" data-slot="message-data-row-copy">
           <div className="message-data-row-info" data-slot="message-data-row-info">
             <Skeleton className={`h-3 w-28 ${line}`} />
-            <Skeleton className={`mt-1 h-3 w-40 max-w-full ${line}`} />
-            <Skeleton className={`mt-1 h-3 w-20 ${line}`} />
+            <div className="message-data-row-meta mt-1" data-component={`${dataComponent}_meta`} data-slot="message-data-row-meta">
+              <Skeleton className={`h-3 w-16 min-w-0 ${line}`} />
+              <Skeleton className={`h-3 w-20 ${line}`} />
+            </div>
           </div>
-          <Skeleton className="mt-1 h-5 w-16 rounded-full bg-v3-dim-white" />
+          <div className="message-data-status-group" data-component={`${dataComponent}_status-group`} data-slot="message-data-status-group">
+            <Skeleton className="h-5 w-16 rounded-full bg-v3-dim-white" />
+          </div>
         </div>
       )}
     </div>
