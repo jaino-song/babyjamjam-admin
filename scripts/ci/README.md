@@ -222,3 +222,7 @@ wait. Check that the protected `impact-backend`, `impact-frontend`, and
 `impact-mobile` artifacts report the expected event SHAs and the same
 `selected` flags across comparable runs, and confirm that each `verify` job's
 protected-base completion step succeeds.
+
+When comparing different shard counts, record the slowest Jest step, the
+last mobile job to finish, and total runner time including setup. Compare
+the suite paths from every shard with the unsharded Jest inventory.
