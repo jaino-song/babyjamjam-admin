@@ -317,6 +317,13 @@ describe("middleware API route protection", () => {
     expect(response.headers.get("x-middleware-next")).toBe("1");
   });
 
+  it("allows the offline fallback to be precached without a session", async () => {
+    const response = await middleware(createRequest("/offline.html"));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
   it("does not treat the receipt-links send route as public — it requires a session", async () => {
     // Regression guard for a mutant that simplifies isRouteMatch() to a bare
     // `pathname.startsWith(route)`: "/api/receipt-links/send".startsWith("/api/receipt")
