@@ -539,7 +539,7 @@ test("Mobile CI runs two parallel lanes with both Jest shards when selected", as
         assert.deepEqual(contentLines(step), [
             `      - name: Unit tests (${shard}/2)`,
             condition,
-            `        run: pnpm --filter ./mobile test --shard=${shard}/2`,
+            `        run: pnpm --filter ./mobile test --shard=${shard}/2 --maxWorkers=100%`,
             "        env:",
             "          CI: true",
         ], `Mobile CI Jest shard ${shard}/2 must use its exact predicate, command, and CI env`);

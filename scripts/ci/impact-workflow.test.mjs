@@ -1909,8 +1909,8 @@ function mobileChecksStepsAtBase(job, baseSteps) {
   assert.ok(unitIndex >= 0, 'mobile checks: unit tests exist in the base');
   const unitStep = baseSteps[unitIndex];
   assert.deepEqual(steps.slice(unitIndex, unitIndex + 2), [
-    {...unitStep, name: 'Unit tests (2/2)', if: afterInstall('static'), run: `${unitStep.run} --shard=2/2`},
-    {...unitStep, name: 'Unit tests (1/2)', if: "matrix.lane == 'build'", run: `${unitStep.run} --shard=1/2`},
+    {...unitStep, name: 'Unit tests (2/2)', if: afterInstall('static'), run: `${unitStep.run} --shard=2/2 --maxWorkers=100%`},
+    {...unitStep, name: 'Unit tests (1/2)', if: "matrix.lane == 'build'", run: `${unitStep.run} --shard=1/2 --maxWorkers=100%`},
   ], 'mobile checks: both Jest shards have exact predicates, commands, and env');
 
   const staticSteps = ['Type check', 'Type check shared package', 'Lint', 'data-component re-entry guard',
@@ -1939,6 +1939,20 @@ test('mobile checks project to the historical steps and reject changes outside t
 
   const step = (job, name) => job.steps.find(step => step.name === name);
   const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
+  for (const shard of ['1/2', '2/2']) {
+    for (const [label, flag, replacement] of [
+      ['missing shard flag', ` --shard=${shard}`, ''],
+      ['missing worker flag', ' --maxWorkers=100%', ''],
+      ['wrong worker limit', '--maxWorkers=100%', '--maxWorkers=50%'],
+    ]) {
+      await t.test(`Jest shard ${shard}: ${label}`, () => {
+        const copy = structuredClone(job);
+        const unitStep = step(copy, `Unit tests (${shard})`);
+        unitStep.run = unitStep.run.replace(flag, replacement);
+        assert.throws(() => mobileChecksStepsAtBase(copy, baseSteps), /both Jest shards have exact predicates, commands, and env/);
+      });
+    }
+  }
   for (const [label, mutate] of [
     ['missing matrix lane', job => job.strategy.matrix.lane.pop()],
     ['excluded matrix lane', job => {job.strategy.matrix.exclude = [{lane: 'static'}];}],
