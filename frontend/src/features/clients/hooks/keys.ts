@@ -1,4 +1,4 @@
-import type { ClientListTab } from "../types";
+import type { ClientDocumentFilter, ClientListTab } from "../types";
 
 export interface ClientListKeyFilters {
   page?: number;
@@ -13,6 +13,7 @@ export interface ClientDirectoryKeyFilters {
   limit?: number;
   search?: string;
   tab?: ClientListTab;
+  documentFilter?: ClientDocumentFilter;
 }
 
 export interface ClientSummaryKeyFilters {
@@ -53,6 +54,7 @@ export const clientKeys = {
       limit: filters.limit,
       search: searchScope(filters.search),
       tab: filters.tab ?? "all",
+      ...(filters.documentFilter ? { documentFilter: filters.documentFilter } : {}),
     }] as const,
   allClients: (branchId?: string | null) =>
     [...clientKeys.lists(), "all", branchScope(branchId)] as const,
@@ -64,6 +66,8 @@ export const clientKeys = {
     }] as const,
   serviceRecordMissing: (branchId?: string | null) =>
     [...clientKeys.all, "service-record-missing", { branchId: branchScope(branchId) }] as const,
+  documentSummary: (branchId?: string | null) =>
+    [...clientKeys.all, "document-summary", { branchId: branchScope(branchId) }] as const,
   details: () => [...clientKeys.all, "detail"] as const,
   /**
    * Keep the historical unscoped key available as a prefix for invalidation

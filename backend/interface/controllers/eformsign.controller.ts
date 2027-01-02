@@ -36,6 +36,7 @@ import { stringFromUnknown } from "application/utils/eformsign-document-customer
 import {
     EformsignMirrorListService,
     enrichMirrorPage,
+    type UnlinkedDocumentScope,
 } from "application/services/eformsign-mirror-list.service";
 import { EformsignDocumentMirrorService } from "application/services/eformsign-document-mirror.service";
 import { ContractSupersedeService } from "application/services/contract-supersede.service";
@@ -162,6 +163,17 @@ function parseDisplayStatus(value: string | undefined): EformsignDocDisplayStatu
     }));
 }
 
+function parseUnlinkedScope(value: string | undefined): UnlinkedDocumentScope | undefined {
+    if (value === undefined || value === "") return undefined;
+    if (value === "open" || value === "closed") return value;
+    throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+        pointer: "/unlinked",
+        code: "INVALID_VALUE",
+        detail: "연결 안 된 문서는 진행 중 또는 종료로 선택해 주세요.",
+        location: "query",
+    }));
+}
+
 function parseSection(value: string | undefined): EformsignListSection | undefined {
     if (value === undefined || value === "") return undefined;
     if (value === "maternity" || value === "service-records") return value;
@@ -275,6 +287,7 @@ export class EformsignController {
         search?: string;
         excludeDeleted?: boolean;
         displayStatus?: EformsignDocDisplayStatus;
+        unlinked?: UnlinkedDocumentScope;
     }) {
         // Through the same snapshot the API path uses. Not for the vendor calls it saves —
         // there are none here — but because pagination has to walk one generation: a
@@ -483,6 +496,7 @@ export class EformsignController {
         @Query("excludeDeleted") excludeDeletedValue?: string,
         @Query("displayStatus") displayStatusValue?: string,
         @Query("section") sectionValue?: string,
+        @Query("unlinked") unlinkedValue?: string,
     ) {
         try {
             const parsedLimit = parseInteger(limit, "limit", { defaultValue: 100, min: 1, max: 100 });
@@ -491,6 +505,7 @@ export class EformsignController {
             const statusCategory = parseStatusCategory(statusCategoryValue);
             const excludeDeleted = parseBooleanQuery(excludeDeletedValue, "excludeDeleted", false);
             const displayStatus = parseDisplayStatus(displayStatusValue);
+            const unlinked = parseUnlinkedScope(unlinkedValue);
             const branchId = tenant.branchId ?? "";
 
             const isHeadquarters = await this.isHeadquartersBranch(branchId);
@@ -512,6 +527,7 @@ export class EformsignController {
                 search,
                 excludeDeleted,
                 displayStatus,
+                unlinked,
             });
         } catch (error) {
             throwHttpOrInternalError(error);

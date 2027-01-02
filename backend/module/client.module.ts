@@ -7,6 +7,7 @@ import {
     GetClientDashboardSummaryUsecase,
     ListClientsUsecase,
     ListClientsPaginatedUsecase,
+    SummarizeClientDocumentsUsecase,
     UpdateClientUsecase,
 } from "application/usecases/client";
 import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interface";
@@ -55,6 +56,7 @@ import { HolidayModule } from "./holiday.module";
         GetClientDashboardSummaryUsecase,
         ListClientsUsecase,
         ListClientsPaginatedUsecase,
+        SummarizeClientDocumentsUsecase,
         UpdateClientUsecase,
         ClientService,
         ClientNoteService,

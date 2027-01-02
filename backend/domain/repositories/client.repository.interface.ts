@@ -349,6 +349,8 @@ export interface IClientRepository {
         search?: string,
         tab?: ClientListTab,
         now?: Date,
+        /** Restricts the page to these clients, on top of the search and the tab. */
+        clientIds?: readonly number[],
     ): Promise<ClientListPage>;
     findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]>;
     /** Lean branch candidates with a start or end on or after Korean today. */

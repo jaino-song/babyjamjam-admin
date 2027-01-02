@@ -440,7 +440,7 @@ export const eformsignApi = {
     // Note: eformsign routes use /eformsign prefix to avoid conflict with file storage /documents
     // Unified endpoint - fetches all documents in single request (more efficient)
     // section: backend resolves the template filter server-side; overrides templateId/templateMatch.
-    getAllDocuments: async (params?: { limit?: number; skip?: number; type?: string | null; section?: "maternity" | "service-records"; templateId?: string; templateMatch?: "include" | "exclude"; search?: string; excludeDeleted?: boolean }): Promise<EformsignDocumentsResponse> => {
+    getAllDocuments: async (params?: { limit?: number; skip?: number; type?: string | null; section?: "maternity" | "service-records"; templateId?: string; templateMatch?: "include" | "exclude"; search?: string; excludeDeleted?: boolean; unlinked?: "open" | "closed" }): Promise<EformsignDocumentsResponse> => {
         const { data } = await api.get('/eformsign/documents', { params });
         return data;
     },

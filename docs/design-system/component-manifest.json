@@ -1105,7 +1105,8 @@
         "replaces": [
           "page-local filter chip rows",
           "ALL_FILTER-style local constants"
-        ]
+        ],
+        "note": "One labelled single-choice row with optional counts. Pass it to ListPanel's filters prop to place it under the tabs."
       },
       {
         "name": "FloatingQuickActions",

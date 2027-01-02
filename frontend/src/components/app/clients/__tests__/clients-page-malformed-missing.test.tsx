@@ -19,6 +19,10 @@ jest.mock('@/features/clients/hooks/use-send-client-receipt', () => ({
   useSendClientReceipt: () => ({ isSending: false, sendReceipt: jest.fn() }),
 }));
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: jest.fn() }) }));
+jest.mock('@/components/app/clients/UnlinkedDocuments', () => ({
+  UnlinkedDocumentsCard: () => null,
+  UnlinkedDocumentsPanel: () => null,
+}));
 jest.mock('@/features/clients/hooks/use-clients', () => ({
   ...jest.requireActual('@/features/clients/hooks/use-clients'),
   useClientDirectory: () => ({
@@ -26,6 +30,7 @@ jest.mock('@/features/clients/hooks/use-clients', () => ({
     data: {}, matchedTotal: 1, isBranchContextReady: true,
     isInitialLoading: false, isInitialError: false, hasStaleData: false,
   }),
+  useClientDocumentSummary: () => ({ data: undefined }),
   useClientListSummary: () => ({ isBranchContextReady: true }),
   useClient: () => ({ data: undefined }),
   useDeleteClient: () => ({ mutateAsync: jest.fn(), isPending: false }),

@@ -10,9 +10,7 @@ import {
     type MouseEvent,
 } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebounce } from "use-debounce";
-import { normalizeApiError } from "@babyjamjam/shared";
 import {
     Workflow,
     Users,
@@ -22,17 +20,19 @@ import {
     Clock,
     UserCheck,
     AlertTriangle,
-    FileSignature,
+    Archive,
+    FileSearch,
 } from "lucide-react";
 import { useActiveBranchId } from "@/features/system-templates/branch-context";
 import {
     useClientDirectory,
+    useClientDocumentSummary,
     useClientListSummary,
     useClient,
 } from "@/features/clients/hooks/use-clients";
 import { useToast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
-import type { ClientListTab } from "@/features/clients/types";
+import type { ClientDocumentFilter, ClientListTab } from "@/features/clients/types";
 import {
     getClientBadgeAvatarClassName,
     getClientAvatarBadge,
@@ -51,32 +51,35 @@ import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
-import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
+import { ClientAutomationsManager } from "@/components/app/clients/ClientAutomationsManager";
+import { UnlinkedDocumentsCard, UnlinkedDocumentsPanel } from "@/components/app/clients/UnlinkedDocuments";
+import { EformsignBackupHistory } from "@/components/app/contracts/EformsignBackupHistory";
+import { withClientDocumentBadges } from "@/lib/client/document-badges";
+import { ROLES } from "@/lib/constants/roles";
+import { useInitialUser } from "@/providers/UserProvider";
 import { useClientDetailActions } from "@/components/app/clients/useClientDetailActions";
 import { ClientDetailModal } from "@/components/app/clients/ClientDetailModal";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import {
     StatsBar,
     SplitLayout,
     ListPanel,
     DetailPanel,
-    InfoCard,
     ClientListStatus,
     AnimatedSlotList,
     AnimatedSlotListItemContent,
     HeaderActionButton,
     EmptyState,
+    FilterChips,
     PageSection,
     ListEmptyState,
     SectionNav,
     SteppedWizardStepper,
 } from "@/components/app/v3";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
-import { settingsApi, type ClientRegistrationPolicy } from "@/services/api";
 
 const FILTER_CHIPS: Array<{ label: string; value: ClientListTab }> = [
     { label: "전체", value: "all" },
@@ -89,9 +92,16 @@ const FILTER_CHIPS: Array<{ label: string; value: ClientListTab }> = [
     { label: "중단", value: "terminated" },
 ];
 
+const DOCUMENT_FILTERS: Array<{ label: string; value: ClientDocumentFilter; emptyMessage: string }> = [
+    { label: "검토 필요", value: "review", emptyMessage: "검토가 필요한 문서가 있는 고객이 없어요" },
+    { label: "서명 대기", value: "pending", emptyMessage: "서명을 기다리는 계약서가 있는 고객이 없어요" },
+    { label: "만료", value: "expired", emptyMessage: "계약서가 만료된 고객이 없어요" },
+];
+
 const CLIENT_SECTIONS = [
     { id: "list", label: "고객 목록", icon: Users },
     { id: "automation", label: "자동화", icon: Workflow },
+    { id: "backups", label: "문서 백업", icon: Archive },
 ] as const;
 
 type ClientSectionId = (typeof CLIENT_SECTIONS)[number]["id"];
@@ -103,155 +113,19 @@ interface ClientCreateEntry {
 
 type PendingCreateDiscardAction =
     | { type: "filter"; filter: ClientListTab }
+    | { type: "document-filter"; filter: ClientDocumentFilter | "all" }
+    | { type: "unlinked" }
     | { type: "select"; client: Client }
     | { type: "back" }
     | { type: "close" }
     | { type: "section"; section: ClientSectionId };
-
-type ClientAutomationItem = {
-    id: "eformsign-auto-client-registration";
-    title: string;
-    subtitle: string;
-    icon: typeof FileSignature;
-};
-
-const CLIENT_AUTOMATION_ITEMS: readonly ClientAutomationItem[] = [
-    {
-        id: "eformsign-auto-client-registration",
-        title: "전자문서 자동 고객 등록",
-        subtitle: "eformsign 계약서가 도착하면 고객 정보가 자동으로 등록됩니다.",
-        icon: FileSignature,
-    },
-];
-
-function ClientAutomationSection() {
-    const { toast } = useToast();
-    const queryClient = useQueryClient();
-    const { data: policy, isLoading } = useQuery({
-        queryKey: ["settings", "client-registration-policy"],
-        queryFn: settingsApi.getClientRegistrationPolicy,
-    });
-    const [selectedAutomationId, setSelectedAutomationId] = useState<ClientAutomationItem["id"] | null>(null);
-    const updatePolicy = useMutation({
-        mutationFn: settingsApi.updateClientRegistrationPolicy,
-        onMutate: async ({ clientAutoRegistration }: { clientAutoRegistration?: boolean }) => {
-            await queryClient.cancelQueries({ queryKey: ["settings", "client-registration-policy"] });
-            const previous = queryClient.getQueryData<ClientRegistrationPolicy>(["settings", "client-registration-policy"]);
-            queryClient.setQueryData<ClientRegistrationPolicy>(["settings", "client-registration-policy"], (current) =>
-                current && clientAutoRegistration !== undefined ? { ...current, clientAutoRegistration } : current,
-            );
-            return { previous };
-        },
-        onError: (_error, _variables, context) => {
-            if (context?.previous) queryClient.setQueryData(["settings", "client-registration-policy"], context.previous);
-            // Registered problem message (verified) or locally authored copy — the
-            // mutation outcome is surfaced, never silently swallowed.
-            const normalized = normalizeApiError(_error, { locale: "ko-KR", operation: "mutation" });
-            toast({ variant: "destructive", description: normalized.verified ? normalized.message : "고객 자동 등록 설정을 저장하지 못했어요" });
-        },
-        onSuccess: (saved) => queryClient.setQueryData(["settings", "client-registration-policy"], saved),
-        onSettled: async () => { await queryClient.invalidateQueries({ queryKey: ["settings", "client-registration-policy"] }); },
-    });
-    const selectedAutomation =
-        CLIENT_AUTOMATION_ITEMS.find((item) => item.id === selectedAutomationId) ?? null;
-    const selectedAutomationEnabled = selectedAutomation ? policy?.clientAutoRegistration === true : false;
-
-    return (
-        <section
-            data-component="desktop_clients_page_sections_section-content_automation-section"
-            className="flex h-full min-h-0 flex-1 flex-col"
-        >
-            <SplitLayout data-component="desktop_clients_page_sections_section-content_automation-section_split-layout"
-                hasSelection={selectedAutomation !== null}
-                onBack={() => setSelectedAutomationId(null)}
-            >
-                <ListPanel data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel"
-                    title="고객 자동화"
-                    subtitle="고객 등록과 문서 흐름을 자동화합니다."
-                >
-                    <div
-                        data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel_content"
-                        className="space-y-2"
-                    >
-                        <AnimatedSlotList<ClientAutomationItem>
-                            items={CLIENT_AUTOMATION_ITEMS}
-                            isLoading={false}
-                            className="space-y-2"
-                            getItemKey={(item) => item.id}
-                            itemVariant="card"
-                            getSlotState={({ item }) => ({
-                                isActive: item?.id === selectedAutomationId,
-                                isInteractive: Boolean(item),
-                            })}
-                            onSlotClick={(item) => setSelectedAutomationId(item.id)}
-                            render={({ item }) => {
-                                if (!item) return null;
-
-                                return (
-                                    <AnimatedSlotListItemContent
-                                        data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel_content_item"
-                                        icon={item.icon}
-                                        iconContainerClassName="text-v3-primary"
-                                        title={item.title}
-                                        subtitle={item.subtitle}
-                                        status={(
-                                            <Switch
-                                                data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel_content_item_toggle"
-                                                aria-label={`${item.title} 사용`}
-                                                checked={policy?.clientAutoRegistration === true}
-                                                disabled={isLoading || updatePolicy.isPending}
-                                                onClick={(event) => event.stopPropagation()}
-                                                onCheckedChange={(checked) => updatePolicy.mutate({ clientAutoRegistration: checked })}
-                                                className="ml-auto shrink-0"
-                                            />
-                                        )}
-                                    />
-                                );
-                            }}
-                        />
-                    </div>
-                </ListPanel>
-
-                {selectedAutomation ? (
-                    <DetailPanel data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel"
-                        compactBackLabel="자동화 목록으로 돌아가기"
-                        title={selectedAutomation.title}
-                        subtitle={selectedAutomation.subtitle}
-                    >
-                        <InfoCard
-                            data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel_info-card"
-                            title="자동화 안내"
-                        >
-                            <AutomationStatusNotice
-                                data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel_info-card_notice"
-                                enabled={selectedAutomationEnabled}
-                                automation={policy?.automation}
-                            />
-                        </InfoCard>
-                    </DetailPanel>
-                ) : (
-                    <DetailPanel data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel-empty"
-                        overlay={(
-                            <ListEmptyState
-                                icon={Workflow}
-                                message="왼쪽 목록에서 자동화 항목을 선택해 주세요."
-                                className="flex-none min-h-0"
-                            />
-                        )}
-                    >
-                        {null}
-                    </DetailPanel>
-                )}
-            </SplitLayout>
-        </section>
-    );
-}
 
 export default function ClientsPage() {
     const locale = useLocale();
     const router = useRouter();
     const searchParams = useSearchParams();
     const activeBranchId = useActiveBranchId();
+    const isOwner = useInitialUser()?.role === ROLES.owner;
     const clientIdParam = searchParams.get("id");
     const shouldOpenClientFormFromUrl = searchParams.get("openClientForm") === "1";
 
@@ -266,6 +140,8 @@ export default function ClientsPage() {
     const { toast } = useToast();
     const [searchQuery, setSearchQuery] = useState("");
     const [activeFilter, setActiveFilter] = useState<ClientListTab>("all");
+    const [documentFilter, setDocumentFilter] = useState<ClientDocumentFilter | "all">("all");
+    const [isUnlinkedOpen, setIsUnlinkedOpen] = useState(false);
     const [activeSection, setActiveSection] = useState<ClientSectionId>("list");
     const [clientFormActiveStep, setClientFormActiveStep] = useState(0);
     const [tabRequest, setTabRequest] = useState<{ clientId: number; tab: ClientDetailTabKey; nonce: number; caseId?: string } | null>(null);
@@ -279,6 +155,7 @@ export default function ClientsPage() {
         setTabRequest(request => request?.clientId === Number(clientIdParam) ? request : null);
         if (clientIdParam) {
             setSelectedClient(null);
+            setIsUnlinkedOpen(false);
             setUrlSelectionSuppressed(false);
         }
     }
@@ -288,8 +165,14 @@ export default function ClientsPage() {
     const directory = useClientDirectory({
         search: debouncedSearchQuery || undefined,
         tab: activeFilter,
+        documentFilter: documentFilter === "all" ? undefined : documentFilter,
         limit: 20,
     });
+    const documentSummary = useClientDocumentSummary().data;
+    const documentStateByClientId = useMemo(
+        () => new Map(documentSummary?.clients.map((state) => [state.clientId, state])),
+        [documentSummary],
+    );
     // The stats bar describes the whole branch: searching the list must not change or reload it.
     const listSummary = useClientListSummary();
     const [settledBranchId, setSettledBranchId] = useState<string | null | undefined>(undefined);
@@ -398,6 +281,7 @@ export default function ClientsPage() {
         createEntryRef.current = null;
         restoreCreateEntryRef.current = null;
         setSelectedClient(null);
+        setIsUnlinkedOpen(false);
         setIsCreatingClient(false);
         setClientFormActiveStep(0);
         if (clientIdParam || shouldOpenClientFormFromUrl) {
@@ -422,7 +306,7 @@ export default function ClientsPage() {
 
     const applySectionChange = (nextSection: ClientSectionId) => {
         setActiveSection(nextSection);
-        if (nextSection === "automation") {
+        if (nextSection !== "list") {
             clearClientSelectionSources();
             setIsCreateFormDirty(false);
             setPendingCreateDiscard(null);
@@ -475,6 +359,7 @@ export default function ClientsPage() {
         setClientFormActiveStep(0);
         setIsCreateFormDirty(false);
         setUrlSelectionSuppressed(false);
+        setIsUnlinkedOpen(false);
         // The URL owns selection, including when it already names this client.
         setSelectedClient(null);
         setTabRequest({ clientId, tab: "service-records", nonce: ++tabRequestNonce.current, caseId });
@@ -522,6 +407,42 @@ export default function ClientsPage() {
         clearClientSelectionSources();
         setIsCreateFormDirty(false);
         setPendingCreateDiscard(null);
+    };
+
+    const applyDocumentFilterChange = (nextFilter: ClientDocumentFilter | "all") => {
+        setDocumentFilter(nextFilter);
+        clearClientSelectionSources();
+        setIsCreateFormDirty(false);
+        setPendingCreateDiscard(null);
+    };
+
+    const handleDocumentFilterChange = (nextFilter: ClientDocumentFilter | "all") => {
+        if (formDialogOpen || pendingCreateDiscard !== null || nextFilter === documentFilter) return;
+
+        if (shouldShowClientFormPanel && isCreateFormDirty) {
+            setPendingCreateDiscard({ type: "document-filter", filter: nextFilter });
+            return;
+        }
+
+        applyDocumentFilterChange(nextFilter);
+    };
+
+    const applyUnlinkedOpen = () => {
+        clearClientSelectionSources();
+        setIsCreateFormDirty(false);
+        setPendingCreateDiscard(null);
+        setIsUnlinkedOpen(true);
+    };
+
+    const handleOpenUnlinked = () => {
+        if (formDialogOpen || pendingCreateDiscard !== null) return;
+
+        if (shouldShowClientFormPanel && isCreateFormDirty) {
+            setPendingCreateDiscard({ type: "unlinked" });
+            return;
+        }
+
+        applyUnlinkedOpen();
     };
 
     const handleBookingConfirmed = (booking: Pick<Client, "id" | "bookingConfirmedAt" | "serviceStatus">) => {
@@ -626,6 +547,7 @@ export default function ClientsPage() {
 
     const handleClientFormPanelSuccess = (client: Client) => {
         createdClientSelectionRef.current = client;
+        setIsUnlinkedOpen(false);
         createEntryRef.current = null;
         setTabRequest(null);
         setIsCreatingClient(false);
@@ -644,6 +566,14 @@ export default function ClientsPage() {
 
         if (action.type === "filter") {
             applyFilterChange(action.filter);
+            return;
+        }
+        if (action.type === "document-filter") {
+            applyDocumentFilterChange(action.filter);
+            return;
+        }
+        if (action.type === "unlinked") {
+            applyUnlinkedOpen();
             return;
         }
         if (action.type === "section") {
@@ -675,12 +605,19 @@ export default function ClientsPage() {
         }
     };
 
+    const activeDocumentFilter = DOCUMENT_FILTERS.find((item) => item.value === documentFilter);
+    // With a tab or a search on top, an empty list says nothing about the document filter alone.
+    const isNarrowedFurther = activeFilter !== "all" || Boolean(debouncedSearchQuery);
+    const isUnlinkedPanelShown = isUnlinkedOpen && !shouldShowClientFormPanel && !activeSelectedClient
+        && !isDeepLinkedClientLoadFailed;
     const isDirectoryUnavailable = directory.isBranchContextUnavailable;
     const isDirectoryInitialError = isSearchSettled && directory.isInitialError;
     const isDirectoryRefreshError = isSearchSettled && directory.hasStaleData;
     // The matched count only: "89명" for the whole branch, "검색 결과 8명" while a search is applied.
     const knownListCount = matchedTotal !== null && !isDirectoryInitialError
-        ? debouncedSearchQuery ? `검색 결과 ${matchedTotal}명` : `${matchedTotal}명`
+        ? debouncedSearchQuery
+            ? `검색 결과 ${matchedTotal}명`
+            : activeDocumentFilter ? `${activeDocumentFilter.label} ${matchedTotal}명` : `${matchedTotal}명`
         : undefined;
     const isListCountLoading = knownListCount === undefined && isDirectoryInitialLoading
         && !isDirectoryUnavailable && !isDirectoryInitialError;
@@ -732,7 +669,7 @@ export default function ClientsPage() {
             >
                 <SectionNav
                     data-component="desktop_clients_page_sections_section-nav"
-                    items={CLIENT_SECTIONS}
+                    items={CLIENT_SECTIONS.filter((section) => section.id !== "backups" || isOwner)}
                     activeId={activeSection}
                     onSelect={handleSectionSelect}
                 />
@@ -747,7 +684,7 @@ export default function ClientsPage() {
                             className="flex min-h-0 flex-1 flex-col [&_[data-slot=split-layout-panel]]:animate-none"
                         >
                             <SplitLayout data-component="desktop_clients_page_sections_section-content_list-section_split-layout"
-                                hasSelection={shouldShowClientFormPanel || !!activeSelectedClient || isDeepLinkedClientLoadFailed}
+                                hasSelection={shouldShowClientFormPanel || !!activeSelectedClient || isDeepLinkedClientLoadFailed || isUnlinkedPanelShown}
                                 onBack={handleCompactBack}
                             >
                 <ListPanel data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel"
@@ -762,6 +699,22 @@ export default function ClientsPage() {
                     searchPlaceholder={t(locale, "clients.search-placeholder")}
                     isLoading={isDirectoryInitialLoading}
                     subHeader={!isDirectoryUnavailable && !isDirectoryInitialError ? listSubHeader : undefined}
+                    filters={
+                        <FilterChips<ClientDocumentFilter | "all">
+                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_top-area_filters_documents"
+                            label="문서"
+                            items={[
+                                { label: "전체", value: "all" },
+                                ...DOCUMENT_FILTERS.map(({ label, value }) => ({
+                                    label,
+                                    value,
+                                    count: documentSummary?.counts[value],
+                                })),
+                            ]}
+                            activeValue={documentFilter}
+                            onChange={handleDocumentFilterChange}
+                        />
+                    }
                     headerActions={
                         <HeaderActionButton
                             icon={Plus}
@@ -777,13 +730,22 @@ export default function ClientsPage() {
                         />
                     }
                     emptyState={!isDirectoryInitialLoading && !isDirectoryUnavailable && directory.isSuccessfulEmpty ? (
-                        <ListEmptyState icon={Users} message={t(locale, "clients.no-data")} />
+                        activeDocumentFilter
+                            ? <ListEmptyState icon={FileSearch} message={isNarrowedFurther ? "조건에 맞는 고객이 없어요" : activeDocumentFilter.emptyMessage} />
+                            : <ListEmptyState icon={Users} message={t(locale, "clients.no-data")} />
                     ) : undefined}
                 >
                     <div
                         data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content"
                         className="space-y-2"
                     >
+                        {documentFilter === "all" && !debouncedSearchQuery && directory.isBranchContextReady ? (
+                            <UnlinkedDocumentsCard
+                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_unlinked-documents"
+                                isActive={isUnlinkedPanelShown}
+                                onOpen={handleOpenUnlinked}
+                            />
+                        ) : null}
 	                        {isDirectoryUnavailable ? (
 	                            <Alert variant="info" data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_unavailable">
 	                                <AlertTitle>고객 목록을 확인할 수 없어요</AlertTitle>
@@ -830,7 +792,11 @@ export default function ClientsPage() {
 	                                    render={({ item: client }) => {
 	                                        if (!client) return null;
 	                                        const clientBadges = getClientBadges(client);
-	                                        const sortedClientBadges = prioritizeClientBadges(clientBadges);
+	                                        const sortedClientBadges = withClientDocumentBadges(
+	                                            prioritizeClientBadges(clientBadges),
+	                                            documentStateByClientId.get(client.id),
+	                                            activeDocumentFilter?.value,
+	                                        );
 	                                        const avatarClientBadge = getClientAvatarBadge(clientBadges);
 
 	                                        return (
@@ -946,6 +912,11 @@ export default function ClientsPage() {
                         onRetry={() => void refetchClientFromParam()}
                         isRetrying={isClientFromParamFetching}
                     />
+                ) : isUnlinkedPanelShown ? (
+                    <UnlinkedDocumentsPanel
+                        data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel-unlinked-documents"
+                        compactBackLabel="고객 목록으로 돌아가기"
+                    />
                 ) : !shouldShowClientFormPanel ? (
                     <EmptyState
                         icon={Users}
@@ -955,9 +926,11 @@ export default function ClientsPage() {
                 </>
                             </SplitLayout>
                         </section>
-                    ) : (
-                        <ClientAutomationSection />
-                    )}
+                    ) : activeSection === "automation" ? (
+                        <ClientAutomationsManager dataComponent="desktop_clients_page_sections_section-content_automation-section" />
+                    ) : isOwner ? (
+                        <EformsignBackupHistory data-component="desktop_clients_page_sections_section-content_backups-section" />
+                    ) : null}
                 </div>
             </div>
 

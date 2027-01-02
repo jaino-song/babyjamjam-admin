@@ -31,6 +31,8 @@ import type {
   PaginatedResponse,
   ClientListSummary,
   ClientListTab,
+  ClientDocumentFilter,
+  ClientDocumentSummary,
 } from '../types';
 
 const CLIENT_DIRECTORY_PAGE_SIZE = 20;
@@ -41,6 +43,7 @@ export interface UseClientDirectoryOptions {
   branchId?: string | null;
   search?: string;
   tab?: ClientListTab;
+  documentFilter?: ClientDocumentFilter;
   limit?: number;
 }
 
@@ -173,11 +176,12 @@ export function useClientDirectory(options: UseClientDirectoryOptions = {}) {
   const branchId = options.branchId === undefined ? activeBranchId : options.branchId;
   const search = options.search;
   const tab = options.tab ?? 'all';
+  const documentFilter = options.documentFilter;
   const limit = options.limit ?? CLIENT_DIRECTORY_PAGE_SIZE;
   const branchContextReady = isBranchContextAligned(branchId);
 
   const query = useInfiniteQuery<PaginatedResponse<Client>, Error>({
-    queryKey: clientKeys.directory({ branchId, limit, search, tab }),
+    queryKey: clientKeys.directory({ branchId, limit, search, tab, documentFilter }),
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
       if (!branchId || !isBranchContextAligned(branchId)) {
@@ -190,6 +194,7 @@ export function useClientDirectory(options: UseClientDirectoryOptions = {}) {
         limit,
         search,
         tab,
+        ...(documentFilter ? { documentFilter } : {}),
       });
       return response.data;
     },
@@ -282,6 +287,27 @@ export function useServiceRecordMissingClients() {
       }
       const response = await clientsApi.listServiceRecordMissing();
       return response.data;
+    },
+    enabled: branchContextReady,
+    staleTime: CLIENT_QUERY_STALE_TIME_MS,
+  });
+  return { ...query, data: branchContextReady ? query.data : undefined };
+}
+
+/** Clients whose e-documents need attention, for the document chips and the row badges. */
+export function useClientDocumentSummary() {
+  const branchId = useActiveBranchId();
+  const branchContextReady = isBranchContextAligned(branchId);
+  const query = useQuery<ClientDocumentSummary>({
+    queryKey: clientKeys.documentSummary(branchId),
+    queryFn: async () => {
+      if (!branchId || !isBranchContextAligned(branchId)) {
+        throw new Error('Branch selection required');
+      }
+      const { data } = await clientsApi.documentSummary();
+      // The filter counts are a side read: a malformed body must not take the client list down.
+      if (!data?.counts || !Array.isArray(data.clients)) throw new Error('Malformed client document summary');
+      return data;
     },
     enabled: branchContextReady,
     staleTime: CLIENT_QUERY_STALE_TIME_MS,

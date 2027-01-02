@@ -43,6 +43,8 @@ interface ListPanelProps {
   isContentLoading?: boolean;
   contentSkeleton?: React.ReactNode;
   subHeader?: React.ReactNode;
+  /** A second filter row under the tabs, e.g. `FilterChips`. */
+  filters?: React.ReactNode;
   disabled?: boolean;
   disabledOverlay?: React.ReactNode;
   className?: string;
@@ -72,6 +74,7 @@ export function ListPanel({
   isContentLoading = false,
   contentSkeleton,
   subHeader,
+  filters,
   disabled = false,
   disabledOverlay,
   className,
@@ -390,6 +393,19 @@ export function ListPanel({
             )}
           </div>
         )}
+
+        {filters ? (
+          <div
+            data-component={`${dataComponent}_top-area_filters`}
+            data-slot="list-panel-filters"
+            className={cn(
+              "shrink-0 px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(12px*var(--glint-ui-scale,1))]",
+              disabled && "pointer-events-none opacity-40",
+            )}
+          >
+            {filters}
+          </div>
+        ) : null}
       </div>
       {resolvedOverlay ? (
         <div

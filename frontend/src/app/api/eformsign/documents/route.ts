@@ -53,6 +53,9 @@ export async function GET(request: NextRequest) {
                 ...(searchParams.get("statusCategory")
                     ? { statusCategory: searchParams.get("statusCategory") }
                     : {}),
+                ...(searchParams.get("unlinked")
+                    ? { unlinked: searchParams.get("unlinked") }
+                    : {}),
                 ...(searchParams.get("search")
                     ? { search: searchParams.get("search") }
                     : {}),

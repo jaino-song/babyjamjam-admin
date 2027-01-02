@@ -80,9 +80,14 @@ jest.mock("@/features/document-jobs/DocumentJobsProvider", () => {
     };
     return { useDocumentJobs: () => value };
 });
+jest.mock("@/components/app/clients/UnlinkedDocuments", () => ({
+    UnlinkedDocumentsCard: () => null,
+    UnlinkedDocumentsPanel: () => null,
+}));
 jest.mock("@/features/clients/hooks/use-clients", () => ({
     ...jest.requireActual("@/features/clients/hooks/use-clients"),
     useClientDirectory: () => mockDirectory(),
+    useClientDocumentSummary: () => ({ data: undefined }),
     useClientListSummary: () => ({ isBranchContextReady: true }),
     useServiceRecordMissingClients: () => mockMissingClients(),
 }));

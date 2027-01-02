@@ -275,6 +275,23 @@ export interface ClientListSummary {
     };
 }
 
+/** Narrows the client list to clients whose e-documents are in one state. */
+export type ClientDocumentFilter = "review" | "pending" | "expired";
+
+export interface ClientDocumentState {
+    clientId: number;
+    contractReview: boolean;
+    serviceRecordReview: boolean;
+    pending: boolean;
+    expired: boolean;
+}
+
+export interface ClientDocumentSummary {
+    /** Clients, not documents. */
+    counts: Record<ClientDocumentFilter, number>;
+    clients: ClientDocumentState[];
+}
+
 // Service status options (renamed from Contract status)
 export const SERVICE_STATUS_OPTIONS = [
     { value: "pre_booking", label: "예약 전", labelEn: "Pre-booking", color: "default" as const },

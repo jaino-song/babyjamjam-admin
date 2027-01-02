@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
         const search = searchParams.get("search");
         const filter = searchParams.get("filter");
         const tab = searchParams.get("tab");
+        const documentFilter = searchParams.get("documentFilter");
 
         const params: Record<string, string> = {};
         if (page) params.page = page;
@@ -41,6 +42,7 @@ export async function GET(request: NextRequest) {
         if (search !== null) params.search = search;
         if (filter) params.filter = filter;
         if (tab !== null) params.tab = tab;
+        if (documentFilter) params.documentFilter = documentFilter;
 
         const response = await serverAPIClient.get("/clients", { 
             params,

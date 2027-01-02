@@ -428,6 +428,17 @@ describe("SbClientRepository", () => {
                 expect(auditEventModel.findMany).toHaveBeenCalledWith(branchLatchQuery);
             });
 
+            it("restricts both the page and its count to the given clients", async () => {
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(0);
+
+                await repository.findAllPaginated(branchId, 1, 10, undefined, "all", now, [3, 5]);
+
+                const where = expect.objectContaining({ branchId, AND: [{ id: { in: [3, 5] } }] });
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+                expect(pageClientModel.count).toHaveBeenCalledWith({ where });
+            });
+
             it("skips latch reads for an empty all page", async () => {
                 pageClientModel.findMany.mockResolvedValue([]);
                 pageClientModel.count.mockResolvedValue(0);

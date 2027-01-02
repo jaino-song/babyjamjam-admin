@@ -11,6 +11,8 @@ import type {
   PaginatedResponse,
   ClientListSummary,
   ClientListTab,
+  ClientDocumentFilter,
+  ClientDocumentSummary,
 } from '../types';
 
 export interface ClientListParams {
@@ -18,6 +20,7 @@ export interface ClientListParams {
   limit?: number;
   search?: string;
   tab?: ClientListTab;
+  documentFilter?: ClientDocumentFilter;
 }
 
 export interface ClientListSummaryParams {
@@ -43,9 +46,13 @@ export const clientsApi = {
     if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
     if (params?.search !== undefined) searchParams.set('search', params.search);
     if (params?.tab !== undefined) searchParams.set('tab', params.tab);
+    if (params?.documentFilter !== undefined) searchParams.set('documentFilter', params.documentFilter);
 
     return api.get<PaginatedResponse<Client>>(`/clients?${searchParams.toString()}`);
   },
+
+  /** Fetch which clients have a document to review, awaiting a signature, or expired. */
+  documentSummary: () => api.get<ClientDocumentSummary>('/clients/document-summary'),
 
   /**
    * Fetch branch- and search-scoped directory metrics.

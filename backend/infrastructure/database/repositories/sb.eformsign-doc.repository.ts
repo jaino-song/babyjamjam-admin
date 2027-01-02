@@ -20,6 +20,7 @@ import {
     EformsignCompletionHealMetadata,
     EformsignDocUnscopedResult,
     EformsignDocStepWriteOptions,
+    ClientDocumentStateRow,
     EformsignContractCandidateRow,
     EformsignVoidCandidate,
     IEformsignDocRepository,
@@ -390,6 +391,32 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             branchId: branchid,
             permanentPurgeRequestedAt: null,
         });
+    }
+
+    async findClientDocumentStateRows(branchid: string): Promise<ClientDocumentStateRow[]> {
+        const rows = await this.prismaService.eformsign_doc.findMany({
+            where: {
+                branchId: branchid,
+                client: { is: { branchId: branchid, deletedAt: null } },
+            },
+            orderBy: [
+                { createdDate: "desc" },
+                { id: "desc" },
+            ],
+            select: {
+                documentId: true,
+                clientId: true,
+                statusType: true,
+                stepType: true,
+                stepName: true,
+                documentKind: true,
+                serviceRecordCaseId: true,
+                templateId: true,
+                permanentPurgeRequestedAt: true,
+                voidedAt: true,
+            },
+        });
+        return rows.flatMap((row) => row.clientId === null ? [] : [{ ...row, clientId: row.clientId }]);
     }
 
     async findContractCandidatesByClientId(clientId: number): Promise<EformsignContractCandidateRow[]> {
