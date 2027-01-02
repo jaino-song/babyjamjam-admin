@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [static, build]
+        lane: [jest, static, build]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -131,16 +131,22 @@ jobs:
           esac
           pnpm lint:e2e-strings --base "$BASE"
 
-      # After setup succeeds, collect Jest results even if a static check fails.
-      - name: Unit tests (2/2)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
-        run: pnpm --filter ./mobile test --shard=2/2
+      - name: Unit tests (1/3)
+        if: matrix.lane == 'jest'
+        run: pnpm --filter ./mobile test --shard=1/3
         env:
           CI: true
 
-      - name: Unit tests (1/2)
+      # After setup succeeds, collect Jest results even if a static check fails.
+      - name: Unit tests (3/3)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
+        run: pnpm --filter ./mobile test --shard=3/3
+        env:
+          CI: true
+
+      - name: Unit tests (2/3)
         if: matrix.lane == 'build'
-        run: pnpm --filter ./mobile test --shard=1/2
+        run: pnpm --filter ./mobile test --shard=2/3
         env:
           CI: true
 

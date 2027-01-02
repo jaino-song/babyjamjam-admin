@@ -135,7 +135,7 @@ protected step as well as time spent in checkout.
 
 ## Mobile Jest measurements
 
-To verify duplicate mobile Jest execution, check the results of both Mobile CI
+To verify duplicate mobile Jest execution, check the results of all Mobile CI
 Jest shard steps and confirm that the standalone Mobile Unit CI `Unit tests`
 step ran for the same tested SHA. Report queue wait and execution wall time
 separately.
@@ -143,11 +143,12 @@ separately.
 For PRs targeting `dev`, `preview`, or `fix/**` and for pushes to `dev`,
 Mobile CI owns Jest when Mobile Unit CI is triggered. The latter still runs
 the workflow contract gate. On the same tested SHA, expect its ownership
-summary, a skipped standalone `Unit tests` step, and both Mobile CI Jest
-shards (`1/2` and `2/2`) to run. Mobile CI listens on all PR paths for the
-delegated bases, and its protected impact helper selects mobile for every
-Mobile Unit CI PR path, including `mobile/tests`, `mobile/scripts`, and
-root-level mobile config files.
+summary, a skipped standalone `Unit tests` step, and all three Mobile CI Jest
+shards to run. The `jest` lane runs `1/3`, the `build` lane runs `2/3` before
+Build, and the `static` lane runs `3/3` after the static gates. Mobile CI
+listens on all PR paths for the delegated bases, and its protected impact
+helper selects mobile for every Mobile Unit CI PR path, including
+`mobile/tests`, `mobile/scripts`, and root-level mobile config files.
 
 Other events and missing or invalid ownership inputs use standalone Jest. If
 ownership resolution fails, the job still attempts standalone Jest and keeps
@@ -222,3 +223,7 @@ wait. Check that the protected `impact-backend`, `impact-frontend`, and
 `impact-mobile` artifacts report the expected event SHAs and the same
 `selected` flags across comparable runs, and confirm that each `verify` job's
 protected-base completion step succeeds.
+
+When comparing different shard counts, record the slowest Jest step, the
+last mobile job to finish, and total runner time including setup. Compare
+the suite paths from every shard with the unsharded Jest inventory.

@@ -852,7 +852,7 @@ function mobileUnitOwnershipAtBase(text) {
     ['Jest owner report', [
       '      - name: Report Mobile CI Jest ownership',
       "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
-      `        run: echo 'Mobile CI owns both mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
+      `        run: echo 'Mobile CI owns all mobile Jest shards for this event.' >> "$GITHUB_STEP_SUMMARY"`,
     ], [
       '      - name: Report Jest coverage by required Mobile CI',
       "        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}",
@@ -971,7 +971,7 @@ for (const [file, ids] of Object.entries({
       ["base === 'preview'", "base?.startsWith('preview')", /expected Jest owner decision change/],
       ["base?.startsWith('fix/')", "base?.toLowerCase().startsWith('fix/')", /expected Jest owner decision change/],
       ["spawnSync('git', ['check-ref-format', 'refs/heads/' + base], { stdio: 'ignore' }).status === 0", 'true', /expected Jest owner decision change/],
-      ['Mobile CI owns both mobile Jest shards', 'Mobile CI passed both mobile Jest shards', /expected Jest owner report change/],
+      ['Mobile CI owns all mobile Jest shards', 'Mobile CI passed all mobile Jest shards', /expected Jest owner report change/],
       ["steps.jest-owner.outcome == 'failure' || ", '', /expected Setup pnpm change/],
       ['      - name: Workflow contract tests\n', '      - name: Workflow contract tests\n        if: false\n', /workflow snapshot/],
       ['run: pnpm --filter ./mobile test\n', 'run: pnpm --filter ./mobile test --shard=1/2\n', /workflow snapshot/],
@@ -1901,21 +1901,22 @@ function mobileChecksStepsAtBase(job, baseSteps) {
     if: "needs.impact.outputs.mobile == 'true'",
     'timeout-minutes': 30,
     'runs-on': 'ubuntu-latest',
-    strategy: {'fail-fast': false, matrix: {lane: ['static', 'build']}},
+    strategy: {'fail-fast': false, matrix: {lane: ['jest', 'static', 'build']}},
   }, 'mobile checks: exact matrix and job controls');
 
   const afterInstall = lane => `\${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == '${lane}' }}`;
   const unitIndex = baseSteps.findIndex(step => step.name === 'Unit tests');
   assert.ok(unitIndex >= 0, 'mobile checks: unit tests exist in the base');
   const unitStep = baseSteps[unitIndex];
-  assert.deepEqual(steps.slice(unitIndex, unitIndex + 2), [
-    {...unitStep, name: 'Unit tests (2/2)', if: afterInstall('static'), run: `${unitStep.run} --shard=2/2`},
-    {...unitStep, name: 'Unit tests (1/2)', if: "matrix.lane == 'build'", run: `${unitStep.run} --shard=1/2`},
-  ], 'mobile checks: both Jest shards have exact predicates, commands, and env');
+  assert.deepEqual(steps.slice(unitIndex, unitIndex + 3), [
+    {...unitStep, name: 'Unit tests (1/3)', if: "matrix.lane == 'jest'", run: `${unitStep.run} --shard=1/3`},
+    {...unitStep, name: 'Unit tests (3/3)', if: afterInstall('static'), run: `${unitStep.run} --shard=3/3`},
+    {...unitStep, name: 'Unit tests (2/3)', if: "matrix.lane == 'build'", run: `${unitStep.run} --shard=2/3`},
+  ], 'mobile checks: all three Jest shards have exact predicates, commands, and env');
 
   const staticSteps = ['Type check', 'Type check shared package', 'Lint', 'data-component re-entry guard',
     'UI architecture gate', 'e2e copy drift gate'];
-  const projected = [...steps.slice(0, unitIndex), unitStep, ...steps.slice(unitIndex + 2)].map(step => {
+  const projected = [...steps.slice(0, unitIndex), unitStep, ...steps.slice(unitIndex + 3)].map(step => {
     if (step.name === 'Install dependencies') {
       const {id, ...baseStep} = step;
       assert.equal(id, 'install', 'mobile checks: the frozen install provides the outcome for subsequent checks');
@@ -1940,7 +1941,7 @@ test('mobile checks project to the historical steps and reject changes outside t
   const step = (job, name) => job.steps.find(step => step.name === name);
   const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
   for (const [label, mutate] of [
-    ['missing matrix lane', job => job.strategy.matrix.lane.pop()],
+    ['missing matrix lane', job => job.strategy.matrix.lane.shift()],
     ['excluded matrix lane', job => {job.strategy.matrix.exclude = [{lane: 'static'}];}],
     ['enabled fail-fast', job => {job.strategy['fail-fast'] = true;}],
     ['job continue-on-error', job => {job['continue-on-error'] = true;}],
@@ -1954,22 +1955,26 @@ test('mobile checks project to the historical steps and reject changes outside t
     ['copy drift command changed', job => {step(job, 'e2e copy drift gate').run = 'true';}],
     ['static gate env added', job => {step(job, 'Lint').env = {CI: false};}],
     ['build paired with the wrong lane', job => {step(job, 'Build').if = step(job, 'Build').if.replace("'build'", "'static'");}],
-    ['build before its shard', job => job.steps.splice(-2, 2, step(job, 'Build'), step(job, 'Unit tests (1/2)'))],
+    ['build before its shard', job => job.steps.splice(-2, 2, step(job, 'Build'), step(job, 'Unit tests (2/3)'))],
     ['build skipped after Jest failure', job => {step(job, 'Build').if = "matrix.lane == 'build'";}],
     ['build can run after cancellation', job => {step(job, 'Build').if = step(job, 'Build').if.replace('!cancelled()', 'always()');}],
     ['build can run without a successful install', job => {step(job, 'Build').if = step(job, 'Build').if.replace("steps.install.outcome == 'success' && ", '');}],
     ['build command changed', job => {step(job, 'Build').run = 'true';}],
     ['build env removed', job => {delete step(job, 'Build').env;}],
-    ['missing first Jest step', job => removeStep(job, 'Unit tests (1/2)')],
-    ['missing second Jest step', job => removeStep(job, 'Unit tests (2/2)')],
-    ['first Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (1/2)').if = "matrix.lane == 'static'";}],
-    ['second Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (2/2)').if = step(job, 'Unit tests (2/2)').if.replace("'static'", "'build'");}],
-    ['second Jest shard skipped after static failure', job => {step(job, 'Unit tests (2/2)').if = "matrix.lane == 'static'";}],
-    ['second Jest shard can run after cancellation', job => {step(job, 'Unit tests (2/2)').if = step(job, 'Unit tests (2/2)').if.replace('!cancelled()', 'always()');}],
-    ['second Jest shard can run without a successful install', job => {step(job, 'Unit tests (2/2)').if = step(job, 'Unit tests (2/2)').if.replace("steps.install.outcome == 'success' && ", '');}],
-    ['Jest shard command duplicated', job => {step(job, 'Unit tests (2/2)').run = step(job, 'Unit tests (1/2)').run;}],
-    ['Jest env removed', job => {delete step(job, 'Unit tests (1/2)').env;}],
-    ['step continue-on-error', job => {step(job, 'Unit tests (2/2)')['continue-on-error'] = true;}],
+    ['missing dedicated Jest step', job => removeStep(job, 'Unit tests (1/3)')],
+    ['missing build Jest step', job => removeStep(job, 'Unit tests (2/3)')],
+    ['missing static Jest step', job => removeStep(job, 'Unit tests (3/3)')],
+    ['duplicate Jest step', job => job.steps.push(structuredClone(step(job, 'Unit tests (1/3)')))],
+    ['dedicated Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (1/3)').if = "matrix.lane == 'static'";}],
+    ['build Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (2/3)').if = "matrix.lane == 'jest'";}],
+    ['static Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (3/3)').if = step(job, 'Unit tests (3/3)').if.replace("'static'", "'build'");}],
+    ['static Jest shard skipped after static failure', job => {step(job, 'Unit tests (3/3)').if = "matrix.lane == 'static'";}],
+    ['static Jest shard can run after cancellation', job => {step(job, 'Unit tests (3/3)').if = step(job, 'Unit tests (3/3)').if.replace('!cancelled()', 'always()');}],
+    ['static Jest shard can run without a successful install', job => {step(job, 'Unit tests (3/3)').if = step(job, 'Unit tests (3/3)').if.replace("steps.install.outcome == 'success' && ", '');}],
+    ['Jest shard command duplicated', job => {step(job, 'Unit tests (3/3)').run = step(job, 'Unit tests (1/3)').run;}],
+    ['Jest shard denominator changed', job => {step(job, 'Unit tests (2/3)').run = step(job, 'Unit tests (2/3)').run.replace('2/3', '2/4');}],
+    ['Jest env removed', job => {delete step(job, 'Unit tests (2/3)').env;}],
+    ['step continue-on-error', job => {step(job, 'Unit tests (3/3)')['continue-on-error'] = true;}],
   ]) {
     await t.test(label, () => {
       const copy = structuredClone(job);
