@@ -222,3 +222,8 @@ wait. Check that the protected `impact-backend`, `impact-frontend`, and
 `impact-mobile` artifacts report the expected event SHAs and the same
 `selected` flags across comparable runs, and confirm that each `verify` job's
 protected-base completion step succeeds.
+
+For mobile Jest benchmarks, compare the slower shard and both complete lanes.
+Check the union of passing suite paths and the total test count against a
+full run on the same tree. Measure runner wait from job creation to start,
+separately from the workflow's elapsed time and summed job runtime.
