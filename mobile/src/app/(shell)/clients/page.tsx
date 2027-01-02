@@ -8,6 +8,7 @@ import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-ind
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { useServiceRecordMissingClients } from "@/features/clients/hooks/use-clients";
+import { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import { useInfiniteClients } from "@/hooks/useInfiniteClients";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { Client } from "@/lib/client/types";
@@ -143,6 +144,10 @@ export default function ClientsPage() {
       router.replace("/clients");
     }
   };
+
+  // A client opened by a tap has no URL of its own, so Back would leave the screen. A client opened
+  // from a link (?id=) already has its own history entry.
+  useBackClosesLayer(selectedClient !== null && selectedClientIdFromParam === null, handleCloseDetailSheet);
 
   const handleClientUpdated = (updatedClient: Client) => {
     if (selectedClientIdFromParam !== null && updatedClient.id !== selectedClientIdFromParam) return;

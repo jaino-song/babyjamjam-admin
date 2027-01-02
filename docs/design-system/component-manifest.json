@@ -2437,6 +2437,21 @@
         ]
       },
       {
+        "name": "ContractDocumentPreview",
+        "layer": "organism",
+        "import": "@/components/app/contracts/contract-document-preview",
+        "file": "mobile/src/components/app/contracts/contract-document-preview.tsx",
+        "exports": [
+          "ContractDocumentPreview"
+        ],
+        "replaces": [
+          "a second PDF preview panel written inside another detail sheet"
+        ],
+        "requiredFor": [
+          "showing a contract document inside a mobile detail sheet other than the contracts screen"
+        ]
+      },
+      {
         "name": "ContractPdfViewerPlaceholder",
         "layer": "molecule",
         "import": "@/components/app/contracts/contract-pdf-viewer-placeholder",
