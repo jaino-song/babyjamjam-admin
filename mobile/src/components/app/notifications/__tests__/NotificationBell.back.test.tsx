@@ -245,6 +245,22 @@ describe("NotificationBell layer history", () => {
     expectBackLeavesPage();
   });
 
+  it("closes the client detail on Back and keeps the filter dialog open", () => {
+    render(<NotificationBell />);
+    openFilterDialog();
+
+    fireEvent.click(screen.getByText(mockClient.name));
+    const detail = screen.getByRole("dialog", { name: mockClient.name });
+    expect(detail).toBeVisible();
+
+    advance(-1);
+    flushTimers();
+    expect(detail).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: filterDialogName })).toBeVisible();
+    expect(events).toEqual(["pushState", "pushState", "pushState", "popstate"]);
+    expect(goSpy).not.toHaveBeenCalled();
+  });
+
   it.each(["수정", "삭제"])("swaps details for %s and leaves the list open when Back closes it", (action) => {
     render(<NotificationBell />);
     openFilterDialog();

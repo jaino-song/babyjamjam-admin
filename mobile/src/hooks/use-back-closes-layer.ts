@@ -57,6 +57,8 @@ function removeLeftovers(): number {
 function handlePopState() {
   if (ownTraversals > 0) {
     ownTraversals -= 1;
+    // Returning to the screen can reveal more orphaned entries, including tracked leftovers.
+    if (ownTraversals === 0 && !entries.some((entry) => entry.layer)) leaveOrphanedEntry();
     stopListeningIfIdle();
     scheduleReleaseCallbacks();
     return;
@@ -155,7 +157,12 @@ function scheduleReleaseCallbacks() {
   }, 0);
 }
 
-/** Run an action after the current commit's layer releases and their history traversals. */
+/**
+ * Run an action after the current commit's layer releases and their history traversals.
+ * Call this from the synchronous event handler that requests the close, or after
+ * `flushSync(() => setOpen(false))` from `react-dom` has committed the close.
+ * A close that commits later can give its history entry back after navigation starts.
+ */
 export function runAfterLayerRelease(callback: () => void): void {
   releaseCallbacks.push(callback);
   scheduleReleaseCallbacks();
@@ -175,7 +182,7 @@ export function runAfterLayerRelease(callback: () => void): void {
  *
  * To close a layer and navigate in the same event, pass the navigation to
  * `runAfterLayerRelease` so the router starts after the layer's traversal ends.
- * A screen returned to with Back skips an entry a closed layer left behind.
+ * A screen reloaded or returned to with Back skips entries that have no open layer.
  *
  * Pass `isOpen` only for layers opened by an interaction. A layer that is open
  * because of the URL (a deep link) already has its own entry.

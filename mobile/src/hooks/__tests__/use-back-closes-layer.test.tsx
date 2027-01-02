@@ -1,4 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
+import { useState } from "react";
+import { flushSync } from "react-dom";
 
 import { resetBackClosesLayerForTests, runAfterLayerRelease, useBackClosesLayer } from "../use-back-closes-layer";
 
@@ -252,6 +254,50 @@ describe("layer history coordination", () => {
     firePopState();
   }
 
+  it("steps over all three orphaned entries after a reload", () => {
+    window.history.replaceState({ __bjjLayer: 3 }, "");
+    const close = jest.fn();
+    renderHook(() => useBackClosesLayer(false, close));
+    expect(goSpy.mock.calls).toEqual([[-1]]);
+
+    arriveAt({ __bjjLayer: 2 });
+    expect(goSpy.mock.calls).toEqual([[-1], [-1]]);
+    arriveAt({ __bjjLayer: 1 });
+    expect(goSpy.mock.calls).toEqual([[-1], [-1], [-1]]);
+    goBackToPage();
+    expect(goSpy).toHaveBeenCalledTimes(3);
+    expect(window.history.state).toEqual({ kept: true });
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips tracked leftovers beneath an untracked entry when returning to the screen", () => {
+    const close = jest.fn();
+    const { unmount } = renderHook(() => {
+      useBackClosesLayer(true, close);
+      useBackClosesLayer(true, close);
+      useBackClosesLayer(true, close);
+    });
+    const topState: unknown = window.history.state;
+    expect(pushSpy).toHaveBeenCalledTimes(3);
+
+    // The screen unmounts after navigation has already moved history away from its layers.
+    window.history.replaceState({ other: "page" }, "");
+    unmount();
+    act(() => { jest.runAllTimers(); });
+    expect(goSpy).not.toHaveBeenCalled();
+
+    window.history.replaceState({ __bjjLayer: Number.MAX_SAFE_INTEGER }, "");
+    renderHook(() => useBackClosesLayer(false, close));
+    expect(goSpy.mock.calls).toEqual([[-1]]);
+    arriveAt(topState);
+    expect(goSpy.mock.calls).toEqual([[-1], [-3]]);
+    goBackToPage();
+    expect(goSpy).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(3);
+  });
+
   it("steps over a released middle entry without closing the outer layer", () => {
     const closeOuter = jest.fn();
     const closeMiddle = jest.fn();
@@ -381,6 +427,34 @@ describe("layer history coordination", () => {
     act(() => { jest.runAllTimers(); });
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate.mock.invocationCallOrder[0]).toBeGreaterThan(goSpy.mock.invocationCallOrder[0]);
+    expect(close).not.toHaveBeenCalled();
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the callback after the popstate for a close flushed after an await", async () => {
+    const events: string[] = [];
+    const close = jest.fn();
+    goSpy.mockImplementation((offset: number) => { events.push(`go ${offset}`); });
+    const { result } = renderHook(() => {
+      const [open, setOpen] = useState(true);
+      useBackClosesLayer(open, close);
+      return async () => {
+        await Promise.resolve();
+        flushSync(() => setOpen(false));
+        runAfterLayerRelease(() => { events.push("callback"); });
+      };
+    });
+
+    await act(async () => {
+      await result.current();
+      jest.runAllTimers();
+    });
+    expect(events).toEqual(["go -1"]);
+
+    window.addEventListener("popstate", () => { events.push("popstate"); }, { once: true });
+    goBackToPage();
+    act(() => { jest.runAllTimers(); });
+    expect(events).toEqual(["go -1", "popstate", "callback"]);
     expect(close).not.toHaveBeenCalled();
     expect(pushSpy).toHaveBeenCalledTimes(1);
   });
