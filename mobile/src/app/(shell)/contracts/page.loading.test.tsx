@@ -118,7 +118,7 @@ it.each(["", "QA-산모"])("passes one paragraph to the receipt-send confirmatio
       && prop.initializer?.getText().includes("receipt-send-confirm")));
   const modal = evaluate<React.ReactElement<React.ComponentProps<typeof ApprovalTwoButtonModal>>>(node, {
     receiptSendCustomerName, isReceiptSendConfirmOpen: true, isSendingReceiptLink: false,
-    handleSendReceiptLink: jest.fn(), isReceiptSendDecisionLocked: false,
+    handleSendReceiptLink: jest.fn(), isReceiptSendDecisionLocked: false, changeReceiptSendConfirmOpen: jest.fn(),
   });
   const copy = `${receiptSendCustomerName ? "QA-산모 산모님께 " : ""}본인부담금 영수증 링크가 담긴 문자를 1분 내 발송합니다. 링크는 30일간 유효하며, 산모님이 생년월일로 본인 확인 후 열람합니다. 서비스 종료 안내 문자를 보낼까요?`;
   expect(modal.props).toMatchObject({ description: copy, isDescriptionVisuallyHidden: false });

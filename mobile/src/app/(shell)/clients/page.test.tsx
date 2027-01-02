@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -6,6 +7,7 @@ import type { Client } from "@/lib/client/types";
 import { fetchClient, useClient, useDeleteClient } from "@/hooks/useClients";
 import { useInfiniteClients } from "@/hooks/useInfiniteClients";
 import { useServiceRecordMissingClients } from "@/features/clients/hooks/use-clients";
+import { resetBackClosesLayerForTests, useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import ClientsPage from "./page";
 import { api } from "@/lib/api/client";
 
@@ -126,11 +128,23 @@ jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
   ...jest.requireActual("@/components/app/mobile-redesign/detail-sheet"),
   MobileDetailSheet: ({
     detail,
+    isOpen,
     list,
+    onClose,
   }: {
     detail: ReactNode;
+    isOpen: boolean;
     list: ReactNode;
-  }) => <div>{list}{detail}</div>,
+    onClose: () => void;
+  }) => (
+    <div>
+      {list}
+      <section role="dialog" aria-label="고객 상세" hidden={!isOpen}>
+        <button type="button" onClick={onClose}>상세 닫기</button>
+        {detail}
+      </section>
+    </div>
+  ),
   MobileSearchBar: ({
     value,
     onChange,
@@ -173,14 +187,23 @@ jest.mock("@/components/app/clients/client-detail", () => ({
     client: Client;
     activeTab: string;
     onDelete: (id: number) => void;
-  }) => (
-    <div data-testid={`client-detail-${client.id}`} data-active-tab={activeTab}>
-      <span>{client.name}</span>
-      <button type="button" aria-label={`delete client ${client.id}`} onClick={() => onDelete(client.id)}>
-        삭제
-      </button>
-    </div>
-  ),
+  }) => {
+    const { useState } = jest.requireActual<typeof import("react")>("react");
+    const { useBackClosesLayer } = jest.requireActual<typeof import("@/hooks/use-back-closes-layer")>("@/hooks/use-back-closes-layer");
+    const [innerOpen, setInnerOpen] = useState(false);
+    useBackClosesLayer(innerOpen, () => setInnerOpen(false));
+
+    return (
+      <div data-testid={`client-detail-${client.id}`} data-active-tab={activeTab}>
+        <span>{client.name}</span>
+        <button type="button" onClick={() => setInnerOpen(true)}>메시지 상세 열기</button>
+        {innerOpen && <div>메시지 상세</div>}
+        <button type="button" aria-label={`delete client ${client.id}`} onClick={() => onDelete(client.id)}>
+          삭제
+        </button>
+      </div>
+    );
+  },
 }));
 
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({
@@ -253,10 +276,145 @@ function renderPage(queryClient: QueryClient) {
   );
 }
 
+describe("ClientsPage linked detail close", () => {
+  const pageState = { page: "clients" };
+  const order: string[] = [];
+  const recordPopstate = () => { order.push("popstate"); };
+  const replaceState = window.history.replaceState.bind(window.history);
+  let go: jest.SpyInstance;
+  let replace: jest.SpyInstance;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    resetBackClosesLayerForTests();
+    mockClientId = "1";
+    order.length = 0;
+    window.history.replaceState(pageState, "", "/clients?id=1");
+    window.addEventListener("popstate", recordPopstate);
+    go = jest.spyOn(window.history, "go").mockImplementation((offset) => {
+      order.push(`go ${offset}`);
+    });
+    replace = jest.spyOn(window.history, "replaceState").mockImplementation((state, title, url) => {
+      order.push(`replace ${url}`);
+      replaceState(state, title, url);
+    });
+    mockedUseClient.mockReturnValue({ data: undefined } as ReturnType<typeof useClient>);
+    mockedUseInfiniteClients.mockReturnValue({
+      allClients: [], allFilteredClients: [], total: 0, isLoading: false, isFetching: false,
+    } as unknown as ReturnType<typeof useInfiniteClients>);
+    mockedFetchClient.mockResolvedValue(makeClient(1));
+    mockedUseDeleteClient.mockReturnValue({
+      isPending: false,
+      mutateAsync: jest.fn(),
+    } as unknown as ReturnType<typeof useDeleteClient>);
+
+    renderPage(new QueryClient());
+    await screen.findByTestId("client-detail-1");
+    jest.useFakeTimers({ doNotFake: ["queueMicrotask"] });
+  });
+
+  afterEach(() => {
+    resetBackClosesLayerForTests();
+    go.mockRestore();
+    replace.mockRestore();
+    window.removeEventListener("popstate", recordPopstate);
+    window.history.replaceState(null, "", "/");
+    jest.useRealTimers();
+  });
+
+  function openInnerLayer() {
+    fireEvent.click(screen.getByRole("button", { name: "메시지 상세 열기" }));
+    expect(screen.getByText("메시지 상세")).toBeVisible();
+  }
+
+  function expectReplaceAfterPopstate() {
+    expect(order).toEqual(["go -1"]);
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("client-detail-1")).not.toBeInTheDocument();
+
+    act(() => {
+      replaceState(pageState, "", "/clients?id=1");
+      window.dispatchEvent(new PopStateEvent("popstate", { state: pageState }));
+      jest.runAllTimers();
+    });
+    expect(order).toEqual(["go -1", "popstate", "replace /clients"]);
+    expect(replace.mock.calls).toEqual([[null, "", "/clients"]]);
+    expect(window.location.search).toBe("");
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+  }
+
+  it("gives back the inner layer entry before replacing the linked URL on X", () => {
+    openInnerLayer();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    act(() => jest.runAllTimers());
+
+    expectReplaceAfterPopstate();
+  });
+
+  it("replaces the linked URL once when no inner layer is open", () => {
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    act(() => jest.runAllTimers());
+
+    expect(order).toEqual(["replace /clients"]);
+    expect(replace.mock.calls).toEqual([[null, "", "/clients"]]);
+    expect(go).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+  });
+
+  it("replaces the linked URL on the page entry before the next layer pushes", () => {
+    function HeaderLayer() {
+      const [open, setOpen] = useState(false);
+      useBackClosesLayer(open, () => setOpen(false));
+      return <button type="button" onClick={() => setOpen(true)}>알림 열기</button>;
+    }
+    render(<HeaderLayer />);
+    openInnerLayer();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    act(() => jest.runAllTimers());
+    expectReplaceAfterPopstate();
+
+    const push = jest.spyOn(window.history, "pushState");
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "알림 열기" }));
+      act(() => jest.runAllTimers());
+
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(replace.mock.invocationCallOrder[0]).toBeLessThan(push.mock.invocationCallOrder[0]);
+      expect(window.history.state).toEqual(expect.objectContaining({ __bjjLayer: expect.any(Number) }));
+      expect(window.location.pathname + window.location.search).toBe("/clients");
+      expect(mockRouter.replace).not.toHaveBeenCalled();
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it("gives back the inner layer entry before replacing the linked URL after delete", async () => {
+    const deletion = Promise.resolve();
+    jest.mocked(mockedUseDeleteClient().mutateAsync).mockReturnValue(deletion);
+    openInnerLayer();
+    fireEvent.click(screen.getByRole("button", { name: "delete client 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "confirm client delete" }));
+    await act(async () => {
+      await deletion;
+      jest.runAllTimers();
+    });
+
+    expect(mockedUseDeleteClient().mutateAsync).toHaveBeenCalledWith(1);
+    expectReplaceAfterPopstate();
+  });
+});
+
 describe("ClientsPage URL-selected detail identity", () => {
+  let replace: jest.SpyInstance;
+
   beforeEach(() => {
     mockClientId = "1";
     jest.clearAllMocks();
+    window.history.replaceState(null, "", "/clients?id=1");
+    replace = jest.spyOn(window.history, "replaceState");
     mockedUseClient.mockReturnValue({ data: undefined } as ReturnType<typeof useClient>);
     mockedUseInfiniteClients.mockReturnValue({
       allClients: [makeClient(1), makeClient(2)],
@@ -269,6 +427,51 @@ describe("ClientsPage URL-selected detail identity", () => {
       isPending: false,
       mutateAsync: jest.fn().mockResolvedValue(undefined),
     } as unknown as ReturnType<typeof useDeleteClient>);
+  });
+
+  afterEach(() => {
+    replace.mockRestore();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("closes a tapped client's sheet while the dismissed linked URL is still pending", async () => {
+    mockedFetchClient.mockImplementation(async (id) => makeClient(id));
+    renderPage(new QueryClient());
+
+    expect(await screen.findByTestId("client-detail-1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(null, "", "/clients"));
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+
+    // The address bar has changed, but useSearchParams still returns id=1 until Next rerenders.
+    fireEvent.click(screen.getByRole("button", { name: "고객 2" }));
+    expect(await screen.findByTestId("client-detail-2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+  });
+
+  it("reopens the same linked client after the URL drops and restores its id", async () => {
+    mockedFetchClient.mockResolvedValue(makeClient(1));
+    const queryClient = new QueryClient();
+    const view = render(<ClientsPage />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    expect(await screen.findByTestId("client-detail-1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "상세 닫기" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(null, "", "/clients"));
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+
+    mockClientId = null;
+    view.rerender(<ClientsPage />);
+    expect(screen.queryByRole("dialog", { name: "고객 상세" })).not.toBeInTheDocument();
+
+    mockClientId = "1";
+    view.rerender(<ClientsPage />);
+    expect(await screen.findByTestId("client-detail-1")).toBeVisible();
   });
 
   it("does not promote the initial URL client over a later URL identity", async () => {

@@ -4,6 +4,11 @@ import type { Notification } from '@/hooks/usePushNotification';
 
 const mockPush = jest.fn();
 
+jest.mock('@/hooks/use-back-closes-layer', () => ({
+  useBackClosesLayer: jest.fn(),
+  runAfterLayerRelease: (callback: () => void) => callback(),
+}));
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
 }));

@@ -917,6 +917,33 @@ export function ClientDetailContent({
   const confirmBookingInFlightRef = useRef(false);
   const [confirmBookingOpen, setConfirmBookingOpen] = useState(false);
 
+  const closeMessageDetail = () => setSelectedEntry(null);
+  const closeMessageRetry = () => {
+    if (!isRetryingMessage) setMessageRetryTarget(null);
+  };
+  const closeVoidConfirm = () => {
+    if (!voidInFlightRef.current) setVoidModalDocumentId(null);
+  };
+  const closeBookingConfirm = () => {
+    if (!confirmBookingMutation.isPending) setConfirmBookingOpen(false);
+  };
+  const closeResetConfirm = () => {
+    if (!isResettingLink) setResetLinkTarget(null);
+  };
+  const closeResetResult = () => setResetLinkResult(null);
+  const isVoidConfirmOpen = voidModalDocumentId !== null && voidModalDocumentId === contractDocument?.id && activeTab === "contracts";
+  const isMessageRetryOpen = retryLog !== null && activeTab === "message";
+  const isResetConfirmOpen = resetLinkTarget?.clientId === client.id;
+  const isResetResultOpen = resetResult !== null;
+
+  useBackClosesLayer(panelTab === "message" && selectedLog !== null, closeMessageDetail);
+  useBackClosesLayer(isMessageRetryOpen, closeMessageRetry, { closeDisabled: isRetryingMessage });
+  useBackClosesLayer(isVoidConfirmOpen, closeVoidConfirm, { closeDisabled: isVoidingContract });
+  useBackClosesLayer(confirmBookingOpen, closeBookingConfirm, { closeDisabled: confirmBookingMutation.isPending });
+  useBackClosesLayer(isResetConfirmOpen, closeResetConfirm, { closeDisabled: isResettingLink });
+  useBackClosesLayer(isResetResultOpen, closeResetResult);
+  useBackClosesLayer(Boolean(receipt.dialog), () => receipt.dialog?.dismiss(), { closeDisabled: receipt.dialog?.isPending });
+
   const showResetScopeChanged = () => {
     toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
   };
@@ -1454,9 +1481,7 @@ export function ClientDetailContent({
       <ApprovalTwoButtonModal
         open={confirmBookingOpen}
         onOpenChange={(open) => {
-          if (!open && !confirmBookingMutation.isPending) {
-            setConfirmBookingOpen(false);
-          }
+          if (!open) closeBookingConfirm();
         }}
         data-component={`${dataComponent}_confirm-booking-approval-modal`}
         title="예약을 확정할까요?"
@@ -1469,11 +1494,9 @@ export function ClientDetailContent({
       />
 
       <ApprovalTwoButtonModal
-        open={resetLinkTarget?.clientId === client.id}
+        open={isResetConfirmOpen}
         onOpenChange={(open) => {
-          if (!open && !isResettingLink) {
-            setResetLinkTarget(null);
-          }
+          if (!open) closeResetConfirm();
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
         title={resetLinkQuestion}
@@ -1508,11 +1531,11 @@ export function ClientDetailContent({
 
       <ServiceRecordLinkResetResultModal
         data-component={`${dataComponent}_reset-link-result-modal`}
-        open={resetResult !== null}
+        open={isResetResultOpen}
         serviceRecordUrl={resetResult?.url}
         household={resetResult?.household}
         babyLabel={resetResult?.babyLabel}
-        onClose={() => setResetLinkResult(null)}
+        onClose={closeResetResult}
         onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
       />
 
@@ -1682,22 +1705,22 @@ export function ClientDetailContent({
 
       <MobileTwoButtonModal
         data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-modal`}
-        open={voidModalDocumentId !== null && voidModalDocumentId === contractDocument?.id && activeTab === "contracts"}
+        open={isVoidConfirmOpen}
         title={CONTRACT_VOID_COPY.confirmTitle}
         description={`${CONTRACT_VOID_COPY.confirmDescription} ${CONTRACT_VOID_COPY.confirmTitle}`}
         cancelLabel={CONTRACT_VOID_COPY.cancel}
         actionOrder="cancel-confirm"
         confirmLabel={isVoidingContract ? CONTRACT_VOID_COPY.pending : CONTRACT_VOID_COPY.confirm}
         loading={isVoidingContract}
-        onOpenChange={(open) => { if (!open && !voidInFlightRef.current) setVoidModalDocumentId(null); }}
-        onCancel={() => { if (!voidInFlightRef.current) setVoidModalDocumentId(null); }}
+        onOpenChange={(open) => { if (!open) closeVoidConfirm(); }}
+        onCancel={closeVoidConfirm}
         onConfirm={handleVoidContract}
       />
 
       <ApprovalTwoButtonModal
         data-component={`${dataComponent}_tab-panel_message_retry-modal`}
-        open={retryLog !== null && activeTab === "message"}
-        onOpenChange={(open) => { if (!open && !isRetryingMessage) setMessageRetryTarget(null); }}
+        open={isMessageRetryOpen}
+        onOpenChange={(open) => { if (!open) closeMessageRetry(); }}
         title="메시지를 다시 보낼까요?"
         description={`${shownRetryRecipient} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
@@ -1745,7 +1768,7 @@ export function ClientDetailContent({
                 ? formatMessageFailureReason(selectedLog.errorMessage) || null
                 : null,
             }}
-            onBack={() => setSelectedEntry(null)}
+            onBack={closeMessageDetail}
             canRetry={canRetryMessage}
             isRetrying={isRetryingMessage}
             retryBlock={retryBlock}
@@ -1840,7 +1863,7 @@ export function ClientDetailContent({
         <ClientServiceRecords
           data-component={`${dataComponent}_tab-panel_service-records_content`}
           client={client}
-          activeTab={activeTab}
+          activeTab={panelTab}
           overview={serviceRecordsQuery.data}
           isLoading={isServiceRecordsLoading}
           isError={serviceRecordsQuery.isError}

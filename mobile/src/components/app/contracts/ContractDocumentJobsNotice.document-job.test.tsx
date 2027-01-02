@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { toast } from "@/hooks/use-toast";
+import type { useBackClosesLayer } from "@/hooks/use-back-closes-layer";
 import type { ContractJob } from "@/lib/eformsign/document-jobs-contract";
 import { isRecoveryBridgeNonce, RECOVERY_BRIDGE_CHANNEL, RECOVERY_BRIDGE_PATH } from "@/lib/eformsign/recovery-bridge";
 import { readLayoutCountHint, rememberLayoutCount } from "@/lib/layout-count-hint";
@@ -9,6 +10,10 @@ import { readLayoutCountHint, rememberLayoutCount } from "@/lib/layout-count-hin
 import { ContractDocumentJobsNotice } from "./ContractDocumentJobsNotice";
 
 jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
+const mockUseBackClosesLayer = jest.fn<void, Parameters<typeof useBackClosesLayer>>();
+jest.mock("@/hooks/use-back-closes-layer", () => ({
+  useBackClosesLayer: (...args: Parameters<typeof useBackClosesLayer>) => mockUseBackClosesLayer(...args),
+}));
 
 const branchId = "qa-branch";
 const layoutHintKey = `contract-jobs:${branchId}`;
@@ -148,6 +153,75 @@ async function selectJob(clientName = "김하늘") {
   fireEvent.click(await screen.findByRole("button", { name: new RegExp(clientName) }));
   return screen.findByRole("dialog", { name: clientName });
 }
+
+describe("browser Back in document jobs", () => {
+  function expectLayer(name: string, open: boolean, closeDisabled?: boolean) {
+    const call = mockUseBackClosesLayer.mock.calls.findLast(([, close]) => close.name === name);
+    if (!call) throw new Error(`No Back hook call for ${name}`);
+    expect(call).toEqual(closeDisabled === undefined
+      ? [open, expect.any(Function)]
+      : [open, expect.any(Function), { closeDisabled }]);
+    return call[1];
+  }
+
+  it("closes the jobs sheet and returns to its notice", async () => {
+    mount();
+    expectLayer("closeJobsSheet", false);
+    const notice = await screen.findByRole("button", { name: "문서 처리 실패 1건" });
+    fireEvent.click(notice);
+    const close = expectLayer("closeJobsSheet", true);
+    expect(screen.getByRole("dialog", { name: "전자문서 작업" })).toBeVisible();
+
+    act(close);
+
+    expectLayer("closeJobsSheet", false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(notice).toBeVisible();
+  });
+
+  it("closes only the selected job pane and shows the jobs list", async () => {
+    mount();
+    expectLayer("returnToList", false);
+    fireEvent.click(await screen.findByRole("button", { name: "문서 처리 실패 1건" }));
+    expectLayer("returnToList", false);
+    fireEvent.click(await screen.findByRole("button", { name: /김하늘/ }));
+    const close = expectLayer("returnToList", true);
+    expect(screen.getByRole("dialog", { name: "김하늘" })).toBeVisible();
+
+    act(close);
+
+    expectLayer("returnToList", false);
+    expectLayer("closeJobsSheet", true);
+    expect(screen.queryByRole("dialog", { name: "김하늘" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "전자문서 작업" })).toBeVisible();
+  });
+
+  it("closes only the job confirmation and holds it while the request runs", async () => {
+    jobs = [{ ...job, retryable: true }];
+    retry.mockReturnValueOnce(new Promise(() => undefined));
+    mount();
+    const detail = await selectJob();
+    expectLayer("cancelJobConfirmation", false, false);
+    const retryButton = within(detail).getByRole("button", { name: "재시도" });
+    await waitFor(() => expect(retryButton).toBeEnabled());
+    fireEvent.click(retryButton);
+    const close = expectLayer("cancelJobConfirmation", true, false);
+    const title = "이 작업을 재시도할까요?";
+    expect(screen.getByRole("dialog", { name: title })).toBeVisible();
+
+    act(close);
+
+    expectLayer("cancelJobConfirmation", false, false);
+    expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument();
+    expect(detail).toBeVisible();
+
+    fireEvent.click(retryButton);
+    const confirmation = screen.getByRole("dialog", { name: title });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "재시도" }));
+    expectLayer("cancelJobConfirmation", true, true);
+    expect(within(confirmation).getByRole("button", { name: "닫기" })).toBeDisabled();
+  });
+});
 
 async function manualButton() {
   const button = await screen.findByRole("button", { name: "수동 전송" });
