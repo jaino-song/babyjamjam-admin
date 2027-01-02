@@ -110,6 +110,23 @@ Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
 stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
 action can retry the fetch. Total checkout time can exceed 20 seconds.
 
+## Sparse checkouts for impact and completion
+
+The three required `verify` jobs and the frontend and mobile calls to
+`impact / classify` use a cone-mode `scripts/ci` sparse checkout on both
+attempts. Backend classification keeps a full checkout because protected test
+scope can grep the backend spec tree. The Playwright `frontend-auth-lifecycle`
+classification also uses a full checkout.
+
+The pinned checkout action uses a blobless fetch for sparse checkouts.
+`fetch-depth: 0` preserves the history used to resolve event commits and merge
+bases. The protected loader still reads the helper from the base commit with
+`git show` and compares the full trees with `git diff --find-renames`. Those
+commands can fetch missing blobs on demand from public GitHub after checkout
+has removed its credentials. A failed Git read or comparison fails the
+protected step through the existing loader. Measure lazy fetch time in the
+protected step as well as time spent in checkout.
+
 ## Mobile Jest measurements
 
 To verify duplicate mobile Jest execution, check the results of both Mobile CI
@@ -185,3 +202,12 @@ suites across shards. For backend auth E2E, check both tenant isolation
 modes and the real auth, deterministic runtime and conversation task
 suite counts. Report queue delays separately from execution time and
 sum runner time across jobs to make parallelism costs visible.
+
+For each baseline and candidate run attempt, sum the start-to-finish durations
+of all checkout steps that ran, including retries, in each Backend, Frontend,
+and Mobile `impact / classify` and `verify` job, then report separate totals for
+the three `impact / classify` jobs and the three `verify` jobs alongside queue
+wait. Check that the protected `impact-backend`, `impact-frontend`, and
+`impact-mobile` artifacts report the expected event SHAs and the same
+`selected` flags across comparable runs, and confirm that each `verify` job's
+protected-base completion step succeeds.

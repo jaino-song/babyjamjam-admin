@@ -507,7 +507,7 @@ function backendChecksAtBase(job, before) {
 }
 
 function backendChecksBeforeMatrix() {
-  return parse(checkoutRetriesAtBase(backendChecksBase(), 'backend-ci.yml')).jobs.checks;
+  return parse(checkoutRetriesAtBase(backendChecksBase(), 'backend-ci.yml', 'checks')).jobs.checks;
 }
 
 function backendStepsAtBase(jobs, previousSteps) {
@@ -983,7 +983,10 @@ test('backend application checks retain their historical contract across both la
   const before = backendChecksBeforeMatrix();
   const job = parse(read(file)).jobs.checks;
   backendChecksAtBase(job, before);
-  assert.equal(jobText(readRaw(file), 'verify'), jobText(backendChecksBase(), 'verify'), 'required verify job stays byte-identical');
+  const historicalInputs = '          fetch-depth: 0\n          persist-credentials: false\n';
+  const expectedVerify = jobText(backendChecksBase(), 'verify')
+    .replaceAll(historicalInputs, historicalInputs + '          sparse-checkout: scripts/ci\n');
+  assert.equal(jobText(readRaw(file), 'verify'), expectedVerify, 'required verify job adds only sparse inputs to both attempts');
 
   const step = (job, name) => job.steps.find(step => step.name === name);
   const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
@@ -1453,7 +1456,7 @@ function assertReusableScope(workflow, previous, previousScope) {
   assert.deepEqual(workflow.jobs.classify.outputs, {...previous.jobs.classify.outputs, ...scopeOutputs},
     'classification exports the scope step outcome and data');
   assert.deepEqual(workflow.jobs.classify.steps, [...previous.jobs.classify.steps, {...previousScope, if: scopeCondition}],
-    'scope follows validation and the artifact handoff on the unchanged full-history credential-free checkout');
+    'scope follows validation and the artifact handoff with the historical full-history credential-free checkout inputs');
 }
 
 test('reusable backend scope shares protected classification history and only exports approved outputs', () => {
@@ -1463,7 +1466,7 @@ test('reusable backend scope shares protected classification history and only ex
   const previousScope = atBase('backend-ci.yml').jobs['test-scope'].steps.find(step => step.id === 'scope');
   assertReusableScope(reusable, previous, previousScope);
   for (const [change, error] of [
-    [job => { job.steps[0].with['fetch-depth'] = 1; }, /unchanged full-history/],
+    [job => { job.steps[0].with['fetch-depth'] = 1; }, /full-history credential-free checkout/],
     [job => { job.steps[0].with['persist-credentials'] = true; }, /credential-free checkout/],
     [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("github.event_name != 'pull_request' || ", ''); }, /scope follows validation/],
     [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("inputs.component == 'backend' && ", ''); }, /scope follows validation/],
