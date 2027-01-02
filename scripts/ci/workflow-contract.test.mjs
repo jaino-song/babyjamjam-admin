@@ -153,6 +153,47 @@ test("designated CI jobs require the exact bounded checkout pair", async () => {
     }
 });
 
+test("sparse checkout inputs are validated on both attempts before projection", async (t) => {
+    for (const [fileName, jobId] of [
+        ["backend-ci.yml", "verify"],
+        ["frontend-ci.yml", "verify"],
+        ["mobile-ci.yml", "verify"],
+        ["ci-impact.yml", "classify"],
+    ]) {
+        await t.test(`${fileName} ${jobId}`, async () => {
+            const workflow = await readWorkflow(fileName);
+            const job = jobBlock(workflow, jobId, fileName);
+            const jobText = job.join("\n");
+            const projected = checkoutRetriesAtBase(workflow, fileName);
+            assert.doesNotMatch(jobBlock(projected, jobId, fileName).join("\n"), /sparse-checkout:/);
+
+            const attempts = stepBlocks(job, jobId, fileName).slice(0, 2);
+            for (const [index, lines] of attempts.entries()) {
+                const attempt = lines.join("\n");
+                const sparse = lines.find((line) => line.startsWith("          sparse-checkout: "));
+                assert.ok(sparse, "the checkout attempt has an explicit sparse input");
+                const error = index === 0 ? /exact first checkout/ : /exact immediate checkout retry/;
+                const wrongScope = jobId === "classify"
+                    ? sparse.replace("'frontend'", "'frontend-auth-lifecycle'")
+                    : "          sparse-checkout: scripts";
+                for (const [label, replacement] of [
+                    ["missing sparse input", ""],
+                    ["wrong sparse scope", wrongScope],
+                    ["duplicate sparse input", sparse + "\n" + sparse],
+                    ["non-cone sparse mode", sparse + "\n          sparse-checkout-cone-mode: false"],
+                    ["filter override", sparse + "\n          filter: tree:0"],
+                    ["disabled workspace cleanup", sparse + "\n          clean: false"],
+                ]) {
+                    const changed = attempt.replace(sparse, () => replacement);
+                    assert.notEqual(changed, attempt, label);
+                    const mutant = workflow.replace(jobText, () => jobText.replace(attempt, () => changed));
+                    assert.throws(() => checkoutRetriesAtBase(mutant, fileName), error, label);
+                }
+            }
+        });
+    }
+});
+
 test("checkout contract rejects unsafe or ineffective retries", async (t) => {
     const fileName = "backend-ci.yml";
     const workflow = await readWorkflow(fileName);
@@ -174,6 +215,7 @@ test("checkout contract rejects unsafe or ineffective retries", async (t) => {
         ["extra authentication input", retry.replace("          fetch-depth: 0", "          ssh-key: unapproved\n          fetch-depth: 0")],
         ["changed fetch depth", retry.replace("fetch-depth: 0", "fetch-depth: 1")],
         ["disabled workspace cleanup", retry.replace("          fetch-depth: 0", "          clean: false\n          fetch-depth: 0")],
+        ["sparse application checkout", retry.replace("          fetch-depth: 0", "          sparse-checkout: scripts/ci\n          fetch-depth: 0")],
         ["changed pin", retry.replace(/@[0-9a-f]{40}/, "@v4")],
     ]) {
         await t.test(label, () => {
