@@ -1,8 +1,20 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { AgentTask } from "@babyjamjam/shared/agent";
 import type { MobileAgentError } from "@/hooks/useAgentChat";
 import { AgentMobileShell } from "./AgentMobileShell";
+
+if (typeof globalThis.ResizeObserver === "undefined") {
+    Object.defineProperty(globalThis, "ResizeObserver", {
+        configurable: true,
+        value: class ResizeObserverMock {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+        },
+    });
+}
 
 jest.mock("next/navigation", () => ({ usePathname: () => "/agent" }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ name: "관리자", branchName: "개발QA점" }) }));
@@ -15,6 +27,7 @@ const mockRefreshTask = jest.fn();
 const mockMessages: unknown[] = [];
 let mockErrorState: MobileAgentError | null = null;
 let mockSessionRestoring = false;
+let mockTask: AgentTask | null = null;
 let mockTaskNeedsReconciliation = false;
 let mockDiscovery = "enabled";
 const mockSelectSession = jest.fn();
@@ -50,7 +63,7 @@ jest.mock("@/hooks/useAgentChat", () => ({
         rejectAction: jest.fn(),
         submitStructuredForm: jest.fn(),
         submitFeedback: jest.fn(),
-        task: null,
+        task: mockTask,
         taskNeedsReconciliation: mockTaskNeedsReconciliation,
         refreshTask: mockRefreshTask,
         commandTask: jest.fn(),
@@ -68,6 +81,7 @@ describe("AgentMobileShell drawer accessibility", () => {
         mockSessionRestoring = false;
         mockSendMessage.mockClear();
         mockRefreshTask.mockClear();
+        mockTask = null;
         mockTaskNeedsReconciliation = false;
     });
 
@@ -231,6 +245,34 @@ describe("AgentMobileShell drawer accessibility", () => {
         mockMessages.push({ id: "user-message", role: "user", parts: [{ type: "text", text: "일정을 확인해 주세요." }] });
         rerender(<AgentMobileShell />);
         expect(screen.getByText("일정을 확인해 주세요.")).toBeInTheDocument();
+        expect(screen.queryByText("무엇을 도와드릴까요?")).not.toBeInTheDocument();
+    });
+
+    it("hides the greeting when an open task has no conversation messages", () => {
+        mockTask = {
+            schemaVersion: 1,
+            taskId: "11111111-1111-4111-8111-111111111111",
+            sessionId: "22222222-2222-4222-8222-222222222222",
+            kind: "clients.create",
+            capabilityId: "clients.create",
+            revision: 1,
+            state: "collecting",
+            confirmed: {},
+            tentative: {},
+            clearedFields: [],
+            provenance: { confirmed: {}, tentative: {} },
+            issues: [],
+            constraints: { noSend: false },
+            choiceSets: [],
+            orderedChoiceRefs: [],
+            target: null,
+            consent: { choice: "unanswered", binding: null },
+            action: null,
+            times: { createdAt: mockDate(0), updatedAt: mockDate(0) },
+            currentSnapshotRef: "33333333-3333-4333-8333-333333333333",
+        };
+        render(<AgentMobileShell />);
+
         expect(screen.queryByText("무엇을 도와드릴까요?")).not.toBeInTheDocument();
     });
 
