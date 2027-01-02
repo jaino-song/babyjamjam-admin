@@ -2,6 +2,12 @@ import { act, renderHook } from "@testing-library/react";
 
 import { resetBackClosesLayerForTests, useBackClosesLayer } from "../use-back-closes-layer";
 
+/** Back to the page's own entry, as the browser would leave history. */
+function goBackToPage() {
+  window.history.replaceState({ kept: true }, "");
+  firePopState();
+}
+
 function firePopState() {
   act(() => {
     window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
@@ -40,7 +46,7 @@ describe("useBackClosesLayer", () => {
     expect(pushSpy.mock.calls[0][0]).toMatchObject({ kept: true });
     expect(pushSpy.mock.calls[0][2]).toBeUndefined();
 
-    firePopState();
+    goBackToPage();
     expect(onClose).toHaveBeenCalledTimes(1);
 
     rerender({ open: false });
@@ -77,13 +83,15 @@ describe("useBackClosesLayer", () => {
     const closeSheet = jest.fn();
     const closePreview = jest.fn();
     renderHook(() => useBackClosesLayer(true, closeSheet));
+    const sheetState = window.history.state as Record<string, unknown>;
     renderHook(() => useBackClosesLayer(true, closePreview));
 
+    window.history.replaceState(sheetState, "");
     firePopState();
     expect(closePreview).toHaveBeenCalledTimes(1);
     expect(closeSheet).not.toHaveBeenCalled();
 
-    firePopState();
+    goBackToPage();
     expect(closeSheet).toHaveBeenCalledTimes(1);
   });
 
@@ -95,6 +103,54 @@ describe("useBackClosesLayer", () => {
     outer.rerender({ open: false });
     act(() => { jest.runAllTimers(); });
     expect(goSpy).toHaveBeenCalledWith(-2);
+  });
+
+  it("returns both entries when an inner layer and its outer layer close together", () => {
+    const outer = renderHook(({ open }) => useBackClosesLayer(open, jest.fn()), { initialProps: { open: true } });
+    const inner = renderHook(({ open }) => useBackClosesLayer(open, jest.fn()), { initialProps: { open: true } });
+    // The inner one unmounts first, as a child does; its traversal has not happened when the outer releases.
+    inner.rerender({ open: false });
+    outer.rerender({ open: false });
+    act(() => { jest.runAllTimers(); });
+    expect(goSpy).toHaveBeenCalledTimes(2);
+    expect(goSpy).toHaveBeenNthCalledWith(1, -1);
+    expect(goSpy).toHaveBeenNthCalledWith(2, -1);
+  });
+
+  it("keeps the outer layer open when Forward returns to the entry a closed inner layer left", () => {
+    const closeSheet = jest.fn();
+    const closePreview = jest.fn();
+    renderHook(() => useBackClosesLayer(true, closeSheet));
+    const sheetState = window.history.state as Record<string, unknown>;
+    renderHook(() => useBackClosesLayer(true, closePreview));
+    const previewState = window.history.state as Record<string, unknown>;
+
+    // Back: history is on the sheet's entry again.
+    window.history.replaceState(sheetState, "");
+    firePopState();
+    expect(closePreview).toHaveBeenCalledTimes(1);
+
+    // Forward: into the entry the preview left behind.
+    window.history.replaceState(previewState, "");
+    firePopState();
+    expect(closeSheet).not.toHaveBeenCalled();
+
+    // Back twice: the sheet's entry, then the page's own.
+    window.history.replaceState(sheetState, "");
+    firePopState();
+    expect(closeSheet).not.toHaveBeenCalled();
+    window.history.replaceState({ kept: true }, "");
+    firePopState();
+    expect(closeSheet).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the layer on Back even when an older layer entry lies beneath it", () => {
+    window.history.replaceState({ __bjjLayer: 5 }, "");
+    const onClose = jest.fn();
+    renderHook(() => useBackClosesLayer(true, onClose));
+    window.history.replaceState({ __bjjLayer: 5 }, "");
+    firePopState();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("keeps one entry when the effect runs twice for the same opening", () => {
